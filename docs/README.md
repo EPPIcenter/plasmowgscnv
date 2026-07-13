@@ -106,7 +106,17 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 | 2 | GATK gCNV stages 01+03, per-cohort (`coverage_gcnv`), container-based | **done — runs in the GATK container; needs full cohort for trustworthy calls** |
 | B | de-novo coverage-bias clustering (`cluster`, mosdepth + Ward) for cohort assignment | **done — cleanly separates sWGA / gDNA / lab-isolate biases** |
 | + | `naivecov` (mosdepth coverage-ratio), `fws` (monoclonality gate) | **done — validated on the positives** |
-| 3 | `genotype` (rule-based, replaces Streamlit), `integrate`, `pon`, full docs/tests | pending |
+| 3 | `genotype` (rule-based, replaces Streamlit), `integrate` (truth table), `pon` | **done — positives integrate to a concordant amplification call** |
+
+**Phase 3 integration.** `genotype.py` ports MalariaGEN's genotyper rule verbatim (the
+>5-segments-per-contig guard is what makes the noisy sWGA negative *uncallable* rather than a
+false positive). `integrate.py` combines coverage GT + het (only when Fws says monoclonal) +
+faceaway + naivecov into a `concordance_class` + `final_call` per the truth table above — on the
+CRT positives it yields `amplification` / `dup_repeat_embedded_junction` (coverage + het +
+naivecov agree, faceaway silent because the Ugandan junction isn't a curated breakpoint), and
+`no_call` for the negative. `pon.py` blacklists features recurring in ≥ X% of the cohort (the
+recurrent sWGA artifacts). 27 unit tests; full pipeline parses and the Python lines are all
+validated on the project BAMs.
 
 **Fws monoclonality gate.** gCNV works on any complexity of infection, but the het-block caller
 is only valid on **monoclonal** samples. `fws.py` (a pure-Python reimplementation of
