@@ -7,6 +7,7 @@ include { FACEAWAY_EVIDENCE } from './subworkflows/local/faceaway/main.nf'
 include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
+include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -57,10 +58,19 @@ workflow {
     def run_faceaway = params.run_faceaway.toString().toBoolean()
     def run_hetblock = params.run_hetblock.toString().toBoolean()
     def run_gcnv     = params.run_gcnv.toString().toBoolean()
+    def run_fws      = params.run_fws.toString().toBoolean()
 
     // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV.
     if (run_cluster) {
         COVERAGE_CLUSTER_WF(ch_bams, params.regions_class_fnp)
+    }
+
+    // Fws -> monoclonality (only with trusted sites). gCNV works on any COI; hetblock does not,
+    // so Fws gates hetblock. Default per-sample monoclonality is 'unknown' when Fws is not run.
+    ch_mono = ch_bams.map { sid, bam, bai -> tuple(sid, 'unknown', '') }
+    if (run_fws && params.genome_fnp && params.het_trusted_sites_fnp) {
+        FWS_WF(ch_bams, params.genome_fnp, params.het_trusted_sites_fnp, params.call_regions_fnp)
+        ch_mono = FWS_WF.out.mono
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
@@ -75,7 +85,7 @@ workflow {
     // Heterozygosity-block evidence -- requires a reference genome (superset of BAM contigs).
     if (run_hetblock) {
         if (params.genome_fnp) {
-            HET_EVIDENCE(ch_bams, params.call_regions_fnp, params.genome_fnp)
+            HET_EVIDENCE(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_mono)
         } else {
             log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
         }

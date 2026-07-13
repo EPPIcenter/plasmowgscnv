@@ -12,6 +12,7 @@ workflow HET_EVIDENCE {
     ch_bams          // channel: [ sample_id, bam, bai ]
     call_regions_fnp // path to call_regions.tsv
     genome_fnp       // path to reference FASTA (with .fai beside it)
+    ch_mono          // channel: [ sample_id, monoclonal, fws ] (monoclonality gate)
 
     main:
     ch_ref = Channel.value(
@@ -31,7 +32,11 @@ workflow HET_EVIDENCE {
         .splitCsv(header: true, sep: '\t')
         .map { row -> tuple(row.gene, row.chrom, row.call_start as int, row.call_end as int) }
 
-    ch_jobs = ch_bams.combine(ch_regions)  // [ sid, bam, bai, gene, chrom, start, end ]
+    // attach per-sample monoclonality (default unknown if Fws wasn't run)
+    ch_jobs = ch_bams.combine(ch_regions)              // [ sid, bam, bai, gene, chrom, start, end ]
+        .map { row -> tuple(row[0], row) }             // key by sid
+        .join(ch_mono)                                 // [ sid, row, monoclonal, fws ]
+        .map { sid, row, mono, fws -> row + [mono, fws] }  // append mono + fws
 
     HETBLOCK(ch_jobs, ch_ref, ch_trusted, ch_blacklist)
 

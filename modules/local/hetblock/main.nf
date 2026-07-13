@@ -6,7 +6,7 @@ process HETBLOCK {
     container params.container_pf_cnv
 
     input:
-    tuple val(sample_id), path(bam), path(bai), val(gene), val(chrom), val(rstart), val(rend)
+    tuple val(sample_id), path(bam), path(bai), val(gene), val(chrom), val(rstart), val(rend), val(monoclonal), val(fws)
     tuple path(ref), path(fai)
     path trusted
     path blacklist
@@ -16,9 +16,11 @@ process HETBLOCK {
     tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_sites.tsv"),   emit: sites
 
     script:
-    def extra_args   = task.ext.args ? task.ext.args : ''
+    def extra_args    = task.ext.args ? task.ext.args : ''
     def trusted_arg   = trusted.name   != 'NO_TRUSTED_SITES.txt' ? "--trusted-sites ${trusted}" : ''
     def blacklist_arg = blacklist.name != 'NO_BLACKLIST.txt'     ? "--blacklist ${blacklist}"   : ''
+    def mono_arg      = "--monoclonal ${monoclonal}" + (fws ? " --fws ${fws}" : '')
+    def require_arg   = params.het_require_monoclonal ? '--require-monoclonal' : ''
     """
     python -m pf_cnv.hetblock \\
         --sample ${sample_id} \\
@@ -28,6 +30,8 @@ process HETBLOCK {
         --out-prefix ${sample_id}.${gene} \\
         ${trusted_arg} \\
         ${blacklist_arg} \\
+        ${mono_arg} \\
+        ${require_arg} \\
         ${extra_args}
     """
 }

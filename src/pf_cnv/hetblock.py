@@ -279,6 +279,8 @@ class HetResult:
     cn_estimate: int | None
     fold_enrichment: float | None
     present: bool
+    monoclonal: str = "unknown"  # "True" | "False" | "unknown" (from Fws, see fws.py)
+    fws: float | None = None
 
 
 def analyze(
@@ -401,12 +403,19 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         "sample", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
         "n_block_sites", "median_vaf", "cn_estimate", "fold_enrichment", "present",
+        "monoclonal", "fws",
     ]
+    def fmt(c: str) -> str:
+        v = getattr(result, c)
+        if v is None:
+            return ""
+        if c in ("median_vaf", "fws"):
+            return f"{v:.4f}"
+        return str(v)
+
     with out_fn.open("w") as fo:
         fo.write("\t".join(cols) + "\n")
-        fo.write("\t".join(str(getattr(result, c) if c != "median_vaf" else
-                 (f"{result.median_vaf:.4f}" if result.median_vaf is not None else ""))
-                 for c in cols) + "\n")
+        fo.write("\t".join(fmt(c) for c in cols) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -435,6 +444,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-block-len", type=int, default=1000)
     p.add_argument("--min-block-sites", type=int, default=5)
     p.add_argument("--min-fold-enrich", type=float, default=2.0)
+    # monoclonality gate: het-block VAF is only interpretable in monoclonal samples (in a
+    # polyclonal infection ~0.5-VAF sites come from mixed strains, not duplicated copies).
+    p.add_argument("--monoclonal", choices=["True", "False", "unknown"], default="unknown",
+                   help="monoclonality from Fws (see fws.py)")
+    p.add_argument("--fws", type=float, help="Fws value to record in the summary")
+    p.add_argument("--require-monoclonal", action="store_true",
+                   help="force present=False when --monoclonal False (do not call het duplications "
+                        "in polyclonal samples)")
     args = p.parse_args(argv)
 
     chrom, start, end = _resolve_region(args)
@@ -450,6 +467,11 @@ def main(argv: list[str] | None = None) -> int:
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
         min_fold_enrich=args.min_fold_enrich,
     )
+    result.monoclonal = args.monoclonal
+    result.fws = args.fws
+    if args.require_monoclonal and args.monoclonal == "False":
+        result.present = False  # het duplication signal is not valid in a polyclonal sample
+
     write_sites_tsv(args.sample, classified, f"{args.out_prefix}.het_sites.tsv")
     write_summary_tsv(result, f"{args.out_prefix}.het_summary.tsv")
 
