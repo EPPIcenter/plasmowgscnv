@@ -6,6 +6,7 @@ include { paramsSummaryLog } from 'plugin/nf-schema'
 include { FACEAWAY_EVIDENCE } from './subworkflows/local/faceaway/main.nf'
 include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
+include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -52,9 +53,15 @@ workflow {
 
     // Coerce toggles robustly: a CLI `--run_x false` arrives as the STRING "false" (truthy in
     // Groovy), so compare via toBoolean() rather than truthiness.
+    def run_cluster  = params.run_cluster.toString().toBoolean()
     def run_faceaway = params.run_faceaway.toString().toBoolean()
     def run_hetblock = params.run_hetblock.toString().toBoolean()
     def run_gcnv     = params.run_gcnv.toString().toBoolean()
+
+    // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV.
+    if (run_cluster) {
+        COVERAGE_CLUSTER_WF(ch_bams, params.regions_class_fnp)
+    }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
     if (run_faceaway) {

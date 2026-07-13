@@ -60,6 +60,21 @@ def build_bed(
     return rows
 
 
+def window_rows(
+    rows: list[tuple[str, int, int, str]], window: int, min_tile: int
+) -> list[tuple[str, int, int, str]]:
+    """Tile each interval into fixed-size windows (dropping trailing tiles < min_tile)."""
+    out: list[tuple[str, int, int, str]] = []
+    for chrom, s, e, cls in rows:
+        p = s
+        while p < e:
+            q = min(p + window, e)
+            if q - p >= min_tile:
+                out.append((chrom, p, q, cls))
+            p = q
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--regions", required=True, help="region-classification file (1-based)")
@@ -68,10 +83,14 @@ def main(argv: list[str] | None = None) -> int:
         "--contigs",
         help="restrict to these contigs: comma-separated list or a file (one per line)",
     )
+    p.add_argument("--window", type=int, help="tile output into fixed-size windows (bp)")
+    p.add_argument("--min-tile", type=int, default=5000, help="drop trailing tiles smaller than this")
     p.add_argument("--out", help="output BED (default: stdout)")
     args = p.parse_args(argv)
 
     rows = build_bed(args.regions, args.mode, _load_contigs(args.contigs))
+    if args.window:
+        rows = window_rows(rows, args.window, args.min_tile)
     out = open(args.out, "w") if args.out else sys.stdout
     try:
         for chrom, s, e, cls in rows:

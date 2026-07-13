@@ -10,6 +10,7 @@ dependencies:
   - samtools=1.21
   - bcftools=1.21
   - htslib=1.21            # provides tabix/bgzip
+  - mosdepth=0.3.10        # per-window depth for de-novo coverage-bias clustering
   - pysam=0.23.0
   - pandas=2.2.2
   - numpy=1.26.4
