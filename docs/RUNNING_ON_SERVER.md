@@ -51,6 +51,10 @@ docker build -f docker/pf_cnv.Dockerfile -t wgs-cnv/pf_cnv:0.1.0 .
 # for singularity: docker build ... then `singularity build pf_cnv.sif docker-daemon://wgs-cnv/pf_cnv:0.1.0`
 ```
 
+> The pf_cnv image includes `procps` (`ps`) — Nextflow needs it to collect task metrics; without
+> it every task in that image fails with `Command 'ps' required by nextflow ... cannot be found`.
+> If you built the image before this note, rebuild it (`docker build ...`) to pick up `ps`.
+
 Then run with `-profile singularity,local` (or `docker,local`) and point the container params at
 your images:
 

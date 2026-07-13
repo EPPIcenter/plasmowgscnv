@@ -16,4 +16,5 @@ dependencies:
   - numpy=1.26.4
   - scipy=1.14.1
   - pytest=8.*            # for the tests/ suite
+  - procps-ng             # provides `ps`, which Nextflow needs to collect task metrics
   - pip

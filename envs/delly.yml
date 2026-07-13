@@ -9,3 +9,4 @@ channels:
 dependencies:
   - delly=1.2.6
   - bcftools=1.21
+  - procps-ng             # provides `ps` for Nextflow task-metric collection in containers
