@@ -23,6 +23,7 @@ test = ["pytest>=8"]
 pf-cnv-bpcheck = "pf_cnv.bpcheck:main"
 pf-cnv-faceaway = "pf_cnv.faceaway:main"
 pf-cnv-exclude = "pf_cnv.exclude:main"
+pf-cnv-hetblock = "pf_cnv.hetblock:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

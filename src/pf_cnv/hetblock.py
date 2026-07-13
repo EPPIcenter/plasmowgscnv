@@ -1,0 +1,471 @@
+"""Heterozygosity-block caller.
+
+In a monoclonal haploid, a contiguous block of ~0.5-VAF SNPs is a duplication of divergent
+copies. This signal is independent of coverage and of any SV caller, and is junction-agnostic
+-- it finds novel duplication architectures that faceaway (fixed curated breakpoints) cannot.
+
+Design:
+
+* Trusted sites are OPTIONAL. If ``--trusted-sites`` is given (VCF or BED), VAF is computed only
+  at those positions; otherwise biallelic SNPs are called de novo within the region.
+* Whether de novo or trusted, every candidate is passed through a STRAND-BIAS artifact filter.
+  A real het/CNV allele is strand-balanced; an Illumina sequence-specific error (SSE, Nakamura
+  2011) is strand-restricted and lands at exactly the 0.25/0.33 VAF a 3-4 copy locus would show,
+  so it must be excluded from VAF/CN estimation. See docs/strand_bias_artifact_exclusion.md.
+* A position blacklist (assets/het_artifact_blacklist.bed) hard-excludes known SSE positions.
+
+Copy number is estimated from the median VAF of surviving het sites (folded minor fraction:
+median ~0.50 => 2 copies, ~0.33/0.67 => 3), never from a single locus.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from math import log10
+from pathlib import Path
+from statistics import median
+
+from scipy.stats import fisher_exact
+
+
+# --------------------------------------------------------------------------- #
+# strand-bias artifact filter (docs/strand_bias_artifact_exclusion.md)
+# --------------------------------------------------------------------------- #
+def fisher_sb_phred(ref_fwd: int, alt_fwd: int, ref_rev: int, alt_rev: int) -> float:
+    """Fisher-exact strand bias as a Phred score (-10 log10 p)."""
+    p = fisher_exact([[ref_fwd, alt_fwd], [ref_rev, alt_rev]])[1]
+    return -10.0 * log10(max(p, 1e-300))
+
+
+@dataclass
+class SBVerdict:
+    drop: bool
+    vaf_fwd: float
+    vaf_rev: float
+    sb_phred: float
+    reasons: list[str] = field(default_factory=list)
+
+
+def strand_bias_verdict(
+    ref_fwd: int,
+    alt_fwd: int,
+    ref_rev: int,
+    alt_rev: int,
+    ratio_hard: float = 0.15,
+    min_minor_depth: int = 20,
+    sb_hard: float = 60.0,
+) -> SBVerdict:
+    """Drop a site if the alt is strand-restricted (with adequate minor-strand depth to have
+    detected it) or shows extreme Fisher strand bias."""
+    dpf, dpr = ref_fwd + alt_fwd, ref_rev + alt_rev
+    vaf_f = alt_fwd / dpf if dpf else 0.0
+    vaf_r = alt_rev / dpr if dpr else 0.0
+    minor, major = sorted((vaf_f, vaf_r))
+    ratio = (minor / major) if major > 0 else 1.0
+    sb = fisher_sb_phred(ref_fwd, alt_fwd, ref_rev, alt_rev)
+    minor_depth = dpf if vaf_f <= vaf_r else dpr
+
+    drop, reasons = False, []
+    if ratio < ratio_hard and minor_depth >= min_minor_depth:
+        drop = True
+        reasons.append(f"strand-restricted(ratio={ratio:.3f},minor_dp={minor_depth})")
+    if sb > sb_hard:
+        drop = True
+        reasons.append(f"fisherSB={sb:.0f}")
+    return SBVerdict(drop, vaf_f, vaf_r, sb, reasons)
+
+
+# --------------------------------------------------------------------------- #
+# blacklist
+# --------------------------------------------------------------------------- #
+def load_blacklist(bed_fn: str | Path | None) -> set[tuple[str, int]]:
+    """Load a BED of known-artifact positions -> set of (chrom, 1-based pos)."""
+    sites: set[tuple[str, int]] = set()
+    if not bed_fn:
+        return sites
+    p = Path(bed_fn)
+    if not p.exists():
+        return sites
+    with p.open() as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if not line or line.startswith(("#", "track", "browser")):
+                continue
+            f = line.split("\t")
+            chrom, start, end = f[0], int(f[1]), int(f[2])
+            for pos1 in range(start + 1, end + 1):  # BED 0-based half-open -> 1-based
+                sites.add((chrom, pos1))
+    return sites
+
+
+# --------------------------------------------------------------------------- #
+# per-site allele depths from bcftools
+# --------------------------------------------------------------------------- #
+@dataclass
+class Site:
+    chrom: str
+    pos: int
+    ref: str
+    alt: str
+    ref_fwd: int
+    alt_fwd: int
+    ref_rev: int
+    alt_rev: int
+
+    @property
+    def depth(self) -> int:
+        return self.ref_fwd + self.alt_fwd + self.ref_rev + self.alt_rev
+
+    @property
+    def alt_depth(self) -> int:
+        return self.alt_fwd + self.alt_rev
+
+    @property
+    def vaf(self) -> float:
+        return self.alt_depth / self.depth if self.depth else 0.0
+
+
+def _bcftools() -> str:
+    exe = shutil.which("bcftools")
+    if not exe:
+        raise RuntimeError("bcftools not found on PATH (activate the pf_cnv conda env)")
+    return exe
+
+
+def iter_sites(
+    bam: str,
+    ref: str,
+    region: str,
+    trusted_sites: str | None,
+    q: int,
+    Q: int,
+    max_depth: int,
+) -> "list[Site]":
+    """Run mpileup|norm|query and yield biallelic-SNP candidate sites with strand depths."""
+    bcf = _bcftools()
+    mpileup = [
+        bcf, "mpileup", "-B", "-d", str(max_depth), "-q", str(q), "-Q", str(Q),
+        "-a", "FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/SP,FORMAT/DP",
+        "-f", ref, "-r", region,
+    ]
+    if trusted_sites:
+        mpileup += ["-T", trusted_sites]
+    mpileup += [bam, "-Ou"]
+
+    norm = [bcf, "norm", "-m-", "-f", ref, "-Ou"]
+    view = [bcf, "view", "-e", 'ALT="."', "-Ou"]
+    query = [bcf, "query", "-f", "%CHROM\t%POS\t%REF\t%ALT\t[%ADF]\t[%ADR]\n"]
+
+    p1 = subprocess.Popen(mpileup, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p2 = subprocess.Popen(norm, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p3 = subprocess.Popen(view, stdin=p2.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p4 = subprocess.Popen(query, stdin=p3.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for h in (p1.stdout, p2.stdout, p3.stdout):
+        h.close()
+    out, err = p4.communicate()
+    if p4.returncode != 0:
+        raise RuntimeError(f"bcftools pipeline failed: {err}")
+
+    sites: list[Site] = []
+    for line in out.splitlines():
+        chrom, pos, ref_b, alt_b, adf, adr = line.split("\t")
+        if alt_b in (".", "<*>") or len(ref_b) != 1 or len(alt_b) != 1:
+            continue  # SNPs only
+        if ref_b.upper() not in "ACGT" or alt_b.upper() not in "ACGT":
+            continue
+        try:
+            rf, af = (int(x) for x in adf.split(",")[:2])
+            rr, ar = (int(x) for x in adr.split(",")[:2])
+        except (ValueError, IndexError):
+            continue
+        sites.append(Site(chrom, int(pos), ref_b, alt_b, rf, af, rr, ar))
+    return sites
+
+
+# --------------------------------------------------------------------------- #
+# het calling + block finding
+# --------------------------------------------------------------------------- #
+@dataclass
+class HetSite:
+    site: Site
+    verdict: SBVerdict
+    status: str  # "het" | "artifact" | "blacklist"
+    reason: str
+
+
+def classify_sites(
+    sites: list[Site],
+    blacklist: set[tuple[str, int]],
+    *,
+    min_depth: int,
+    min_alt_depth: int,
+    vaf_low: float,
+    vaf_high: float,
+    sb_ratio_hard: float,
+    sb_min_minor_depth: int,
+    sb_phred_hard: float,
+) -> list[HetSite]:
+    """Return het-looking candidates, each labelled het / artifact / blacklist."""
+    out: list[HetSite] = []
+    for s in sites:
+        # only het-looking sites are candidates
+        if s.depth < min_depth or s.alt_depth < min_alt_depth:
+            continue
+        if not (vaf_low <= s.vaf <= vaf_high):
+            continue
+        v = strand_bias_verdict(
+            s.ref_fwd, s.alt_fwd, s.ref_rev, s.alt_rev,
+            ratio_hard=sb_ratio_hard, min_minor_depth=sb_min_minor_depth, sb_hard=sb_phred_hard,
+        )
+        if (s.chrom, s.pos) in blacklist:
+            out.append(HetSite(s, v, "blacklist", "position blacklisted"))
+        elif v.drop:
+            out.append(HetSite(s, v, "artifact", "; ".join(v.reasons)))
+        else:
+            out.append(HetSite(s, v, "het", ""))
+    return out
+
+
+def find_block(positions: list[int], max_gap: int) -> tuple[int, int, int] | None:
+    """Longest run of positions with internal gaps <= max_gap. Returns (start,end,n_sites)."""
+    if not positions:
+        return None
+    positions = sorted(positions)
+    best = (positions[0], positions[0], 1)
+    cur_start = cur_prev = positions[0]
+    cur_count = 1
+    for p in positions[1:]:
+        if p - cur_prev <= max_gap:
+            cur_count += 1
+            cur_prev = p
+        else:
+            if cur_count > best[2]:
+                best = (cur_start, cur_prev, cur_count)
+            cur_start = cur_prev = p
+            cur_count = 1
+    if cur_count > best[2]:
+        best = (cur_start, cur_prev, cur_count)
+    return best
+
+
+def copy_number_from_vaf(median_vaf: float) -> int | None:
+    """CN from the folded minor allele fraction: 0.5 -> 2, 0.33/0.67 -> 3, 0.25/0.75 -> 4."""
+    minor = min(median_vaf, 1.0 - median_vaf)
+    if minor <= 0:
+        return None
+    return round(1.0 / minor)
+
+
+@dataclass
+class HetResult:
+    sample: str
+    chrom: str
+    region_start: int
+    region_end: int
+    n_candidate: int
+    n_het: int
+    n_artifact: int
+    n_blacklist: int
+    block_start: int | None
+    block_end: int | None
+    block_len: int
+    n_block_sites: int
+    median_vaf: float | None
+    cn_estimate: int | None
+    fold_enrichment: float | None
+    present: bool
+
+
+def analyze(
+    bam: str,
+    ref: str,
+    chrom: str,
+    start: int,
+    end: int,
+    sample: str,
+    *,
+    trusted_sites: str | None = None,
+    blacklist: set[tuple[str, int]] | None = None,
+    q: int = 20,
+    Q: int = 25,
+    max_depth: int = 3000,
+    min_depth: int = 20,
+    min_alt_depth: int = 5,
+    vaf_low: float = 0.3,
+    vaf_high: float = 0.7,
+    max_gap: int = 4000,
+    sb_ratio_hard: float = 0.15,
+    sb_min_minor_depth: int = 20,
+    sb_phred_hard: float = 60.0,
+    min_block_len: int = 1000,
+    min_block_sites: int = 5,
+    min_fold_enrich: float = 2.0,
+) -> tuple[HetResult, list[HetSite]]:
+    region = f"{chrom}:{start}-{end}"
+    sites = iter_sites(bam, ref, region, trusted_sites, q, Q, max_depth)
+    classified = classify_sites(
+        sites, blacklist or set(),
+        min_depth=min_depth, min_alt_depth=min_alt_depth,
+        vaf_low=vaf_low, vaf_high=vaf_high,
+        sb_ratio_hard=sb_ratio_hard, sb_min_minor_depth=sb_min_minor_depth,
+        sb_phred_hard=sb_phred_hard,
+    )
+    het = [h for h in classified if h.status == "het"]
+    n_artifact = sum(1 for h in classified if h.status == "artifact")
+    n_blacklist = sum(1 for h in classified if h.status == "blacklist")
+
+    block = find_block([h.site.pos for h in het], max_gap)
+    block_start = block_end = None
+    block_len = n_block_sites = 0
+    median_vaf = cn = fold = None
+    present = False
+
+    if block:
+        block_start, block_end, n_block_sites = block
+        block_len = block_end - block_start + 1
+        in_sites = [h for h in het if block_start <= h.site.pos <= block_end]
+        out_sites = [h for h in het if not (block_start <= h.site.pos <= block_end)]
+        median_vaf = median(h.site.vaf for h in in_sites) if in_sites else None
+        cn = copy_number_from_vaf(median_vaf) if median_vaf is not None else None
+        window_len = end - start + 1
+        out_len = max(window_len - block_len, 1)
+        in_density = n_block_sites / block_len
+        out_density = len(out_sites) / out_len
+        fold = (in_density / out_density) if out_density > 0 else float("inf")
+        present = (
+            block_len >= min_block_len
+            and n_block_sites >= min_block_sites
+            and (fold >= min_fold_enrich or out_density == 0)
+        )
+
+    result = HetResult(
+        sample, chrom, start, end,
+        n_candidate=len(classified), n_het=len(het),
+        n_artifact=n_artifact, n_blacklist=n_blacklist,
+        block_start=block_start, block_end=block_end, block_len=block_len,
+        n_block_sites=n_block_sites,
+        median_vaf=median_vaf, cn_estimate=cn,
+        fold_enrichment=(None if fold == float("inf") else fold),
+        present=present,
+    )
+    return result, classified
+
+
+# --------------------------------------------------------------------------- #
+# output + CLI
+# --------------------------------------------------------------------------- #
+def _resolve_region(args) -> tuple[str, int, int]:
+    if args.region:
+        chrom, coords = args.region.split(":")
+        s, e = coords.split("-")
+        return chrom, int(s), int(e)
+    if args.call_regions and args.gene:
+        with open(args.call_regions, newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                if row["gene"] == args.gene:
+                    return row["chrom"], int(row["call_start"]), int(row["call_end"])
+        raise SystemExit(f"gene {args.gene!r} not found in {args.call_regions}")
+    raise SystemExit("provide --region CHROM:START-END, or --call-regions TSV + --gene")
+
+
+def write_sites_tsv(sample: str, classified: list[HetSite], out_fn: str | Path) -> None:
+    out_fn = Path(out_fn)
+    out_fn.parent.mkdir(parents=True, exist_ok=True)
+    with out_fn.open("w") as fo:
+        fo.write(
+            "\t".join(
+                ["sample", "chrom", "pos", "ref", "alt", "depth", "vaf",
+                 "vaf_fwd", "vaf_rev", "sb_phred", "status", "reason"]
+            ) + "\n"
+        )
+        for h in classified:
+            s = h.site
+            fo.write(
+                "\t".join(str(x) for x in [
+                    sample, s.chrom, s.pos, s.ref, s.alt, s.depth, f"{s.vaf:.4f}",
+                    f"{h.verdict.vaf_fwd:.4f}", f"{h.verdict.vaf_rev:.4f}",
+                    f"{h.verdict.sb_phred:.1f}", h.status, h.reason,
+                ]) + "\n"
+            )
+
+
+def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
+    out_fn = Path(out_fn)
+    out_fn.parent.mkdir(parents=True, exist_ok=True)
+    cols = [
+        "sample", "chrom", "region_start", "region_end", "n_candidate", "n_het",
+        "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
+        "n_block_sites", "median_vaf", "cn_estimate", "fold_enrichment", "present",
+    ]
+    with out_fn.open("w") as fo:
+        fo.write("\t".join(cols) + "\n")
+        fo.write("\t".join(str(getattr(result, c) if c != "median_vaf" else
+                 (f"{result.median_vaf:.4f}" if result.median_vaf is not None else ""))
+                 for c in cols) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--sample", required=True)
+    p.add_argument("--bam", required=True)
+    p.add_argument("--ref", required=True, help="reference FASTA (indexed)")
+    p.add_argument("--region", help="CHROM:START-END (1-based)")
+    p.add_argument("--call-regions", help="call_regions.tsv (use with --gene)")
+    p.add_argument("--gene", help="gene row to look up in --call-regions")
+    p.add_argument("--trusted-sites", help="OPTIONAL VCF/BED of trusted biallelic SNPs")
+    p.add_argument("--blacklist", help="BED of known-artifact positions to hard-exclude")
+    p.add_argument("--out-prefix", required=True, help="output prefix (.het_sites.tsv / .het_summary.tsv)")
+    # thresholds
+    p.add_argument("--mpileup-q", type=int, default=20)
+    p.add_argument("--mpileup-Q", type=int, default=25)
+    p.add_argument("--max-depth", type=int, default=3000)
+    p.add_argument("--min-depth", type=int, default=20)
+    p.add_argument("--min-alt-depth", type=int, default=5)
+    p.add_argument("--vaf-low", type=float, default=0.3)
+    p.add_argument("--vaf-high", type=float, default=0.7)
+    p.add_argument("--max-gap", type=int, default=4000)
+    p.add_argument("--sb-ratio-hard", type=float, default=0.15)
+    p.add_argument("--sb-min-minor-depth", type=int, default=20)
+    p.add_argument("--sb-phred-hard", type=float, default=60.0)
+    p.add_argument("--min-block-len", type=int, default=1000)
+    p.add_argument("--min-block-sites", type=int, default=5)
+    p.add_argument("--min-fold-enrich", type=float, default=2.0)
+    args = p.parse_args(argv)
+
+    chrom, start, end = _resolve_region(args)
+    result, classified = analyze(
+        args.bam, args.ref, chrom, start, end, args.sample,
+        trusted_sites=args.trusted_sites,
+        blacklist=load_blacklist(args.blacklist),
+        q=args.mpileup_q, Q=args.mpileup_Q, max_depth=args.max_depth,
+        min_depth=args.min_depth, min_alt_depth=args.min_alt_depth,
+        vaf_low=args.vaf_low, vaf_high=args.vaf_high, max_gap=args.max_gap,
+        sb_ratio_hard=args.sb_ratio_hard, sb_min_minor_depth=args.sb_min_minor_depth,
+        sb_phred_hard=args.sb_phred_hard,
+        min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
+        min_fold_enrich=args.min_fold_enrich,
+    )
+    write_sites_tsv(args.sample, classified, f"{args.out_prefix}.het_sites.tsv")
+    write_summary_tsv(result, f"{args.out_prefix}.het_summary.tsv")
+
+    mode = "trusted" if args.trusted_sites else "de-novo"
+    print(
+        f"hetblock[{mode}] {args.sample} {chrom}:{start}-{end}: "
+        f"{result.n_het} het, {result.n_artifact} artifact-dropped, "
+        f"{result.n_blacklist} blacklisted; "
+        f"block={result.block_start}-{result.block_end} "
+        f"({result.n_block_sites} sites, median VAF="
+        f"{result.median_vaf if result.median_vaf is None else round(result.median_vaf,3)}, "
+        f"CN~{result.cn_estimate}), present={result.present}",
+        file=sys.stderr,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
