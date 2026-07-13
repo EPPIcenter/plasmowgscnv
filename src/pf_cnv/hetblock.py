@@ -279,6 +279,7 @@ class HetResult:
     cn_estimate: int | None
     fold_enrichment: float | None
     present: bool
+    gene: str = ""               # call-region label (for integrate joins)
     monoclonal: str = "unknown"  # "True" | "False" | "unknown" (from Fws, see fws.py)
     fws: float | None = None
 
@@ -400,7 +401,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
     cols = [
-        "sample", "chrom", "region_start", "region_end", "n_candidate", "n_het",
+        "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
         "n_block_sites", "median_vaf", "cn_estimate", "fold_enrichment", "present",
         "monoclonal", "fws",
@@ -449,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--monoclonal", choices=["True", "False", "unknown"], default="unknown",
                    help="monoclonality from Fws (see fws.py)")
     p.add_argument("--fws", type=float, help="Fws value to record in the summary")
+    p.add_argument("--gene-label", default="", help="gene/call-region label written to the summary")
     p.add_argument("--require-monoclonal", action="store_true",
                    help="force present=False when --monoclonal False (do not call het duplications "
                         "in polyclonal samples)")
@@ -467,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
         min_fold_enrich=args.min_fold_enrich,
     )
+    result.gene = args.gene_label or (args.gene or "")
     result.monoclonal = args.monoclonal
     result.fws = args.fws
     if args.require_monoclonal and args.monoclonal == "False":

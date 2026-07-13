@@ -27,6 +27,7 @@ process HETBLOCK {
         --bam ${bam} \\
         --ref ${ref} \\
         --region ${chrom}:${rstart}-${rend} \\
+        --gene-label ${gene} \\
         --out-prefix ${sample_id}.${gene} \\
         ${trusted_arg} \\
         ${blacklist_arg} \\

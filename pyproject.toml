@@ -28,6 +28,9 @@ pf-cnv-gcnv-aux = "pf_cnv.intervals:main"
 pf-cnv-cluster = "pf_cnv.cluster:main"
 pf-cnv-fws = "pf_cnv.fws:main"
 pf-cnv-naivecov = "pf_cnv.naivecov:main"
+pf-cnv-genotype = "pf_cnv.genotype:main"
+pf-cnv-integrate = "pf_cnv.integrate:main"
+pf-cnv-pon = "pf_cnv.pon:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

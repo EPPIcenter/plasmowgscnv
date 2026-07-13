@@ -1,0 +1,214 @@
+"""Rule-based gCNV genotyper -- replaces MalariaGEN's Streamlit manual-curation step.
+
+Ports the Pf8 supplementary rule verbatim as a pure function (no human in the loop). From the
+raw coverage outputs (segments.vcf -> a segments TSV, and dCR.tsv), it emits a genotype
+GT in {-1 uncallable, 0 not amplified/deleted, 1 amplified/deleted} per (sample, gene) call
+region.
+
+Auto -1 (uncallable) if any of:
+  * number of segments on the contig > max_segments (5)  -- this is what rejects the noisy,
+    over-segmented sWGA profiles (a real event is a few clean segments);
+  * contig ploidy != 1 (non-haploid);
+  * no CN=1 segment, or CN=1 occupies < 80% of the contig (too much CN!=1 == noise).
+
+Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
+else pass segments with (QS >= 400 or QA >= 40). If a pass segment exists AND mean-abs-residual
+(dCR, segment CN) < 0.3, GT=1 iff a pass segment has CN > 1. Otherwise rescue: if CN=1 & QS>=1000
+segments occupy >= 80% of the contig and a CN!=1 segment occupies > 75% of the call region, GT=1
+iff CN>1; else -1.
+
+Deletion: only data 5' of or within the call region (subtelomeric noise lies 3'). Segments with
+any call-region overlap and QS >= 400; rescue uses a 20% call-region occupancy. GT=1 iff CN < 1.
+
+Ported verbatim from MalariaGEN's cnv_coverage_genotype_caller notebook.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from dataclasses import dataclass
+
+
+@dataclass
+class Segment:
+    chrom: str
+    start: int
+    end: int
+    cn: int
+    qs: float
+    qa: float
+    np: int
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start
+
+
+def read_segments(tsv) -> list[Segment]:
+    """Segments TSV: chrom start end cn qs qa np (from `bcftools query` on segments.vcf.gz)."""
+    out = []
+    with open(tsv) as fh:
+        for line in fh:
+            if not line.strip() or line.startswith(("#", "CHROM", "chrom")):
+                continue
+            f = line.rstrip("\n").split("\t")
+            out.append(Segment(f[0], int(f[1]), int(f[2]), int(f[3]),
+                               float(f[4]), float(f[5]), int(f[6])))
+    return out
+
+
+def read_dcr(tsv) -> list[tuple[str, int, int, float]]:
+    """dCR.tsv (skip @ header + the CONTIG header row): chrom start end copy_ratio."""
+    out = []
+    with open(tsv) as fh:
+        for line in fh:
+            if line.startswith("@") or line.startswith("CONTIG"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 4:
+                continue
+            try:
+                out.append((f[0], int(f[1]), int(f[2]), float(f[3])))
+            except ValueError:
+                continue
+    return out
+
+
+def _overlap(a_start, a_end, b_start, b_end) -> int:
+    return max(0, min(a_end, b_end) - max(a_start, b_start))
+
+
+@dataclass
+class Genotype:
+    gt: int                    # -1 / 0 / 1
+    reason: str
+    n_contig_segments: int
+    mean_abs_residual: float | None
+    determining_cn: int | None
+    region_dcr: float | None
+
+
+def genotype(
+    segments: list[Segment],
+    dcr: list[tuple[str, int, int, float]],
+    chrom: str,
+    region_start: int,
+    region_end: int,
+    call_type: str,          # "dup" | "del"
+    ploidy_ok: bool = True,
+    *,
+    max_segments: int = 5,
+    mar_threshold: float = 0.3,
+    qs_primary: float = 400,
+    qa_primary: float = 40,
+    amp_call_occupancy: float = 0.75,
+    del_rescue_occupancy: float = 0.20,
+    rescue_contig_cn1: float = 0.80,
+    rescue_qs: float = 1000,
+    min_contig_cn1_occ: float = 0.80,
+) -> Genotype:
+    region_len = region_end - region_start
+    segs = [s for s in segments if s.chrom == chrom]
+    if call_type == "del":  # only data 5' of or within the call region
+        segs = [s for s in segs if s.start <= region_end]
+
+    total_len = sum(s.length for s in segs)
+    contig_occ = {id(s): (s.length / total_len if total_len else 0) for s in segs}
+    region_occ = {id(s): (_overlap(s.start, s.end, region_start, region_end) / region_len
+                          if region_len else 0) for s in segs}
+
+    # --- auto-uncallable guards ---
+    if len(segs) > max_segments:
+        return Genotype(-1, f">{max_segments} segments on contig ({len(segs)})", len(segs), None, None, None)
+    if not ploidy_ok:
+        return Genotype(-1, "contig ploidy != 1", len(segs), None, None, None)
+    cn1_occ = sum(contig_occ[id(s)] for s in segs if s.cn == 1)
+    if not any(s.cn == 1 for s in segs):
+        return Genotype(-1, "no CN=1 segment on contig", len(segs), None, None, None)
+    if cn1_occ < min_contig_cn1_occ:
+        return Genotype(-1, f"CN=1 occupies <{min_contig_cn1_occ:.0%} of contig ({cn1_occ:.2f})",
+                        len(segs), None, None, None)
+
+    # --- mean absolute residual: dCR bins fully within a segment -> |dCR - segment CN| ---
+    residuals = []
+    for _, bs, be, cr in (d for d in dcr if d[0] == chrom):
+        for s in segs:
+            if bs >= s.start and be <= s.end:
+                residuals.append(abs(cr - s.cn))
+                break
+    mar = sum(residuals) / len(residuals) if residuals else None
+    region_crs = [cr for c, bs, be, cr in dcr
+                  if c == chrom and _overlap(bs, be, region_start, region_end) > 0]
+    region_dcr = sum(region_crs) / len(region_crs) if region_crs else None
+    acceptable_mar = mar is not None and mar < mar_threshold
+
+    # --- primary call over segments occupying enough of the call region ---
+    if call_type == "dup":
+        subset = [s for s in segs if region_occ[id(s)] >= amp_call_occupancy]
+        if any(s.qs == 0 or s.qa == 0 for s in subset):
+            return Genotype(-1, "QS or QA == 0 in call-region segment", len(segs), mar, None, region_dcr)
+        qc = [s for s in subset if s.qs >= qs_primary or s.qa >= qa_primary]
+    else:
+        subset = [s for s in segs if region_occ[id(s)] > 0.0]
+        qc = [s for s in subset if s.qs >= qs_primary]
+
+    if qc and acceptable_mar:
+        cn_target = (lambda c: c > 1) if call_type == "dup" else (lambda c: c < 1)
+        gt = 1 if any(cn_target(s.cn) for s in qc) else 0
+        dcn = next((s.cn for s in qc if cn_target(s.cn)), qc[0].cn)
+        return Genotype(gt, "called", len(segs), mar, dcn, region_dcr)
+
+    # --- rescue (GATK penalises QS for CN!=1 segments; rescue true events) ---
+    rescue_occ = sum(contig_occ[id(s)] for s in segs if s.cn == 1 and s.qs >= rescue_qs)
+    occ_needed = amp_call_occupancy if call_type == "dup" else del_rescue_occupancy
+    rescued = [s for s in segs if s.cn != 1 and region_occ[id(s)] > occ_needed]
+    if rescue_occ >= rescue_contig_cn1 and rescued:
+        cn_target = (lambda c: c > 1) if call_type == "dup" else (lambda c: c < 1)
+        gt = 1 if any(cn_target(s.cn) for s in rescued) else 0
+        dcn = next((s.cn for s in rescued if cn_target(s.cn)), rescued[0].cn)
+        return Genotype(gt, "rescued", len(segs), mar, dcn, region_dcr)
+    return Genotype(-1, "no determining segment / failed rescue", len(segs), mar, None, region_dcr)
+
+
+def _load_call_regions(fn):
+    rows = {}
+    with open(fn, newline="") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            ctype = "del" if r["gene"].lower().startswith("hrp") else "dup"
+            rows[r["gene"]] = (r["chrom"], int(r["gene_start"]), int(r["gene_end"]), ctype)
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--sample", required=True)
+    p.add_argument("--segments", required=True, help="segments TSV (chrom start end cn qs qa np)")
+    p.add_argument("--dcr", required=True, help="dCR.tsv")
+    p.add_argument("--call-regions", required=True)
+    p.add_argument("--ploidy", type=int, default=1, help="contig ploidy (default 1 haploid)")
+    p.add_argument("--out", required=True)
+    args = p.parse_args(argv)
+
+    segs = read_segments(args.segments)
+    dcr = read_dcr(args.dcr)
+    regions = _load_call_regions(args.call_regions)
+
+    with open(args.out, "w") as fo:
+        fo.write("sample\tgene\tcall_type\tgt\treason\tn_contig_segments\tmean_abs_residual\t"
+                 "determining_cn\tregion_dcr\n")
+        for gene, (chrom, gs, ge, ctype) in regions.items():
+            g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1))
+            mar = "" if g.mean_abs_residual is None else f"{g.mean_abs_residual:.3f}"
+            rdcr = "" if g.region_dcr is None else f"{g.region_dcr:.3f}"
+            dcn = "" if g.determining_cn is None else g.determining_cn
+            fo.write(f"{args.sample}\t{gene}\t{ctype}\t{g.gt}\t{g.reason}\t{g.n_contig_segments}\t"
+                     f"{mar}\t{dcn}\t{rdcr}\n")
+    print(f"genotype: {args.sample} genotyped {len(regions)} call regions -> {args.out}",
+          file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
