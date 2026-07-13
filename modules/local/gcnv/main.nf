@@ -127,7 +127,7 @@ process FILTER_INTERVALS {
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
-    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
     gatk FilterIntervals --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
@@ -165,7 +165,7 @@ process DETERMINE_PLOIDY {
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
-    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
     THEANO_FLAGS="base_compiledir=tmp" gatk DetermineGermlineContigPloidy --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
@@ -197,7 +197,7 @@ process GERMLINE_CNV {
 
     script:
     def xmx = task.memory.toMega().intValue() - 1024
-    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
     THEANO_FLAGS="base_compiledir=tmp" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
