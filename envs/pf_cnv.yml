@@ -1,0 +1,18 @@
+# Core Python + htslib environment for the pf_cnv package and samtools/bcftools steps.
+# Versions pinned to MalariaGEN's requirements.txt where they overlap (pysam, pandas,
+# numpy, scipy) so numeric behaviour matches the reference implementation.
+name: pf_cnv
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - samtools=1.21
+  - bcftools=1.21
+  - htslib=1.21            # provides tabix/bgzip
+  - pysam=0.23.0
+  - pandas=2.2.2
+  - numpy=1.26.4
+  - scipy=1.14.1
+  - pytest=8.*            # for the tests/ suite
+  - pip

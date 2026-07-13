@@ -1,0 +1,15 @@
+# GATK 4.5.0.0 environment for the gCNV steps (DetermineGermlineContigPloidy,
+# GermlineCNVCaller, PostprocessGermlineCNVCalls, PreprocessIntervals, AnnotateIntervals,
+# CollectReadCounts, IntervalListTools, FilterIntervals).
+#
+# NOTE: gCNV pulls in a specific Theano/PyMC/gcnvkernel stack that is fragile. MalariaGEN
+# deliberately runs GATK from the broadinstitute/gatk:4.5.0.0 container for this reason.
+# This env is the conda fallback; the container profile is the reproducible path (see
+# conf/profiles.config). On Apple Silicon, gatk4 resolves via osx-64 (Rosetta) — build with
+# CONDA_SUBDIR=osx-64 if a native solve fails.
+name: pf_cnv_gatk
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - gatk4=4.5.0.0
