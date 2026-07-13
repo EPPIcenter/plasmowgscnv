@@ -8,6 +8,7 @@ include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
 include { FWS_WF            } from './subworkflows/local/fws/main.nf'
+include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -58,6 +59,7 @@ workflow {
     def run_faceaway = params.run_faceaway.toString().toBoolean()
     def run_hetblock = params.run_hetblock.toString().toBoolean()
     def run_gcnv     = params.run_gcnv.toString().toBoolean()
+    def run_naivecov = params.run_naivecov.toString().toBoolean()
     def run_fws      = params.run_fws.toString().toBoolean()
 
     // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV.
@@ -88,6 +90,15 @@ workflow {
             HET_EVIDENCE(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_mono)
         } else {
             log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
+        }
+    }
+
+    // Naive coverage-ratio CNV test -- a transparent complement to gCNV.
+    if (run_naivecov) {
+        if (params.genome_fnp) {
+            NAIVECOV_WF(ch_bams, params.regions_class_fnp, params.call_regions_fnp, params.genome_fnp)
+        } else {
+            log.warn "NAIVECOV_WF skipped: --genome_fnp not provided"
         }
     }
 
