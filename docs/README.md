@@ -105,7 +105,28 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 | 1 | `hetblock` (optional trusted sites + strand-bias artifact filter) | **done — discriminates known CRT positives from negatives** |
 | 2 | GATK gCNV stages 01+03, per-cohort (`coverage_gcnv`), container-based | **done — runs in the GATK container; needs full cohort for trustworthy calls** |
 | B | de-novo coverage-bias clustering (`cluster`, mosdepth + Ward) for cohort assignment | **done — cleanly separates sWGA / gDNA / lab-isolate biases** |
+| + | `naivecov` (mosdepth coverage-ratio), `fws` (monoclonality gate) | **done — validated on the positives** |
 | 3 | `genotype` (rule-based, replaces Streamlit), `integrate`, `pon`, full docs/tests | pending |
+
+**Fws monoclonality gate.** gCNV works on any complexity of infection, but the het-block caller
+is only valid on **monoclonal** samples. `fws.py` (a pure-Python reimplementation of
+`moimix::getFws`) computes Fws per sample from cohort allele depths at the trusted sites,
+**excluding the CNV call windows** (a CNV there would inflate heterozygosity and falsely depress
+Fws). Fws ≥ 0.95 ⇒ monoclonal; hetblock is gated on it. On the 20 immrse samples: 18/20
+monoclonal (both CRT positives ≈ 0.985–0.994 despite their duplication), and it flagged one
+clearly polyclonal sample (Fws 0.69) where het-block would be invalid.
+
+**Naive coverage test.** `naivecov.py` is a transparent complement to gCNV: mosdepth over a broad
+per-gene window, normalised per-sample by chromosome median then per-window by the within-cohort
+median, then a sustained-block finder. Broad windows capture novel events; `in_call_region`
+annotates blocks (integrate requires het/gCNV concordance to reject sWGA-noise blocks). On the
+positives it lit up the CRT event at ~1.7–1.9×, concordant with het and gCNV.
+
+> **gCNV needs the full cohort + all gene windows.** A 20-sample, all-6-windows run (4,031
+> filtered bins) gave clean concordant calls — both CRT positives at dCR ≈ 1.86–1.88 with a
+> genotyped CN=2 segment over ~398–442 kb (matching the het block); the earlier single-window
+> smoke test was undertrained. The segment genotyper still over-calls on sWGA, which is why
+> `integrate` + `pon` (require a second orthogonal line) are essential.
 
 **gCNV needs the container.** The conda `gatk4` package omits the gCNV Python stack
 (`gcnvkernel`/Theano) and it is unbuildable on osx-arm64, so the GATK gCNV steps run from
