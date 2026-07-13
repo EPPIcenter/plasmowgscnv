@@ -103,8 +103,21 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 |---|---|---|
 | 0 | `faceaway`, `bpcheck`, `exclude`, assets, envs, config/resource model | **done — faceaway runs green** |
 | 1 | `hetblock` (optional trusted sites + strand-bias artifact filter) | **done — discriminates known CRT positives from negatives** |
-| 2 | `intervals.nf` (GATK stage 01), `coverage_gcnv.nf` (stage 03, COHORT) | pending |
+| 2 | GATK gCNV stages 01+03, per-cohort (`coverage_gcnv`), container-based | **done — runs in the GATK container; needs full cohort for trustworthy calls** |
+| B | de-novo coverage-bias clustering (`cluster`, mosdepth + Ward) for cohort assignment | **done — cleanly separates sWGA / gDNA / lab-isolate biases** |
 | 3 | `genotype` (rule-based, replaces Streamlit), `integrate`, `pon`, full docs/tests | pending |
+
+**gCNV needs the container.** The conda `gatk4` package omits the gCNV Python stack
+(`gcnvkernel`/Theano) and it is unbuildable on osx-arm64, so the GATK gCNV steps run from
+`broadinstitute/gatk:4.5.0.0` (`-profile docker`/`singularity`); see [../docker/README.md](../docker/README.md).
+gCNV is trained **per cohort** from a required `--cohort_manifest_fnp` (`sample<TAB>cohort`).
+Trustworthy calls need the full cohort across all gene windows — a small single-window smoke
+run is undertrained and will produce spurious calls (as expected on noisy sWGA coverage).
+
+**De-novo cohorts.** `--run_cluster` runs mosdepth over core-genome windows and clusters
+samples by their relative-coverage (bias) profile, emitting a `cohort_manifest.tsv` for gCNV so
+only same-bias samples train together. Defaults to a Ward correlation-distance cut (robust
+across projects, where the number of biases varies).
 
 On the project's known CRT-positive BAMs, `hetblock` (de novo, no trusted sites) called a
 contiguous ~0.47-VAF block from ~401,883 across the CRT locus (median VAF ~0.5 ⇒ 2 copies,
