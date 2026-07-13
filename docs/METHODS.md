@@ -96,6 +96,27 @@ rate. **Provenance of the trusted-sites file is the user's responsibility** and 
 here when finalized (project value: `immrse_uganda_snps.bed`, 27,897 biallelic SNP sites over
 the Pf contigs).
 
+## hrp2/hrp3 deletion handling (`src/pf_cnv/delbreak.py`)
+
+Deletions are called differently from amplifications and are grounded in **Hathaway, Kim et al.
+eLife 2024** (doi:10.7554/eLife.93534), not the MalariaGEN manual-IGV step. A deletion requires
+coverage **and** a breakpoint mechanism; coverage-only stays uncallable.
+
+The chr11/chr13 breakpoint sits inside a **15.2 kb paralogous rRNA segmental duplication**
+(chr11 1,918,030–1,933,379; chr13 2,792,023–2,807,386) where reads multimap — so the junction is
+never hunted there. Instead patterns are read off **unique-sequence coverage** (0-based, 3D7 v3):
+
+- **pfhrp3 13-11++** (most common): chr13 unique 3′ window `2,841,776–2,844,785` ≈ 0 (deleted)
+  **and** chr11 unique post-paralogy window `1,933,379–2,003,328` ≈ 2× (duplicated).
+- **pfhrp3 13-5++**: chr5 `952,668–979,203` (incl. pfmdr1) ≈ 2× + discordant chr13(~2,835,587)→chr5
+  read pairs (that breakpoint is 3′ of the paralogy, unique).
+- **pfhrp3 13-TARE1 / all pfhrp2**: telomere healing — TARE1 at the coverage drop. pfhrp2
+  (chr8 `1,375,557–1,387,982`) occurs only by telomere healing.
+
+**TARE1** = the degenerate 7 bp repeat **`TT[CT]AGGG`** (Vernick & McCutchan 1988); detected by
+counting ≥2 unit occurrences per read (imperfect tandems), either strand. Validated on lab
+strains: HB3 / PfSD01 → 13-11++; Dd2 / D10 → pfhrp2 telomere healing.
+
 ## Citations to add as modules land
 
 MalariaGEN Pf8 supplementary; Turkiewicz 2020 (PLoS Genet, GCH1 amplicon catalog);
