@@ -23,7 +23,7 @@ workflow COVERAGE_GCNV {
     ch_bams          // channel: [ sample_id, bam, bai ]
     call_regions_fnp // path
     genome_fnp       // path (FASTA; .fai and .dict beside it)
-    cohort_manifest_fnp // path: TSV with header `sample<TAB>cohort`
+    ch_cohort        // channel: [ sample_id, cohort ]  (built in main.nf; default single cohort)
 
     main:
     def dict_fnp = genome_fnp.replaceAll(/\.(fa|fasta)$/, '.dict')
@@ -46,12 +46,7 @@ workflow COVERAGE_GCNV {
     ch_annotated = ANNOTATE_INTERVALS(ch_ref, ch_intervals).annotated.first()
     ch_counts    = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts  // [ sid, counts ]
 
-    // --- assign each sample's read counts to its cohort ---
-    ch_cohort = Channel
-        .fromPath(cohort_manifest_fnp, checkIfExists: true)
-        .splitCsv(header: true, sep: '\t')
-        .map { row -> tuple(row.sample, row.cohort) }
-
+    // --- assign each sample's read counts to its cohort (ch_cohort provided by main.nf) ---
     ch_cohort_counts = ch_counts
         .join(ch_cohort)                         // [ sid, counts, cohort ]
         .map { sid, counts, cohort -> tuple(cohort, counts) }

@@ -24,6 +24,16 @@ include { GENOTYPE; INTEGRATE; DELBREAK } from './modules/local/integrate/main.n
 
 def build_bam_channel() {
     def delim = params.sample_id_delim
+    // optional subset: a 1-column file of sample entries (e.g. `8025874502`, `8025874502.*`, or
+    // `8025874502.sorted.bam`). Each line is reduced to the id token (before the first '.') and
+    // only matching BAMs are run -- handy when a directory has extra/QC-failed BAMs.
+    def subset = null
+    if (params.sample_subset_fnp) {
+        subset = file(params.sample_subset_fnp, checkIfExists: true).readLines()
+            .findAll { it?.trim() }
+            .collect { it.trim().tokenize('.')[0] }
+            .toSet()
+    }
     Channel
         .fromPath("${params.bam_dir}/${params.bam_glob}", checkIfExists: true)
         .map { bam ->
@@ -38,6 +48,7 @@ def build_bam_channel() {
             }
             tuple(sid, bam, bai)
         }
+        .filter { sid, bam, bai -> subset == null || subset.contains(sid) }
 }
 
 workflow {
@@ -115,10 +126,15 @@ workflow {
         log.warn "NAIVECOV_WF skipped: --genome_fnp not provided"
     }
 
-    // Coverage-based CNV (GATK gCNV) -- requires a genome AND a cohort manifest for per-cohort
-    // training (only same-bias samples are modelled together).
-    if (run_gcnv && params.genome_fnp && params.cohort_manifest_fnp) {
-        COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, params.cohort_manifest_fnp)
+    // Coverage-based CNV (GATK gCNV) -- trained per cohort. Cohort assignment: the manifest if
+    // given, else a single 'all' cohort (all samples modelled together). Run --run_cluster first
+    // if you want de-novo bias-based cohorts.
+    if (run_gcnv && params.genome_fnp) {
+        ch_cohort = params.cohort_manifest_fnp
+            ? Channel.fromPath(params.cohort_manifest_fnp, checkIfExists: true)
+                     .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
+            : ch_bams.map { sid, bam, bai -> tuple(sid, 'all') }
+        COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {
@@ -133,6 +149,6 @@ workflow {
             )
         }
     } else if (run_gcnv) {
-        log.warn "COVERAGE_GCNV skipped: needs both --genome_fnp and --cohort_manifest_fnp"
+        log.warn "COVERAGE_GCNV skipped: --genome_fnp not provided"
     }
 }
