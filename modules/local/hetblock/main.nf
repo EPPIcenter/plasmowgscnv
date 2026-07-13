@@ -1,0 +1,33 @@
+process HETBLOCK {
+    tag "${sample_id}:${gene}"
+    label 'process_single'
+
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    tuple val(sample_id), path(bam), path(bai), val(gene), val(chrom), val(rstart), val(rend)
+    tuple path(ref), path(fai)
+    path trusted
+    path blacklist
+
+    output:
+    tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_summary.tsv"), emit: summary
+    tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_sites.tsv"),   emit: sites
+
+    script:
+    def extra_args   = task.ext.args ? task.ext.args : ''
+    def trusted_arg   = trusted.name   != 'NO_TRUSTED_SITES.txt' ? "--trusted-sites ${trusted}" : ''
+    def blacklist_arg = blacklist.name != 'NO_BLACKLIST.txt'     ? "--blacklist ${blacklist}"   : ''
+    """
+    python -m pf_cnv.hetblock \\
+        --sample ${sample_id} \\
+        --bam ${bam} \\
+        --ref ${ref} \\
+        --region ${chrom}:${rstart}-${rend} \\
+        --out-prefix ${sample_id}.${gene} \\
+        ${trusted_arg} \\
+        ${blacklist_arg} \\
+        ${extra_args}
+    """
+}

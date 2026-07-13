@@ -4,6 +4,7 @@ nextflow.enable.dsl = 2
 
 include { paramsSummaryLog } from 'plugin/nf-schema'
 include { FACEAWAY_EVIDENCE } from './subworkflows/local/faceaway/main.nf'
+include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -48,9 +49,21 @@ workflow {
 
     ch_bams = build_bam_channel()
 
+    // Breakpoint (faceaway) evidence -- needs no reference genome.
     FACEAWAY_EVIDENCE(
         ch_bams,
         params.breakpoints_tandem_fnp,
         params.breakpoints_dtd_fnp,
     )
+
+    // Heterozygosity-block evidence -- requires a reference genome (superset of BAM contigs).
+    if (params.genome_fnp) {
+        HET_EVIDENCE(
+            ch_bams,
+            params.call_regions_fnp,
+            params.genome_fnp,
+        )
+    } else {
+        log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
+    }
 }

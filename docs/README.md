@@ -102,8 +102,15 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 | phase | modules | status |
 |---|---|---|
 | 0 | `faceaway`, `bpcheck`, `exclude`, assets, envs, config/resource model | **done — faceaway runs green** |
-| 1 | `hetblock` (requires `het_trusted_sites`) | pending |
+| 1 | `hetblock` (optional trusted sites + strand-bias artifact filter) | **done — discriminates known CRT positives from negatives** |
 | 2 | `intervals.nf` (GATK stage 01), `coverage_gcnv.nf` (stage 03, COHORT) | pending |
 | 3 | `genotype` (rule-based, replaces Streamlit), `integrate`, `pon`, full docs/tests | pending |
+
+On the project's known CRT-positive BAMs, `hetblock` (de novo, no trusted sites) called a
+contiguous ~0.47-VAF block from ~401,883 across the CRT locus (median VAF ~0.5 ⇒ 2 copies,
+`present=True`) in both positives and no block in a negative — while faceaway at the five
+curated CRT breakpoints stayed silent (the Ugandan architecture's junctions aren't in the
+SE-Asian/Laos curated set). This is exactly the coverage/het-vs-faceaway complementarity the
+truth table encodes.
 
 See [METHODS.md](METHODS.md) for the provenance of every ported number.
