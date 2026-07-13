@@ -9,7 +9,7 @@ include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
 include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
-include { GENOTYPE; INTEGRATE } from './modules/local/integrate/main.nf'
+include { GENOTYPE; INTEGRATE; DELBREAK } from './modules/local/integrate/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -85,6 +85,13 @@ workflow {
     ch_faceaway = Channel.value(no_fa)
     ch_het      = Channel.value(no_het)
     ch_naivecov = Channel.value(no_nc)
+    ch_delbreak = Channel.value(file("${projectDir}/etc/NO_DB.txt"))
+
+    // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
+    if (run_integrate) {
+        DELBREAK(ch_bams, file(params.call_regions_fnp))
+        ch_delbreak = DELBREAK.out.delbreak.collect()
+    }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
     if (run_faceaway) {
@@ -121,6 +128,7 @@ workflow {
                 ch_het,
                 ch_faceaway,
                 ch_naivecov,
+                ch_delbreak,
                 file(params.call_regions_fnp),
             )
         }

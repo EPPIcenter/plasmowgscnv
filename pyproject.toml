@@ -31,6 +31,7 @@ pf-cnv-naivecov = "pf_cnv.naivecov:main"
 pf-cnv-genotype = "pf_cnv.genotype:main"
 pf-cnv-integrate = "pf_cnv.integrate:main"
 pf-cnv-pon = "pf_cnv.pon:main"
+pf-cnv-delbreak = "pf_cnv.delbreak:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

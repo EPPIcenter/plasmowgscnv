@@ -109,6 +109,25 @@ def load_naivecov(spec) -> dict[tuple[str, str], dict]:
     return out
 
 
+def load_delbreak(spec) -> dict[tuple[str, str], dict]:
+    out = {}
+    for fn in _glob(spec, "*.delbreak.tsv"):
+        with open(fn, newline="") as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                out[(r["sample"], r["gene"])] = {
+                    "deletion_present": r.get("deletion_present", "") == "True",
+                    "deletion_type": r.get("deletion_type", ""),
+                    "breakpoint_region": r.get("breakpoint_region", ""),
+                }
+    return out
+
+
+# deletion_type values that constitute a confirmed breakpoint mechanism
+_CONFIRMED_DEL_TYPES = {
+    "Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing",
+}
+
+
 def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[str, str, str]:
     """Return (concordance_class, final_call, confidence) from the three primary lines.
     cov: -1/0/1 ; het: True/False/None(NA-polyclonal/absent-data) ; fa: -1/0/1."""
@@ -141,9 +160,10 @@ def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[st
     return "discordant", "no_call", "low"
 
 
-def integrate(genotype, hetblock, faceaway, naivecov, genes, prop_thr, min_reads):
+def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads):
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
-                     | {s for (s, g) in naivecov} | {s for (s, g) in faceaway})
+                     | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
+                     | {s for (s, g) in delbreak})
     rows = []
     for s in samples:
         for gene in genes:
@@ -162,12 +182,28 @@ def integrate(genotype, hetblock, faceaway, naivecov, genes, prop_thr, min_reads
             fa_key = (s, FACEAWAY_TARGET.get(gene))
             fa = faceaway.get(fa_key)
             fa_call = fa["call"] if fa else 0
-
             nc = naivecov.get((s, gene))
-            n_lines = sum([cov == 1, het_val is True, fa_call == 1,
-                           bool(nc and nc["call"] == "dup" and nc["in_call_region"])])
+            db = delbreak.get((s, gene))
 
-            cls, final, conf = concordance(cov, het_val, fa_call, call_type)
+            deletion_type = db["deletion_type"] if db else ""
+            breakpoint_region = db["breakpoint_region"] if db else ""
+
+            if call_type == "del":
+                # a deletion needs coverage + breakpoint evidence (Hathaway 2024 / MalariaGEN):
+                db_confirmed = bool(db and db["deletion_type"] in _CONFIRMED_DEL_TYPES)
+                db_coverage = bool(db and db["deletion_present"])
+                if db_confirmed:
+                    cls, final, conf = deletion_type, "deletion", "high"
+                elif db_coverage or cov == 1:
+                    cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
+                else:
+                    cls, final, conf = "no_deletion", "no_call", "moderate"
+                n_lines = sum([cov == 1, db_coverage, db_confirmed])
+            else:
+                cls, final, conf = concordance(cov, het_val, fa_call, call_type)
+                n_lines = sum([cov == 1, het_val is True, fa_call == 1,
+                               bool(nc and nc["call"] == "dup" and nc["in_call_region"])])
+
             rows.append({
                 "sample": s, "gene": gene, "call_type": call_type,
                 "coverage_gt": cov,
@@ -177,6 +213,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, genes, prop_thr, min_reads
                 "faceaway_call": fa_call,
                 "naivecov_call": (nc["call"] if nc else ""),
                 "naivecov_in_region": (str(nc["in_call_region"]) if nc else ""),
+                "deletion_type": deletion_type,
+                "breakpoint_region": breakpoint_region,
                 "n_supporting_lines": n_lines,
                 "concordance_class": cls,
                 "final_call": final,
@@ -191,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hetblock", help="dir/file of *.het_summary.tsv")
     p.add_argument("--faceaway", help="dir/file of *.faceaway.tsv")
     p.add_argument("--naivecov", help="naivecov_summary.tsv")
+    p.add_argument("--delbreak", help="dir/file of *.delbreak.tsv (hrp2/hrp3 deletion breakpoints)")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--faceaway-proportion-threshold", type=float, default=0.025)
     p.add_argument("--faceaway-min-reads", type=int, default=40)
@@ -206,10 +245,12 @@ def main(argv: list[str] | None = None) -> int:
     het = load_hetblock(args.hetblock) if args.hetblock else {}
     fa = load_faceaway(args.faceaway, args.faceaway_proportion_threshold, args.faceaway_min_reads) if args.faceaway else {}
     nc = load_naivecov(args.naivecov) if args.naivecov else {}
+    db = load_delbreak(args.delbreak) if args.delbreak else {}
 
-    rows = integrate(gt, het, fa, nc, genes, args.faceaway_proportion_threshold, args.faceaway_min_reads)
+    rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold, args.faceaway_min_reads)
     cols = ["sample", "gene", "call_type", "coverage_gt", "het_present", "het_monoclonal",
             "faceaway_prop", "faceaway_call", "naivecov_call", "naivecov_in_region",
+            "deletion_type", "breakpoint_region",
             "n_supporting_lines", "concordance_class", "final_call", "confidence"]
     with open(args.out, "w") as fo:
         fo.write("\t".join(cols) + "\n")
