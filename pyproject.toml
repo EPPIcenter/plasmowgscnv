@@ -24,6 +24,7 @@ pf-cnv-bpcheck = "pf_cnv.bpcheck:main"
 pf-cnv-faceaway = "pf_cnv.faceaway:main"
 pf-cnv-exclude = "pf_cnv.exclude:main"
 pf-cnv-hetblock = "pf_cnv.hetblock:main"
+pf-cnv-gcnv-aux = "pf_cnv.intervals:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

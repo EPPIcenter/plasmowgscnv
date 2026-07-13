@@ -5,6 +5,7 @@ nextflow.enable.dsl = 2
 include { paramsSummaryLog } from 'plugin/nf-schema'
 include { FACEAWAY_EVIDENCE } from './subworkflows/local/faceaway/main.nf'
 include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
+include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -49,21 +50,37 @@ workflow {
 
     ch_bams = build_bam_channel()
 
+    // Coerce toggles robustly: a CLI `--run_x false` arrives as the STRING "false" (truthy in
+    // Groovy), so compare via toBoolean() rather than truthiness.
+    def run_faceaway = params.run_faceaway.toString().toBoolean()
+    def run_hetblock = params.run_hetblock.toString().toBoolean()
+    def run_gcnv     = params.run_gcnv.toString().toBoolean()
+
     // Breakpoint (faceaway) evidence -- needs no reference genome.
-    FACEAWAY_EVIDENCE(
-        ch_bams,
-        params.breakpoints_tandem_fnp,
-        params.breakpoints_dtd_fnp,
-    )
+    if (run_faceaway) {
+        FACEAWAY_EVIDENCE(
+            ch_bams,
+            params.breakpoints_tandem_fnp,
+            params.breakpoints_dtd_fnp,
+        )
+    }
 
     // Heterozygosity-block evidence -- requires a reference genome (superset of BAM contigs).
-    if (params.genome_fnp) {
-        HET_EVIDENCE(
-            ch_bams,
-            params.call_regions_fnp,
-            params.genome_fnp,
-        )
-    } else {
-        log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
+    if (run_hetblock) {
+        if (params.genome_fnp) {
+            HET_EVIDENCE(ch_bams, params.call_regions_fnp, params.genome_fnp)
+        } else {
+            log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
+        }
+    }
+
+    // Coverage-based CNV (GATK gCNV) -- requires a genome AND a cohort manifest for per-cohort
+    // training (only same-bias samples are modelled together).
+    if (run_gcnv) {
+        if (params.genome_fnp && params.cohort_manifest_fnp) {
+            COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, params.cohort_manifest_fnp)
+        } else {
+            log.warn "COVERAGE_GCNV skipped: needs both --genome_fnp and --cohort_manifest_fnp"
+        }
     }
 }

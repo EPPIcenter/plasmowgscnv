@@ -1,0 +1,302 @@
+/*
+ * GATK gCNV modules (stages 01 + 03), ported from MalariaGEN with numerics preserved 1:1.
+ * Per-process software: pf_cnv env for the aux builder, GATK env/container for the rest.
+ *
+ * Flow: BUILD_GCNV_AUX -> PREPROCESS_INTERVALS -> ANNOTATE_INTERVALS + COLLECT_READ_COUNTS
+ *       -> (per cohort) FILTER_INTERVALS -> DETERMINE_PLOIDY -> GERMLINE_CNV (COHORT)
+ *       -> COLLATE_CALLS -> POSTPROCESS_CALLS (per sample).
+ */
+
+// ------------------------------------------------------------------ stage 01
+
+process BUILD_GCNV_AUX {
+    tag 'gcnv_aux'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    path call_regions
+    tuple path(ref), path(fai), path(dict)
+
+    output:
+    path 'gcnv_windows.bed',        emit: windows
+    path 'contig_ploidy_priors.tsv', emit: priors
+
+    script:
+    """
+    python -m pf_cnv.intervals \\
+        --call-regions ${call_regions} --fai ${fai} \\
+        --flank ${params.gcnv_window_flank} \\
+        --out-windows gcnv_windows.bed --out-priors contig_ploidy_priors.tsv \\
+        --prior-0 ${params.gcnv_ploidy_prior_0} --prior-1 ${params.gcnv_ploidy_prior_1} \\
+        --prior-2 ${params.gcnv_ploidy_prior_2} --prior-3 ${params.gcnv_ploidy_prior_3}
+    """
+}
+
+process PREPROCESS_INTERVALS {
+    tag 'preprocess_intervals'
+    label 'process_single'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple path(ref), path(fai), path(dict)
+    path intervals_of_interest
+
+    output:
+    path 'preprocessed.interval_list', emit: intervals
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    """
+    gatk PreprocessIntervals --java-options "-Xmx${xmx}m" \\
+        --reference ${ref} \\
+        --intervals ${intervals_of_interest} \\
+        --bin-length ${params.gcnv_bin_length} \\
+        --padding ${params.gcnv_padding} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output preprocessed.interval_list
+    """
+}
+
+process ANNOTATE_INTERVALS {
+    tag 'annotate_intervals'
+    label 'process_single'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple path(ref), path(fai), path(dict)
+    path intervals
+
+    output:
+    path 'annotated.interval_list', emit: annotated
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    """
+    gatk AnnotateIntervals --java-options "-Xmx${xmx}m" \\
+        --reference ${ref} \\
+        --intervals ${intervals} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output annotated.interval_list
+    """
+}
+
+process COLLECT_READ_COUNTS {
+    tag "${sample_id}"
+    label 'process_low'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(sample_id), path(bam), path(bai)
+    path intervals
+
+    output:
+    tuple val(sample_id), path("${sample_id}.counts.tsv"), emit: counts
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    """
+    gatk CollectReadCounts --java-options "-Xmx${xmx}m" \\
+        --intervals ${intervals} \\
+        --input ${bam} \\
+        --format TSV \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output ${sample_id}.counts.tsv
+    """
+}
+
+// ------------------------------------------------------------------ stage 03 (per cohort)
+
+process FILTER_INTERVALS {
+    tag "${cohort}"
+    label 'process_low'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(cohort), path(counts, stageAs: 'counts/*')
+    path intervals
+    path annotated
+
+    output:
+    tuple val(cohort), path("${cohort}.filtered.interval_list"), emit: filtered
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    """
+    mkdir -p tmp
+    gatk FilterIntervals --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        --intervals ${intervals} \\
+        --annotated-intervals ${annotated} \\
+        ${input_flags} \\
+        --minimum-gc-content ${params.filter_intervals_minimum_gc_content} \\
+        --maximum-gc-content ${params.filter_intervals_maximum_gc_content} \\
+        --minimum-mappability ${params.filter_intervals_minimum_mappability} \\
+        --maximum-mappability ${params.filter_intervals_maximum_mappability} \\
+        --minimum-segmental-duplication-content ${params.filter_intervals_minimum_segmental_duplication_content} \\
+        --maximum-segmental-duplication-content ${params.filter_intervals_maximum_segmental_duplication_content} \\
+        --low-count-filter-count-threshold ${params.filter_intervals_low_count_filter_count_threshold} \\
+        --low-count-filter-percentage-of-samples ${params.filter_intervals_low_count_filter_percentage_of_samples} \\
+        --extreme-count-filter-minimum-percentile ${params.filter_intervals_extreme_count_filter_minimum_percentile} \\
+        --extreme-count-filter-maximum-percentile ${params.filter_intervals_extreme_count_filter_maximum_percentile} \\
+        --extreme-count-filter-percentage-of-samples ${params.filter_intervals_extreme_count_filter_percentage_of_samples} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output ${cohort}.filtered.interval_list
+    """
+}
+
+process DETERMINE_PLOIDY {
+    tag "${cohort}"
+    label 'process_medium'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(cohort), path(counts, stageAs: 'counts/*'), path(filtered)
+    path priors
+
+    output:
+    tuple val(cohort), path("${cohort}-contig-ploidy-model"), path("${cohort}-contig-ploidy-calls"), emit: ploidy
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    """
+    mkdir -p tmp
+    THEANO_FLAGS="base_compiledir=tmp" gatk DetermineGermlineContigPloidy --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        ${input_flags} \\
+        --intervals ${filtered} \\
+        --contig-ploidy-priors ${priors} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output . \\
+        --output-prefix ${cohort}-contig-ploidy \\
+        --mean-bias-standard-deviation ${params.contig_ploidy_model_mean_bias_standard_deviation} \\
+        --mapping-error-rate ${params.contig_ploidy_model_mapping_error_rate} \\
+        --global-psi-scale ${params.contig_ploidy_model_global_psi_scale} \\
+        --sample-psi-scale ${params.contig_ploidy_model_sample_psi_scale}
+    """
+}
+
+process GERMLINE_CNV {
+    tag "${cohort}"
+    label 'process_high'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(cohort), path(counts, stageAs: 'counts/*'), path(filtered), path(ploidy_calls)
+    path annotated
+
+    output:
+    tuple val(cohort), path("${cohort}-gcnv-model"), path("${cohort}-gcnv-calls"), path(ploidy_calls), emit: gcnv
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 1024
+    def input_flags = counts.collect { "--input ${it}" }.join(' ')
+    """
+    mkdir -p tmp
+    THEANO_FLAGS="base_compiledir=tmp" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        --run-mode COHORT \\
+        --contig-ploidy-calls ${ploidy_calls} \\
+        --intervals ${filtered} \\
+        --annotated-intervals ${annotated} \\
+        ${input_flags} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output . \\
+        --output-prefix ${cohort}-gcnv \\
+        --p-alt ${params.gcnv_model_p_alt} \\
+        --p-active ${params.gcnv_model_p_active} \\
+        --cnv-coherence-length ${params.gcnv_model_cnv_coherence_length} \\
+        --class-coherence-length ${params.gcnv_model_class_coherence_length} \\
+        --max-copy-number ${params.gcnv_model_max_copy_number} \\
+        --max-bias-factors ${params.gcnv_model_max_bias_factors} \\
+        --mapping-error-rate ${params.gcnv_model_mapping_error_rate} \\
+        --interval-psi-scale ${params.gcnv_model_interval_psi_scale} \\
+        --sample-psi-scale ${params.gcnv_model_sample_psi_scale} \\
+        --depth-correction-tau ${params.gcnv_model_depth_correction_tau} \\
+        --log-mean-bias-standard-deviation ${params.gcnv_model_log_mean_bias_standard_deviation} \\
+        --init-ard-rel-unexplained-variance ${params.gcnv_model_init_ard_rel_unexplained_variance} \\
+        --num-gc-bins ${params.gcnv_model_num_gc_bins} \\
+        --gc-curve-standard-deviation ${params.gcnv_model_gc_curve_standard_deviation} \\
+        --copy-number-posterior-expectation-mode ${params.gcnv_model_copy_number_posterior_expectation_mode} \\
+        --enable-bias-factors ${params.gcnv_model_enable_bias_factors} \\
+        --active-class-padding-hybrid-mode ${params.gcnv_model_active_class_padding_hybrid_mode} \\
+        --learning-rate ${params.gcnv_inference_learning_rate} \\
+        --adamax-beta-1 ${params.gcnv_inference_adamax_beta_1} \\
+        --adamax-beta-2 ${params.gcnv_inference_adamax_beta_2} \\
+        --log-emission-samples-per-round ${params.gcnv_inference_log_emission_samples_per_round} \\
+        --log-emission-sampling-median-rel-error ${params.gcnv_inference_log_emission_sampling_median_rel_error} \\
+        --log-emission-sampling-rounds ${params.gcnv_inference_log_emission_sampling_rounds} \\
+        --max-advi-iter-first-epoch ${params.gcnv_inference_max_advi_iter_first_epoch} \\
+        --max-advi-iter-subsequent-epochs ${params.gcnv_inference_max_advi_iter_subsequent_epochs} \\
+        --min-training-epochs ${params.gcnv_inference_min_training_epochs} \\
+        --max-training-epochs ${params.gcnv_inference_max_training_epochs} \\
+        --initial-temperature ${params.gcnv_inference_initial_temperature} \\
+        --num-thermal-advi-iters ${params.gcnv_inference_num_thermal_advi_iters} \\
+        --convergence-snr-averaging-window ${params.gcnv_inference_convergence_snr_averaging_window} \\
+        --convergence-snr-trigger-threshold ${params.gcnv_inference_convergence_snr_trigger_threshold} \\
+        --convergence-snr-countdown-window ${params.gcnv_inference_convergence_snr_countdown_window} \\
+        --max-calling-iters ${params.gcnv_inference_max_calling_iters} \\
+        --caller-update-convergence-threshold ${params.gcnv_inference_caller_update_convergence_threshold} \\
+        --caller-internal-admixing-rate ${params.gcnv_inference_caller_internal_admixing_rate} \\
+        --caller-external-admixing-rate ${params.gcnv_inference_caller_external_admixing_rate} \\
+        --disable-annealing ${params.gcnv_inference_disable_annealing}
+    """
+}
+
+process COLLATE_CALLS {
+    tag "${cohort}"
+    label 'process_single'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(cohort), path(model), path(calls), path(ploidy_calls)
+
+    output:
+    tuple val(cohort), path('sample_index_map.tsv'), emit: index_map
+
+    script:
+    """
+    echo -e "SAMPLE_INDEX\tSAMPLE_ID" > sample_index_map.tsv
+    for d in ${calls}/SAMPLE_*; do
+        idx=\$(basename "\$d" | sed 's/SAMPLE_//')
+        # sample_name.txt holds the sample id (skip any leading comment lines)
+        sid=\$(grep -v '^@' "\$d/sample_name.txt" | head -1)
+        echo -e "\${idx}\t\${sid}" >> sample_index_map.tsv
+    done
+    """
+}
+
+process POSTPROCESS_CALLS {
+    tag "${sample_id}"
+    label 'process_low'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    tuple val(cohort), val(sample_index), val(sample_id), path(model), path(calls), path(ploidy_calls)
+
+    output:
+    tuple val(sample_id), path("${sample_id}.dCR.tsv"), path("${sample_id}.intervals.vcf.gz"), path("${sample_id}.segments.vcf.gz"), emit: calls
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    """
+    mkdir -p tmp
+    THEANO_FLAGS="base_compiledir=tmp" gatk PostprocessGermlineCNVCalls --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        --calls-shard-path ${calls} \\
+        --model-shard-path ${model} \\
+        --contig-ploidy-calls ${ploidy_calls} \\
+        --sample-index ${sample_index} \\
+        --autosomal-ref-copy-number ${params.gcnv_autosomal_ref_copy_number} \\
+        --output-denoised-copy-ratios ${sample_id}.dCR.tsv \\
+        --output-genotyped-intervals ${sample_id}.intervals.vcf.gz \\
+        --output-genotyped-segments ${sample_id}.segments.vcf.gz
+    """
+}
