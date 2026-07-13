@@ -117,6 +117,18 @@ never hunted there. Instead patterns are read off **unique-sequence coverage** (
 counting ≥2 unit occurrences per read (imperfect tandems), either strand. Validated on lab
 strains: HB3 / PfSD01 → 13-11++; Dd2 / D10 → pfhrp2 telomere healing.
 
+**Mechanism-driven, not coverage-gated.** A depleted hrp gene window (~0) is *necessary but not
+sufficient* — the same zero arises from a real deletion, sWGA subtelomere dropout, OR a
+**core-genome-filtered BAM** (the region is stripped for every sample). So the call is driven by a
+positive mechanism signal (chr11-dup / chr5-junction / TARE1); a depleted window with no mechanism
+is uncallable, not a deletion.
+
+**Data requirement.** delbreak needs **full-genome (not core-filtered) BAMs**. The immrse core
+boundary on chr13 is 2,791,900 — a BAM filtered to core has no reads over the paralogy or hrp3, so
+hrp3 deletion cannot be assessed. The tool emits `subtelomere_covered=False` in that case so the
+result is flagged as uncallable-by-provenance rather than silently mis-called. sWGA additionally
+degrades the surviving chr11-duplication signal, so even full-genome sWGA hrp3 calls are noisy.
+
 ## Citations to add as modules land
 
 MalariaGEN Pf8 supplementary; Turkiewicz 2020 (PLoS Genet, GCH1 amplicon catalog);

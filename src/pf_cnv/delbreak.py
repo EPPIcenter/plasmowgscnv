@@ -59,13 +59,26 @@ def mean_depth(samfile, chrom: str, start: int, end: int) -> float:
     return sum(cov[b][i] for b in range(4) for i in range(n)) / n
 
 
-def binned_baseline(samfile, chrom: str, start: int, end: int, bin_size: int = 2000) -> float:
-    """Median of per-bin mean depth over a unique, retained (centromeric) window."""
+def _bin_means(samfile, chrom: str, start: int, end: int, bin_size: int = 2000) -> list[float]:
     cov = samfile.count_coverage(chrom, start, end)
     n = end - start
     depth = [cov[0][i] + cov[1][i] + cov[2][i] + cov[3][i] for i in range(n)]
-    means = [sum(depth[b:b + bin_size]) / bin_size for b in range(0, n - bin_size, bin_size)]
-    return _median(means) or 0.0
+    return [sum(depth[b:b + bin_size]) / bin_size for b in range(0, max(1, n - bin_size), bin_size)]
+
+
+def binned_baseline(samfile, chrom: str, start: int, end: int, bin_size: int = 2000) -> float:
+    """Median of per-bin mean depth over a unique, retained (centromeric) window."""
+    return _median(_bin_means(samfile, chrom, start, end, bin_size)) or 0.0
+
+
+def amplified_ratio(samfile, chrom: str, start: int, end: int, baseline: float, bin_size: int = 2000) -> float:
+    """Robust duplication ratio: median over per-bin coverage of only the AMPLIFIED bins (those
+    above 0.25x baseline), so sWGA dropout bins in the window don't drag the estimate to 0."""
+    if baseline <= 0:
+        return 0.0
+    bins = _bin_means(samfile, chrom, start, end, bin_size)
+    amplified = [b for b in bins if b >= 0.25 * baseline]
+    return (_median(amplified) / baseline) if amplified else 0.0
 
 
 def count_tare1(samfile, chrom: str, start: int, end: int, min_units: int = 2, min_mapq: int = 0) -> int:
@@ -106,6 +119,7 @@ class DelResult:
     chr5_dup_ratio: float
     n_discordant_chr5: int
     tare1_reads: int
+    subtelomere_covered: bool   # False => region stripped (core-filtered BAM) -> uncallable
     breakpoint_region: str
 
 
@@ -131,24 +145,34 @@ def analyze(
     baseline_offset_far: int = 150000,
     baseline_offset_near: int = 70000,
 ) -> DelResult:
-    empty = DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, "")
+    empty = DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, True, "")
     if not is_del_gene:
         return empty
 
     with pysam.AlignmentFile(bam_fn, "rb") as sf:
+        # is the subtelomere present at all? (core-genome-filtered BAMs strip it, so the region is
+        # absent for EVERY sample and hrp deletion can't be assessed -- flag it explicitly)
+        sub_lo, sub_hi = (2810000, 2842000) if gene.lower() == "hrp3" else (gene_start, gene_end + 40000)
+        try:
+            subtelo_reads = sf.count(gene_chrom, sub_lo, sub_hi)
+        except ValueError:
+            subtelo_reads = 0
+        subtelo_covered = subtelo_reads > 0
         # baseline: unique, centromeric (retained) window of the gene's chromosome
         b_lo = max(0, gene_start - baseline_offset_far)
         b_hi = max(b_lo + 1, gene_start - baseline_offset_near)
         baseline = binned_baseline(sf, gene_chrom, b_lo, b_hi)
         if baseline <= 0:
-            return empty
+            return DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, subtelo_covered, "")
 
         is_hrp3 = gene.lower() == "hrp3"
         del_win = hrp3_del_window if is_hrp3 else hrp2_del_window
         del_ratio = mean_depth(sf, *del_win) / baseline
-        deleted = del_ratio < del_frac
-        if not deleted:
-            return DelResult(sample, gene, False, "", round(del_ratio, 3), 0, 0, 0, 0, "")
+        # Gene-window depletion is NECESSARY but NOT SUFFICIENT: the same ~0 arises from a real
+        # deletion, sWGA subtelomere dropout, OR a core-genome-filtered BAM (the region is stripped
+        # for every sample). So the call is driven by a POSITIVE mechanism signal (chr11 dup / chr5
+        # junction / TARE1); a depleted window with no mechanism is uncallable, not a deletion.
+        depleted = del_ratio < del_frac
 
         chr11_dup = chr5_dup = 0.0
         n_disc5 = tare1 = 0
@@ -156,27 +180,28 @@ def analyze(
         bp = ""
 
         if is_hrp3:
-            chr11_dup = mean_depth(sf, *chr11_dup_window) / baseline
-            chr5_dup = mean_depth(sf, *chr5_dup_window) / baseline
-            # discordant chr13 -> chr5 near the 13-5++ junction (unique, 3' of paralogy)
+            chr11_dup = amplified_ratio(sf, *chr11_dup_window, baseline)  # robust to dropout bins
+            chr5_dup = amplified_ratio(sf, *chr5_dup_window, baseline)
             n_disc5 = count_discordant_to(sf, gene_chrom, 2833000, 2842000, chr5_partner)
-            tare1 = count_tare1(sf, gene_chrom, gene_start - 20000, gene_end + 5000)
-            if chr5_dup >= dup_frac or n_disc5 >= min_discordant:
+            tare1 = count_tare1(sf, gene_chrom, gene_start - 20000, gene_end + 5000, min_units=min_tare1)
+            if chr5_dup >= dup_frac and n_disc5 >= min_discordant:  # chr5 needs the junction reads
                 deletion_type, bp = "Chromosome 5 recombination", f"{gene_chrom}:2835587 -> {chr5_partner}:979203"
             elif chr11_dup >= dup_frac:
                 deletion_type = "Chromosome 11 recombination"
                 bp = f"within paralog {paralog_chr13[0]}:{paralog_chr13[1]}-{paralog_chr13[2]}"
-            elif tare1 >= min_tare1:
+            elif depleted and tare1 >= 1:
                 deletion_type, bp = "Telomere healing", f"{gene_chrom} (TARE1 at coverage drop)"
-            else:
-                deletion_type, bp = "Deletion (mechanism undetermined)", ""
         else:  # hrp2 -- telomere healing only
-            tare1 = count_tare1(sf, gene_chrom, gene_start - 15000, gene_end + 5000)
-            deletion_type = "Telomere healing" if tare1 >= min_tare1 else "Deletion (TARE1 not detected; sWGA?)"
-            bp = f"{gene_chrom} (TARE1 at coverage drop)" if tare1 >= min_tare1 else ""
+            tare1 = count_tare1(sf, gene_chrom, gene_start - 15000, gene_end + 5000, min_units=min_tare1)
+            if depleted and tare1 >= 1:
+                deletion_type, bp = "Telomere healing", f"{gene_chrom} (TARE1 at coverage drop)"
 
-        return DelResult(sample, gene, True, deletion_type, round(del_ratio, 3),
-                         round(chr11_dup, 3), round(chr5_dup, 3), n_disc5, tare1, bp)
+        # all patterns require the gene window depleted (guards the reciprocal 11-13 hybrid)
+        confirmed = {"Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing"}
+        present = deletion_type in confirmed and depleted
+        return DelResult(sample, gene, present, deletion_type if present else "", round(del_ratio, 3),
+                         round(chr11_dup, 3), round(chr5_dup, 3), n_disc5, tare1, subtelo_covered,
+                         bp if present else "")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
                 del_genes[r["gene"]] = (r["chrom"], int(r["gene_start"]), int(r["gene_end"]))
 
     cols = ["sample", "gene", "deletion_present", "deletion_type", "chr13_del_ratio",
-            "chr11_dup_ratio", "chr5_dup_ratio", "n_discordant_chr5", "tare1_reads", "breakpoint_region"]
+            "chr11_dup_ratio", "chr5_dup_ratio", "n_discordant_chr5", "tare1_reads",
+            "subtelomere_covered", "breakpoint_region"]
     with open(args.out, "w") as fo:
         fo.write("\t".join(cols) + "\n")
         for gene, (chrom, gs, ge) in del_genes.items():
