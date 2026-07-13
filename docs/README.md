@@ -1,0 +1,109 @@
+# wgs_cnv_workflow
+
+A generalizable Nextflow pipeline for **copy-number variation (CNV) calling in _Plasmodium
+falciparum_** at drug-resistance loci (`crt`, `gch1`, `mdr1`, plasmepsin 2/3; deletions at
+`hrp2`/`hrp3`). It combines three orthogonal lines of evidence, each an independent, composable
+module:
+
+1. **Coverage** — GATK gCNV (a hidden-Markov model over read-depth bins). Finds duplications
+   ≳ several kb; blind to sub-kb events by design.
+2. **Breakpoints / faceaway** — everted (and same-direction/DTD) read-pair proportions at
+   curated breakpoints. The only evidence that survives sWGA for small events, and the only
+   thing that localizes a junction.
+3. **Heterozygosity** — in a monoclonal haploid, a contiguous block of ~0.5-VAF SNPs is a
+   duplication of divergent copies. Independent of coverage and of any SV caller.
+
+**Coverage gives extent, breakpoints give edges, heterozygosity gives the divergence tract.**
+They have a strict logical relationship (het ⊆ coverage-block ⊆ region between breakpoints).
+Agreement across all three is the call; disagreement is diagnostic.
+
+## Evidence truth table
+
+| coverage step | het block | faceaway junction | interpretation |
+|:---:|:---:|:---:|---|
+| ✓ | ✓ | ✓ | real duplication, divergent copies — highest confidence |
+| ✓ | ✗ | ✓ | real duplication, identical copies (recent / gene-converted) — het alone would miss it |
+| ✗ | ✓ | ✗ | collapsed paralog / mismapping — **not** a duplication |
+| ✗ | ✗ | ✓ | chimera (sWGA phi29 artifact) — e.g. the phantom 372 kb / 442 kb CRT "breakpoint" |
+| ✓ | ✓ | ✗ | duplication whose junction is repeat-embedded (no split reads, degraded MAPQ) |
+
+The `integrate` module (Phase 3) emits a final call **plus a concordance-class column**
+implementing this table, so disagreements are surfaced rather than silently averaged.
+
+> **sWGA skepticism is a feature.** These libraries are selective whole-genome-amplified
+> (phi29). Delly `-t DUP` on them produced a recurrent phantom 70 kb CRT "duplication" with
+> zero split reads; Delly `-t ALL` produced ~59,000 INV calls (the phi29 inverted-chimera
+> signature). **Never trust an SV/coverage call without a second orthogonal line and a
+> panel-of-normals recurrence filter** (`pon` module).
+
+## The one parameter that governs coverage resolution
+
+GATK gCNV's `--cnv-coherence-length` (`gcnv_cnv_coherence_length`, default **10000**) is the
+HMM's expected CNV length scale:
+
+- A ~22.9 kb CRT duplication is **well within reach** — coverage will find it.
+- A ~435 bp GCH1 **promoter** duplication is **invisible** to coverage — it is a
+  faceaway-only target. Do **not** "fix" this by dropping the coherence length to 500; that
+  destabilizes the HMM. The limitation is documented, not worked around.
+- `--max-copy-number` (`gcnv_max_copy_number`, default 5) is fine for CRT but saturates for
+  SE-Asian GCH1 arrays (CN up to ~11); raise it via config if needed.
+
+## Inputs (genome-agnostic)
+
+- `--bam_dir` — directory of indexed BAMs (required). Sample id = filename up to the first
+  `.` by default (`8078137835.sorted.dup.pf.bam` → `8078137835`); configurable via
+  `--sample_id_delim`.
+- `--genome_fnp` — reference FASTA (required for coverage/het stages). **Must contain a
+  superset of the contigs in the BAM headers**, or GATK fails its sequence-dictionary
+  compatibility check. The project BAMs were aligned to a combined Pf3D7+human reference and
+  only Pf reads retained, but the human `@SQ` lines remain in the header — so point
+  `--genome_fnp` at that combined reference (`Pf3D7_human.fa`), not a Pf-only FASTA. Intervals
+  and excludes are restricted to `target_contigs` (the 16 Pf contigs).
+- `--het_trusted_sites_fnp` — **required for the het module**: curated biallelic-SNP trusted
+  sites (VCF or BED). The het module fails loudly if unset; it never falls back to de-novo
+  calling.
+
+Everything else — contig names, gene coordinates, bin size, gCNV/faceaway/het params,
+thresholds — lives in [`conf/params/pf_cnv.config`](../conf/params/pf_cnv.config) and the
+`assets/` TSVs. No such value is hardcoded in code.
+
+## Quickstart (Phase 0: faceaway)
+
+```bash
+# one-time: build the conda envs (native arm64 where possible; delly/gatk via osx-64)
+mamba env create -f envs/pf_cnv.yml
+mamba env create -f envs/gatk.yml
+mamba env create -f envs/delly.yml
+
+# run breakpoint (faceaway) evidence on a directory of BAMs
+nextflow run main.nf -profile conda,local --bam_dir /path/to/bams --outdir results
+```
+
+Outputs: `results/faceaway/<sample>.faceaway.tsv` (per-breakpoint counts + proportion),
+`results/faceaway/<sample>.mate_landing.tsv` (diagnostic: where the mates actually land — a
+real junction clusters them tightly just inside the second breakpoint; a chimera scatters
+them), and `results/qc/bpcheck.log`.
+
+A faceaway "call": `proportion ≥ 0.025` with `≥ 40` reads (MalariaGEN's rule;
+`faceaway_proportion_threshold` / `faceaway_min_reads`). Note `--faceaway_min_mapq` defaults
+to **0** to reproduce MalariaGEN exactly; raising it to ~20 is what separated real junctions
+from the MAPQ~48 phi29 chimera in this project.
+
+## Software environments
+
+Software is declared **per process**: each module sets its own `conda` (env YAML) and
+`container` image, selected by `-profile {conda,mamba,docker,singularity,apptainer}`. The
+in-repo `pf_cnv` package is provided to processes via `PYTHONPATH`, so a conda env only needs
+the scientific deps, not a pip install. GATK gCNV is the one heavyweight dependency and the
+`broadinstitute/gatk:4.5.0.0` container is the reproducible path for it.
+
+## Build status / phasing
+
+| phase | modules | status |
+|---|---|---|
+| 0 | `faceaway`, `bpcheck`, `exclude`, assets, envs, config/resource model | **done — faceaway runs green** |
+| 1 | `hetblock` (requires `het_trusted_sites`) | pending |
+| 2 | `intervals.nf` (GATK stage 01), `coverage_gcnv.nf` (stage 03, COHORT) | pending |
+| 3 | `genotype` (rule-based, replaces Streamlit), `integrate`, `pon`, full docs/tests | pending |
+
+See [METHODS.md](METHODS.md) for the provenance of every ported number.

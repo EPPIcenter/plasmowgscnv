@@ -1,0 +1,103 @@
+# METHODS — provenance of hardcoded numbers and design decisions
+
+Every scientific constant in this pipeline is traceable to a source. When a value is changed
+from the MalariaGEN reference implementation, the old→new and the reason are recorded here.
+
+## Reference implementation
+
+Ported from **`malariagen/malariagen-pf8-cnv-calling`** (the MalariaGEN Pf8 CNV-calling
+repository). GATK gCNV numerics are preserved verbatim unless noted below; the faceaway
+counter is a faithful port with named-column addressing.
+
+## Ground truth verified on disk (2026-07-12)
+
+These correct or confirm claims in the project brief against the actual files:
+
+- **Reference FASTA** is `Pf3D7_human.fa` (extension `.fa`, not `.fasta`), with
+  `Pf3D7_human.dict` and `Pf3D7_human.fa.fai` beside it. The MalariaGEN `main.nf` trick of
+  deriving the dict by string-replacing `fasta`→`dict` does **not** apply; derive by stripping
+  the real FASTA extension.
+- **Mitochondrion contig is `Pf_M76611`** (verified in both the reference `.dict` and the BAM
+  headers), **not** `Pf3D7_MIT_v3` as the brief stated. This matches MalariaGEN's naming.
+- **Pf contig set (16):** `Pf3D7_01_v3`…`Pf3D7_14_v3`, `Pf3D7_API_v3`, `Pf_M76611`. The BAMs
+  are aligned to a **combined Pf3D7+human** reference (471 contigs); despite the `.pf.bam`
+  filename, the human `@SQ` lines remain in the header. Intervals/excludes must be restricted
+  to the Pf set. GATK requires the reference to be a **superset** of the BAM header contigs,
+  so the combined reference (not a Pf-only FASTA) must be supplied.
+- **Read/insert metrics** (sample 8078137835): mean read length 143 (max 150), insert size
+  426 ± 164 bp — consistent with the faceaway `region_size=600` default.
+
+## Gene coordinates (from `Pf3D7.gff`, 1-based `gene` features)
+
+| gene | gene_id | locus |
+|---|---|---|
+| CRT | PF3D7_0709000 | Pf3D7_07_v3:403222–406317 |
+| MDR1 | PF3D7_0523000 | Pf3D7_05_v3:957890–962149 |
+| GCH1 | PF3D7_1224000 | Pf3D7_12_v3:974372–975541 |
+| plasmepsin 2 | PF3D7_1408000 | Pf3D7_14_v3:293471–294832 |
+| plasmepsin 3 | PF3D7_1408100 | Pf3D7_14_v3:297468–298823 |
+| hrp2 | PF3D7_0831800 | Pf3D7_08_v3:1374236–1375299 |
+| hrp3 | PF3D7_1372200 | Pf3D7_13_v3:2840727–2841703 |
+
+`assets/call_regions.tsv` widens each gene's coverage window to the union of its curated
+breakpoint coordinates + 2 kb flank. **CRT is widened to 363968–442800** (brief directive: the
+divergence tract extends well distal of the gene; MalariaGEN's gene-only 402,385–406,341 is
+too narrow).
+
+## Curated breakpoints (`assets/breakpoints_{tandem,dtd}.tsv`)
+
+Copied from MalariaGEN stage 05 (`tandem_dup_breakpoints_20250128.txt`,
+`dup_trpinv_dup_breakpoints_20250128.txt`) with one fix:
+
+- **`PfMDR1_dup_5`**: `second_breakpoint_end` `865428` → **`965428`**. `865428 < 965409`
+  (the `second_breakpoint_start`) is a digit transposition. `src/pf_cnv/bpcheck.py` now
+  fails CI on this class of error (start ≤ end, ascending breakpoints, unique ids).
+
+**GCH1 promoter caveat:** `PfGCH1_promoter_dup_1` (Pf3D7_12_v3:973,800–974,276, ~476 bp,
+Ravenhall 2016) is carried with `use=0` — it is too short for the coverage HMM and fires in
+~half of samples via faceaway. It is a faceaway-only target needing bespoke handling. The
+`use=1` GCH1 breakpoints capture the SE-Asian gene amplifications but **not** the African
+promoter events (a documented gap).
+
+## faceaway / same-direction (`src/pf_cnv/faceaway.py`)
+
+- Window arithmetic, orientation predicates and the `pos < mpos` guard are MalariaGEN's
+  exactly. `region_size=600`, `region_offset=100` are the reference defaults.
+- **`--min-mapq` exposed** (default **0**, reproducing MalariaGEN's `mapping_quality > 0`).
+  Documented that ~20 separated real junctions from the MAPQ~48 phi29 chimera here; kept
+  configurable so the default matches the reference.
+- **Mate-landing diagnostic** added (not in MalariaGEN): histograms where the mates of
+  start-window reads actually map. This is what caught the phantom 372 kb / 442 kb CRT junction.
+- Integration thresholds (MalariaGEN stage 06): `faceaway_proportion_threshold = 0.025`,
+  `faceaway_min_reads = 40`, per-gene max over breakpoints.
+
+## GATK gCNV (stages 01 + 03) — numerics preserved
+
+- `gcnv_bin_length = 500` (PreprocessIntervals bin size).
+- `gcnv_cnv_coherence_length = 10000` — HMM CNV length scale. Governs the sub-kb blindness
+  (see README). **Not changed.**
+- `gcnv_max_copy_number = 5`; `gcnv_autosomal_ref_copy_number = 1` (haploid);
+  haploid contig-ploidy priors `PLOIDY_PRIOR_1 = 0.98`, `PLOIDY_PRIOR_0 = 0.0`.
+- GC bounds `0.125–0.9` (AT-genome-tuned) — the actual bin-pruning filter, together with the
+  low-count and extreme-percentile filters.
+- **Mappability filter (`--minimum-mappability 0.9`) is inert** in MalariaGEN because
+  `AnnotateIntervals` is run without a mappability track, so the column it filters on is
+  unpopulated. If mappability filtering is wanted, a track must be generated (e.g. `dicey`/GEM)
+  and fed via `--mappability-track` (`gcnv_mappability_track_fnp`). Flagged as a decision point.
+
+## Heterozygosity block caller (`src/pf_cnv/hetblock.py`, Phase 1)
+
+New module, no MalariaGEN equivalent. Requires a user-supplied curated biallelic-SNP trusted
+sites file (`het_trusted_sites_fnp`). Depth/VAF cutoffs that worked in this project, exposed as
+params: total depth ≥ 20, alt depth ≥ 5, `0.3 < VAF < 0.7`, block max internal gap 4 kb,
+mpileup `-q 20 -Q 25 -d 3000`. Copy number from median VAF via (n−1)/n (median ~0.50 ⇒ 2
+copies, ~0.33/0.67 ⇒ 3). Normalized against per-sample outside-block baselines, not an absolute
+rate. **Provenance of the trusted-sites file is the user's responsibility** and must be recorded
+here when finalized (project value: `immrse_uganda_snps.bed`, 27,897 biallelic SNP sites over
+the Pf contigs).
+
+## Citations to add as modules land
+
+MalariaGEN Pf8 supplementary; Turkiewicz 2020 (PLoS Genet, GCH1 amplicon catalog);
+Ravenhall 2016 (Malar J) / 2019 (Sci Rep) (GCH1 promoter and CRT duplications); Nair et al.
+(MDR1 amplicon architectures, referenced in the breakpoint notes).
