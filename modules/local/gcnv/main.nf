@@ -200,7 +200,13 @@ process GERMLINE_CNV {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    THEANO_FLAGS="base_compiledir=tmp" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    # gCNV inference is Theano/ADVI (Python), not the JVM. Let its BLAS/OpenMP ops use the
+    # cores this task was allocated (process_high). Speedup is modest and workload-dependent
+    # -- COHORT mode with many samples / few intervals benefits most; measure before trusting.
+    export OMP_NUM_THREADS=${task.cpus}
+    export MKL_NUM_THREADS=${task.cpus}
+    export OPENBLAS_NUM_THREADS=${task.cpus}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
         --run-mode COHORT \\
         --contig-ploidy-calls ${ploidy_calls} \\
         --intervals ${filtered} \\
