@@ -35,6 +35,7 @@ process FWS_SHARD_SITES {
 process FWS_MPILEUP {
     tag "${shard.baseName}"
     label 'process_single'          // bcftools mpileup core is single-threaded
+    maxForks params.fws_max_forks   // bound concurrent bam-open storm (NFS-friendly)
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
