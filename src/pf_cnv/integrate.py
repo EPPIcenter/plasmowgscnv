@@ -60,7 +60,7 @@ def load_hetblock(spec) -> dict[tuple[str, str], dict]:
                 out[(r["sample"], r["gene"])] = {
                     "present": r.get("present", "") == "True",
                     "monoclonal": r.get("monoclonal", "unknown"),
-                    "fws": r.get("fws", ""), "cn": r.get("cn_estimate", ""),
+                    "fws": r.get("fws", ""),
                     "median_vaf": r.get("median_vaf", ""),
                 }
     return out

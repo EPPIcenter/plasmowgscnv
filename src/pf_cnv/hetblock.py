@@ -14,8 +14,13 @@ Design:
   so it must be excluded from VAF/CN estimation. See docs/strand_bias_artifact_exclusion.md.
 * A position blacklist (assets/het_artifact_blacklist.bed) hard-excludes known SSE positions.
 
-Copy number is estimated from the median VAF of surviving het sites (folded minor fraction:
-median ~0.50 => 2 copies, ~0.33/0.67 => 3), never from a single locus.
+We report the median VAF of surviving het sites, but do NOT infer copy number from it. VAF->CN
+is only well-defined for the simplest architectures (median ~0.50 could be 2 copies, or 4 copies
+with one divergent, ...); with >2 copies or multiple distinct haplotypes the mapping is ambiguous
+and a single median is misleading. Downstream callers get the median VAF and decide.
+
+The het VAF window is symmetric about 0.5: a single ``vaf_low`` sets the window to
+[vaf_low, 1 - vaf_low], so it cannot be configured lopsided.
 """
 
 from __future__ import annotations
@@ -253,14 +258,6 @@ def find_block(positions: list[int], max_gap: int) -> tuple[int, int, int] | Non
     return best
 
 
-def copy_number_from_vaf(median_vaf: float) -> int | None:
-    """CN from the folded minor allele fraction: 0.5 -> 2, 0.33/0.67 -> 3, 0.25/0.75 -> 4."""
-    minor = min(median_vaf, 1.0 - median_vaf)
-    if minor <= 0:
-        return None
-    return round(1.0 / minor)
-
-
 @dataclass
 class HetResult:
     sample: str
@@ -276,7 +273,6 @@ class HetResult:
     block_len: int
     n_block_sites: int
     median_vaf: float | None
-    cn_estimate: int | None
     fold_enrichment: float | None
     present: bool
     gene: str = ""               # call-region label (for integrate joins)
@@ -300,7 +296,6 @@ def analyze(
     min_depth: int = 20,
     min_alt_depth: int = 5,
     vaf_low: float = 0.3,
-    vaf_high: float = 0.7,
     max_gap: int = 4000,
     sb_ratio_hard: float = 0.15,
     sb_min_minor_depth: int = 20,
@@ -310,6 +305,8 @@ def analyze(
     min_fold_enrich: float = 2.0,
 ) -> tuple[HetResult, list[HetSite]]:
     region = f"{chrom}:{start}-{end}"
+    # symmetric het window about 0.5: vaf_low sets the whole window [vaf_low, 1 - vaf_low]
+    vaf_high = 1.0 - vaf_low
     sites = iter_sites(bam, ref, region, trusted_sites, q, Q, max_depth)
     classified = classify_sites(
         sites, blacklist or set(),
@@ -325,7 +322,7 @@ def analyze(
     block = find_block([h.site.pos for h in het], max_gap)
     block_start = block_end = None
     block_len = n_block_sites = 0
-    median_vaf = cn = fold = None
+    median_vaf = fold = None
     present = False
 
     if block:
@@ -334,7 +331,6 @@ def analyze(
         in_sites = [h for h in het if block_start <= h.site.pos <= block_end]
         out_sites = [h for h in het if not (block_start <= h.site.pos <= block_end)]
         median_vaf = median(h.site.vaf for h in in_sites) if in_sites else None
-        cn = copy_number_from_vaf(median_vaf) if median_vaf is not None else None
         window_len = end - start + 1
         out_len = max(window_len - block_len, 1)
         in_density = n_block_sites / block_len
@@ -352,7 +348,7 @@ def analyze(
         n_artifact=n_artifact, n_blacklist=n_blacklist,
         block_start=block_start, block_end=block_end, block_len=block_len,
         n_block_sites=n_block_sites,
-        median_vaf=median_vaf, cn_estimate=cn,
+        median_vaf=median_vaf,
         fold_enrichment=(None if fold == float("inf") else fold),
         present=present,
     )
@@ -403,7 +399,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
     cols = [
         "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
-        "n_block_sites", "median_vaf", "cn_estimate", "fold_enrichment", "present",
+        "n_block_sites", "median_vaf", "fold_enrichment", "present",
         "monoclonal", "fws",
     ]
     def fmt(c: str) -> str:
@@ -436,8 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-depth", type=int, default=3000)
     p.add_argument("--min-depth", type=int, default=20)
     p.add_argument("--min-alt-depth", type=int, default=5)
-    p.add_argument("--vaf-low", type=float, default=0.3)
-    p.add_argument("--vaf-high", type=float, default=0.7)
+    p.add_argument("--vaf-low", type=float, default=0.3,
+                   help="lower bound of the het VAF window; upper bound is 1 - vaf_low (symmetric)")
     p.add_argument("--max-gap", type=int, default=4000)
     p.add_argument("--sb-ratio-hard", type=float, default=0.15)
     p.add_argument("--sb-min-minor-depth", type=int, default=20)
@@ -463,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         blacklist=load_blacklist(args.blacklist),
         q=args.mpileup_q, Q=args.mpileup_Q, max_depth=args.max_depth,
         min_depth=args.min_depth, min_alt_depth=args.min_alt_depth,
-        vaf_low=args.vaf_low, vaf_high=args.vaf_high, max_gap=args.max_gap,
+        vaf_low=args.vaf_low, max_gap=args.max_gap,
         sb_ratio_hard=args.sb_ratio_hard, sb_min_minor_depth=args.sb_min_minor_depth,
         sb_phred_hard=args.sb_phred_hard,
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
@@ -485,8 +481,8 @@ def main(argv: list[str] | None = None) -> int:
         f"{result.n_blacklist} blacklisted; "
         f"block={result.block_start}-{result.block_end} "
         f"({result.n_block_sites} sites, median VAF="
-        f"{result.median_vaf if result.median_vaf is None else round(result.median_vaf,3)}, "
-        f"CN~{result.cn_estimate}), present={result.present}",
+        f"{result.median_vaf if result.median_vaf is None else round(result.median_vaf,3)}"
+        f"), present={result.present}",
         file=sys.stderr,
     )
     return 0

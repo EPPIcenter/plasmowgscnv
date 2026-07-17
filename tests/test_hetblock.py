@@ -1,7 +1,6 @@
-"""hetblock unit tests: strand-bias verdict (against the §7 archetype), block finding, CN."""
+"""hetblock unit tests: strand-bias verdict (against the §7 archetype) and block finding."""
 
 from pf_cnv.hetblock import (
-    copy_number_from_vaf,
     find_block,
     strand_bias_verdict,
 )
@@ -40,10 +39,3 @@ def test_find_block_longest_run():
 def test_find_block_respects_gap():
     positions = [100, 9000]  # gap 8900 > 4000 -> no run longer than 1
     assert find_block(positions, max_gap=4000)[2] == 1
-
-
-def test_copy_number_from_vaf():
-    assert copy_number_from_vaf(0.50) == 2
-    assert copy_number_from_vaf(0.33) == 3
-    assert copy_number_from_vaf(0.67) == 3
-    assert copy_number_from_vaf(0.25) == 4
