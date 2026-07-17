@@ -26,7 +26,7 @@ workflow NAIVECOV_WF {
 
     ch_windows = MAKE_COV_WINDOWS(
         file(regions_class_fnp, checkIfExists: true), ch_call_regions, ch_ref
-    ).windows.first()
+    ).windows
 
     ch_regions = NAIVECOV_MOSDEPTH(ch_bams, ch_windows).regions
     NAIVECOV(ch_regions.collect(), ch_call_regions, ch_manifest)

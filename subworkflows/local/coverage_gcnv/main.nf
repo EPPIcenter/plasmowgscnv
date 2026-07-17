@@ -37,11 +37,11 @@ workflow COVERAGE_GCNV {
 
     // --- stage 01: aux files + intervals + read counts (shared across cohorts) ---
     BUILD_GCNV_AUX(ch_call_regions, ch_ref)
-    ch_priors = BUILD_GCNV_AUX.out.priors.first()
+    ch_priors = BUILD_GCNV_AUX.out.priors
 
     ch_ioi = params.gcnv_intervals_of_interest_fnp
         ? Channel.value(file(params.gcnv_intervals_of_interest_fnp, checkIfExists: true))
-        : BUILD_GCNV_AUX.out.windows.first()
+        : BUILD_GCNV_AUX.out.windows
 
     // --- intervals to exclude before binning ---
     // Non-Core (subtelomeric / centromeric / hypervariable) bins are recurrent collapsed-paralog
@@ -64,8 +64,8 @@ workflow COVERAGE_GCNV {
     }
     ch_exclude_list = ch_exclude.collect().ifEmpty([])
 
-    ch_intervals = PREPROCESS_INTERVALS(ch_ref, ch_ioi, ch_exclude_list).intervals.first()
-    ch_annotated = ANNOTATE_INTERVALS(ch_ref, ch_intervals).annotated.first()
+    ch_intervals = PREPROCESS_INTERVALS(ch_ref, ch_ioi, ch_exclude_list).intervals
+    ch_annotated = ANNOTATE_INTERVALS(ch_ref, ch_intervals).annotated
     ch_counts    = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts  // [ sid, counts ]
 
     // --- assign each sample's read counts to its cohort (ch_cohort provided by main.nf) ---

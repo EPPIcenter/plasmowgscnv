@@ -18,8 +18,11 @@ workflow HET_EVIDENCE {
     ch_ref = Channel.value(
         tuple(file(genome_fnp, checkIfExists: true), file("${genome_fnp}.fai", checkIfExists: true))
     )
-    // distinct sentinels so the two optional inputs never collide on filename when both unset
-    ch_trusted   = params.het_trusted_sites_fnp
+    // distinct sentinels so the two optional inputs never collide on filename when both unset.
+    // het_denovo decouples hetblock from the FWS panel: when set, hetblock discovers SNPs de novo
+    // even if a curated het_trusted_sites_fnp is supplied for FWS (curated panels are usually too
+    // sparse inside a divergence block to clear het_min_block_sites).
+    ch_trusted   = (params.het_trusted_sites_fnp && !params.het_denovo)
         ? Channel.value(file(params.het_trusted_sites_fnp, checkIfExists: true))
         : Channel.value(file("${projectDir}/etc/NO_TRUSTED_SITES.txt"))
     ch_blacklist = params.het_artifact_blacklist_fnp

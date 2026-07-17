@@ -13,7 +13,7 @@ workflow COVERAGE_CLUSTER_WF {
     regions_class_fnp // path
 
     main:
-    ch_windows = MAKE_CORE_WINDOWS(file(regions_class_fnp, checkIfExists: true)).windows.first()
+    ch_windows = MAKE_CORE_WINDOWS(file(regions_class_fnp, checkIfExists: true)).windows
     ch_regions = MOSDEPTH_WINDOWS(ch_bams, ch_windows).regions
     COVERAGE_CLUSTER(ch_regions.collect())
 
