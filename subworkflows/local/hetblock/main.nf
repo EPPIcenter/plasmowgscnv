@@ -46,4 +46,5 @@ workflow HET_EVIDENCE {
     emit:
     summary = HETBLOCK.out.summary
     sites   = HETBLOCK.out.sites
+    block   = HETBLOCK.out.block
 }

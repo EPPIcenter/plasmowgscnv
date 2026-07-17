@@ -12,7 +12,8 @@ Design:
   A real het/CNV allele is strand-balanced; an Illumina sequence-specific error (SSE, Nakamura
   2011) is strand-restricted and lands at exactly the 0.25/0.33 VAF a 3-4 copy locus would show,
   so it must be excluded from VAF/CN estimation. See docs/strand_bias_artifact_exclusion.md.
-* A position blacklist (assets/het_artifact_blacklist.bed) hard-excludes known SSE positions.
+* A position blacklist (assets/het_artifact_blacklist.bed) hard-excludes tandem-repeat and
+  paralogous-gene loci where mismapping pileups fake a divergent-copy het block.
 
 We report the median VAF of surviving het sites, but do NOT infer copy number from it. VAF->CN
 is only well-defined for the simplest architectures (median ~0.50 could be 2 copies, or 4 copies
@@ -26,6 +27,7 @@ The het VAF window is symmetric about 0.5: a single ``vaf_low`` sets the window 
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import shutil
 import subprocess
@@ -88,14 +90,22 @@ def strand_bias_verdict(
 # --------------------------------------------------------------------------- #
 # blacklist
 # --------------------------------------------------------------------------- #
-def load_blacklist(bed_fn: str | Path | None) -> set[tuple[str, int]]:
-    """Load a BED of known-artifact positions -> set of (chrom, 1-based pos)."""
-    sites: set[tuple[str, int]] = set()
+Blacklist = "dict[str, tuple[list[int], list[int]]]"  # chrom -> (starts, ends), 1-based inclusive
+
+
+def load_blacklist(bed_fn: str | Path | None) -> Blacklist:
+    """Load a BED of artifact regions -> per-chrom merged intervals for O(log n) membership.
+
+    Stored as {chrom: (starts, ends)} with parallel sorted lists (1-based inclusive), so a
+    whole-genome blacklist costs a few tens of thousands of intervals rather than a position set
+    with millions of entries. Membership: see ``in_blacklist``.
+    """
+    raw: dict[str, list[tuple[int, int]]] = {}
     if not bed_fn:
-        return sites
+        return {}
     p = Path(bed_fn)
     if not p.exists():
-        return sites
+        return {}
     with p.open() as fh:
         for line in fh:
             line = line.rstrip("\n")
@@ -103,9 +113,29 @@ def load_blacklist(bed_fn: str | Path | None) -> set[tuple[str, int]]:
                 continue
             f = line.split("\t")
             chrom, start, end = f[0], int(f[1]), int(f[2])
-            for pos1 in range(start + 1, end + 1):  # BED 0-based half-open -> 1-based
-                sites.add((chrom, pos1))
-    return sites
+            raw.setdefault(chrom, []).append((start + 1, end))  # BED 0-based half-open -> 1-based
+
+    out: Blacklist = {}
+    for chrom, ivs in raw.items():
+        ivs.sort()
+        merged: list[list[int]] = []
+        for s, e in ivs:
+            if merged and s <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        out[chrom] = ([s for s, _ in merged], [e for _, e in merged])
+    return out
+
+
+def in_blacklist(bl: Blacklist, chrom: str, pos1: int) -> bool:
+    """True if 1-based ``pos1`` falls in any blacklist interval on ``chrom``."""
+    hit = bl.get(chrom)
+    if not hit:
+        return False
+    starts, ends = hit
+    i = bisect.bisect_right(starts, pos1) - 1  # rightmost interval with start <= pos1
+    return i >= 0 and pos1 <= ends[i]
 
 
 # --------------------------------------------------------------------------- #
@@ -205,7 +235,7 @@ class HetSite:
 
 def classify_sites(
     sites: list[Site],
-    blacklist: set[tuple[str, int]],
+    blacklist: Blacklist,
     *,
     min_depth: int,
     min_alt_depth: int,
@@ -227,7 +257,7 @@ def classify_sites(
             s.ref_fwd, s.alt_fwd, s.ref_rev, s.alt_rev,
             ratio_hard=sb_ratio_hard, min_minor_depth=sb_min_minor_depth, sb_hard=sb_phred_hard,
         )
-        if (s.chrom, s.pos) in blacklist:
+        if in_blacklist(blacklist, s.chrom, s.pos):
             out.append(HetSite(s, v, "blacklist", "position blacklisted"))
         elif v.drop:
             out.append(HetSite(s, v, "artifact", "; ".join(v.reasons)))
@@ -273,6 +303,7 @@ class HetResult:
     block_len: int
     n_block_sites: int
     median_vaf: float | None
+    median_sb: float | None
     fold_enrichment: float | None
     present: bool
     gene: str = ""               # call-region label (for integrate joins)
@@ -289,7 +320,7 @@ def analyze(
     sample: str,
     *,
     trusted_sites: str | None = None,
-    blacklist: set[tuple[str, int]] | None = None,
+    blacklist: Blacklist | None = None,
     q: int = 20,
     Q: int = 25,
     max_depth: int = 3000,
@@ -309,7 +340,7 @@ def analyze(
     vaf_high = 1.0 - vaf_low
     sites = iter_sites(bam, ref, region, trusted_sites, q, Q, max_depth)
     classified = classify_sites(
-        sites, blacklist or set(),
+        sites, blacklist or {},
         min_depth=min_depth, min_alt_depth=min_alt_depth,
         vaf_low=vaf_low, vaf_high=vaf_high,
         sb_ratio_hard=sb_ratio_hard, sb_min_minor_depth=sb_min_minor_depth,
@@ -322,7 +353,7 @@ def analyze(
     block = find_block([h.site.pos for h in het], max_gap)
     block_start = block_end = None
     block_len = n_block_sites = 0
-    median_vaf = fold = None
+    median_vaf = median_sb = fold = None
     present = False
 
     if block:
@@ -331,6 +362,11 @@ def analyze(
         in_sites = [h for h in het if block_start <= h.site.pos <= block_end]
         out_sites = [h for h in het if not (block_start <= h.site.pos <= block_end)]
         median_vaf = median(h.site.vaf for h in in_sites) if in_sites else None
+        # median strand-bias of the block, reported as a diagnostic: a real divergent-copy block is
+        # strand-balanced (low Phred); a collapsed-paralog/mismapping block carries residual bias.
+        # (No gate: once the artifact blacklist masks the repeat/paralog loci, gating on median SB
+        # is redundant and can clip a genuine block to a few high-SB survivors.)
+        median_sb = median(h.verdict.sb_phred for h in in_sites) if in_sites else None
         window_len = end - start + 1
         out_len = max(window_len - block_len, 1)
         in_density = n_block_sites / block_len
@@ -349,6 +385,7 @@ def analyze(
         block_start=block_start, block_end=block_end, block_len=block_len,
         n_block_sites=n_block_sites,
         median_vaf=median_vaf,
+        median_sb=median_sb,
         fold_enrichment=(None if fold == float("inf") else fold),
         present=present,
     )
@@ -399,7 +436,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
     cols = [
         "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
-        "n_block_sites", "median_vaf", "fold_enrichment", "present",
+        "n_block_sites", "median_vaf", "median_sb", "fold_enrichment", "present",
         "monoclonal", "fws",
     ]
     def fmt(c: str) -> str:
@@ -408,11 +445,30 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
             return ""
         if c in ("median_vaf", "fws"):
             return f"{v:.4f}"
+        if c == "median_sb":
+            return f"{v:.1f}"
         return str(v)
 
     with out_fn.open("w") as fo:
         fo.write("\t".join(cols) + "\n")
         fo.write("\t".join(fmt(c) for c in cols) + "\n")
+
+
+def write_block_bed(result: HetResult, out_fn: str | Path) -> None:
+    """Write the divergence block as a single BED6 interval (browser-loadable). Empty file when no
+    block was found. name = sample|gene|{present|subthreshold}; score = n_block_sites (capped 1000).
+    Strand is always '+' (het blocks are strandless -- this just marks the region, and '+'/'-' keeps
+    downstream tools that require a valid BED strand happy)."""
+    out_fn = Path(out_fn)
+    out_fn.parent.mkdir(parents=True, exist_ok=True)
+    with out_fn.open("w") as fo:
+        if result.block_start is not None and result.block_end is not None:
+            status = "present" if result.present else "subthreshold"
+            name = f"{result.sample}|{result.gene}|{status}"
+            score = min(result.n_block_sites, 1000)
+            # BED is 0-based half-open; block_start/end are 1-based inclusive
+            fo.write(f"{result.chrom}\t{result.block_start - 1}\t{result.block_end}\t"
+                     f"{name}\t{score}\t+\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -473,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
 
     write_sites_tsv(args.sample, classified, f"{args.out_prefix}.het_sites.tsv")
     write_summary_tsv(result, f"{args.out_prefix}.het_summary.tsv")
+    write_block_bed(result, f"{args.out_prefix}.het_block.bed")
 
     mode = "trusted" if args.trusted_sites else "de-novo"
     print(
@@ -482,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
         f"block={result.block_start}-{result.block_end} "
         f"({result.n_block_sites} sites, median VAF="
         f"{result.median_vaf if result.median_vaf is None else round(result.median_vaf,3)}"
+        f", median SB="
+        f"{result.median_sb if result.median_sb is None else round(result.median_sb,1)}"
         f"), present={result.present}",
         file=sys.stderr,
     )
