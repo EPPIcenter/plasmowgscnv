@@ -34,6 +34,26 @@ process BUILD_GCNV_AUX {
     """
 }
 
+process BUILD_NONCORE_EXCLUDE {
+    tag 'noncore_exclude'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    path regions_class
+
+    output:
+    path 'noncore_exclude.bed', emit: exclude
+
+    script:
+    def contigs = params.target_contigs.join(',')
+    """
+    python -m pf_cnv.exclude --regions ${regions_class} --mode exclude \\
+        --contigs ${contigs} --out noncore_exclude.bed
+    """
+}
+
 process PREPROCESS_INTERVALS {
     tag 'preprocess_intervals'
     label 'process_single'
@@ -43,16 +63,20 @@ process PREPROCESS_INTERVALS {
     input:
     tuple path(ref), path(fai), path(dict)
     path intervals_of_interest
+    path exclude_beds
 
     output:
     path 'preprocessed.interval_list', emit: intervals
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
+    // Exclusion happens before binning, so no bin straddles an excluded boundary.
+    def xl_flags = ([exclude_beds].flatten()).collect { "--exclude-intervals ${it}" }.join(' ')
     """
     gatk PreprocessIntervals --java-options "-Xmx${xmx}m" \\
         --reference ${ref} \\
         --intervals ${intervals_of_interest} \\
+        ${xl_flags} \\
         --bin-length ${params.gcnv_bin_length} \\
         --padding ${params.gcnv_padding} \\
         --interval-merging-rule OVERLAPPING_ONLY \\
@@ -106,6 +130,16 @@ process COLLECT_READ_COUNTS {
         --format TSV \\
         --interval-merging-rule OVERLAPPING_ONLY \\
         --output ${sample_id}.counts.tsv
+
+    # GATK takes the sample name from the BAM's @RG SM tag, which need not equal sample_id
+    # (SM may carry plate/well prefixes, or the BAM may be merged). That name propagates
+    # through the caller into sample_name.txt and thus the POSTPROCESS_CALLS output names,
+    # so a mismatch silently splits each sample in two at INTEGRATE -- every other module
+    # keys on sample_id. Normalise SM here, on the counts header, so nothing downstream
+    # has to know. (CollectReadCounts itself rejects BAMs with 0 or >1 SM values; merged
+    # BAMs still need a `samtools reheader` first.)
+    awk -v s='${sample_id}' 'BEGIN{FS=OFS="\\t"} /^@RG/{for(i=1;i<=NF;i++) if(\$i ~ /^SM:/) \$i="SM:" s} {print}' \\
+        ${sample_id}.counts.tsv > counts.norm.tsv && mv counts.norm.tsv ${sample_id}.counts.tsv
     """
 }
 

@@ -1,5 +1,6 @@
 include {
     BUILD_GCNV_AUX;
+    BUILD_NONCORE_EXCLUDE;
     PREPROCESS_INTERVALS;
     ANNOTATE_INTERVALS;
     COLLECT_READ_COUNTS;
@@ -42,7 +43,28 @@ workflow COVERAGE_GCNV {
         ? Channel.value(file(params.gcnv_intervals_of_interest_fnp, checkIfExists: true))
         : BUILD_GCNV_AUX.out.windows.first()
 
-    ch_intervals = PREPROCESS_INTERVALS(ch_ref, ch_ioi).intervals.first()
+    // --- intervals to exclude before binning ---
+    // Non-Core (subtelomeric / centromeric / hypervariable) bins are recurrent collapsed-paralog
+    // artifacts: they fragment every contig into far more segments than genotype.py's guard
+    // allows, and they perturb the cohort bias model enough to erase real calls. Excluding them
+    // keeps training on well-behaved sequence. hrp2/hrp3 sit inside Core under the 2026_07
+    // boundaries, so this does not cost the deletion loci.
+    ch_exclude = Channel.empty()
+    if (params.gcnv_exclude_noncore) {
+        ch_exclude = ch_exclude.mix(
+            BUILD_NONCORE_EXCLUDE(
+                Channel.value(file(params.regions_class_fnp, checkIfExists: true))
+            ).exclude
+        )
+    }
+    if (params.gcnv_blacklist_intervals_fnp) {
+        ch_exclude = ch_exclude.mix(
+            Channel.value(file(params.gcnv_blacklist_intervals_fnp, checkIfExists: true))
+        )
+    }
+    ch_exclude_list = ch_exclude.collect().ifEmpty([])
+
+    ch_intervals = PREPROCESS_INTERVALS(ch_ref, ch_ioi, ch_exclude_list).intervals.first()
     ch_annotated = ANNOTATE_INTERVALS(ch_ref, ch_intervals).annotated.first()
     ch_counts    = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts  // [ sid, counts ]
 
