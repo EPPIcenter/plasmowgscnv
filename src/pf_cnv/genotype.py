@@ -108,11 +108,23 @@ def genotype(
     rescue_contig_cn1: float = 0.80,
     rescue_qs: float = 1000,
     min_contig_cn1_occ: float = 0.80,
+    call_region_start: int | None = None,
+    call_region_end: int | None = None,
 ) -> Genotype:
     region_len = region_end - region_start
     segs = [s for s in segments if s.chrom == chrom]
     if call_type == "del":  # only data 5' of or within the call region
         segs = [s for s in segs if s.start <= region_end]
+
+    # The segment-count guard is scoped to the CALL SITE, not the whole contig. Fragmentation
+    # far from the target gene says nothing about this call, and a future contig carrying two
+    # target genes must not let a mess near one make the other uncallable. This diverges from
+    # MalariaGEN's per-contig count (still reported as n_contig_segments for diagnostics). When
+    # explicit call bounds are not supplied (direct callers / unit tests), fall back to the gene
+    # body so behaviour is well-defined.
+    guard_start = region_start if call_region_start is None else call_region_start
+    guard_end = region_end if call_region_end is None else call_region_end
+    site_segs = [s for s in segs if _overlap(s.start, s.end, guard_start, guard_end) > 0]
 
     total_len = sum(s.length for s in segs)
     contig_occ = {id(s): (s.length / total_len if total_len else 0) for s in segs}
@@ -120,8 +132,9 @@ def genotype(
                           if region_len else 0) for s in segs}
 
     # --- auto-uncallable guards ---
-    if len(segs) > max_segments:
-        return Genotype(-1, f">{max_segments} segments on contig ({len(segs)})", len(segs), None, None, None)
+    if len(site_segs) > max_segments:
+        return Genotype(-1, f">{max_segments} segments over call site ({len(site_segs)})",
+                        len(segs), None, None, None)
     if not ploidy_ok:
         return Genotype(-1, "contig ploidy != 1", len(segs), None, None, None)
     cn1_occ = sum(contig_occ[id(s)] for s in segs if s.cn == 1)
@@ -177,7 +190,8 @@ def _load_call_regions(fn):
     with open(fn, newline="") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             ctype = "del" if r["gene"].lower().startswith("hrp") else "dup"
-            rows[r["gene"]] = (r["chrom"], int(r["gene_start"]), int(r["gene_end"]), ctype)
+            rows[r["gene"]] = (r["chrom"], int(r["gene_start"]), int(r["gene_end"]),
+                               int(r["call_start"]), int(r["call_end"]), ctype)
     return rows
 
 
@@ -198,8 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.out, "w") as fo:
         fo.write("sample\tgene\tcall_type\tgt\treason\tn_contig_segments\tmean_abs_residual\t"
                  "determining_cn\tregion_dcr\n")
-        for gene, (chrom, gs, ge, ctype) in regions.items():
-            g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1))
+        for gene, (chrom, gs, ge, cs, ce, ctype) in regions.items():
+            g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1),
+                         call_region_start=cs, call_region_end=ce)
             mar = "" if g.mean_abs_residual is None else f"{g.mean_abs_residual:.3f}"
             rdcr = "" if g.region_dcr is None else f"{g.region_dcr:.3f}"
             dcn = "" if g.determining_cn is None else g.determining_cn

@@ -25,12 +25,29 @@ def test_clean_amplification_called():
     assert g.gt == 1 and g.reason == "called" and g.determining_cn == 2
 
 
-def test_over_segmented_is_uncallable():
+def test_over_segmented_at_call_site_is_uncallable():
     chrom = "Pf3D7_07_v3"
-    segs = [Segment(chrom, 100000 + i * 10000, 110000 + i * 10000, (2 if i % 2 else 1), 500, 50, 20)
-            for i in range(8)]  # 8 > 5 segments
-    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup")
+    # 8 fragmented segments straddling the CRT call region (363968-442800) -> uncallable
+    segs = [Segment(chrom, 360000 + i * 10000, 370000 + i * 10000, (2 if i % 2 else 1), 500, 50, 20)
+            for i in range(8)]
+    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup",
+                 call_region_start=363968, call_region_end=442800)
     assert g.gt == -1 and "segments" in g.reason
+
+
+def test_noise_away_from_call_site_still_callable():
+    # A clean CN=2 amplicon over the gene stays callable even when the contig is fragmented
+    # far from the call site -- the guard is scoped to the call region, not the whole contig.
+    chrom = "Pf3D7_07_v3"
+    segs = [
+        Segment(chrom, 154770, 402000, 1, 3000, 50, 400),
+        Segment(chrom, 402000, 407000, 2, 859, 4, 10),      # amplicon over the gene
+        Segment(chrom, 407000, 600000, 1, 3000, 50, 400),
+    ] + [Segment(chrom, 600000 + i * 5000, 605000 + i * 5000, (2 if i % 2 else 1), 500, 50, 20)
+         for i in range(8)]                                  # 8-segment mess far downstream
+    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup",
+                 call_region_start=363968, call_region_end=442800)
+    assert g.gt == 1 and g.reason == "called" and g.determining_cn == 2
 
 
 def test_flat_normal_not_amplified():
