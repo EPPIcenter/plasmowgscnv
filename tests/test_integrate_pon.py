@@ -1,7 +1,37 @@
 """integrate truth-table classes + pon recurrence filter."""
 
-from pf_cnv.integrate import concordance
+from pf_cnv.integrate import concordance, integrate
 from pf_cnv.pon import merge_loci, score
+
+
+def test_naivecov_line_requires_covers_gene():
+    # naivecov supports an amplification only when its dup block COVERS the gene, not merely that it
+    # was the longest block somewhere in the wide call window.
+    genes = ["CRT"]
+    gt = {("S", "CRT"): {"gt": 0, "call_type": "dup", "region_dcr": ""}}  # gCNV silent -> isolates nc
+    base = {"call": "dup", "in_call_region": True, "block_median_ratio": "2.0"}
+    off = {("S", "CRT"): {**base, "covers_gene": False}}
+    on = {("S", "CRT"): {**base, "covers_gene": True}}
+    r_off = next(r for r in integrate(gt, {}, {}, off, {}, genes, 0.025, 40))
+    r_on = next(r for r in integrate(gt, {}, {}, on, {}, genes, 0.025, 40))
+    assert r_off["n_supporting_lines"] == 0 and r_off["naivecov_covers_gene"] == "False"
+    assert r_on["n_supporting_lines"] == 1 and r_on["naivecov_covers_gene"] == "True"
+
+
+def test_naivecov_del_line_requires_covers_gene():
+    # For a deletion locus, a naivecov del block covering the gene is a coverage line: it counts
+    # toward n_supporting_lines and yields deletion_coverage_no_breakpoint (still no_call without a
+    # confirmed breakpoint). An off-gene del block does not count.
+    genes = ["hrp3"]
+    gt = {("S", "hrp3"): {"gt": 0, "call_type": "del", "region_dcr": ""}}
+    base = {"call": "del", "in_call_region": True, "block_median_ratio": "0.05"}
+    off = {("S", "hrp3"): {**base, "covers_gene": False}}
+    on = {("S", "hrp3"): {**base, "covers_gene": True}}
+    r_off = next(r for r in integrate(gt, {}, {}, off, {}, genes, 0.025, 40))
+    r_on = next(r for r in integrate(gt, {}, {}, on, {}, genes, 0.025, 40))
+    assert r_off["n_supporting_lines"] == 0 and r_off["concordance_class"] == "no_deletion"
+    assert r_on["n_supporting_lines"] == 1 and r_on["concordance_class"] == "deletion_coverage_no_breakpoint"
+    assert r_on["final_call"] == "no_call"  # coverage alone is not a deletion without a breakpoint
 
 
 def test_truth_table_classes():

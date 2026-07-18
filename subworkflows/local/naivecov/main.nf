@@ -34,4 +34,6 @@ workflow NAIVECOV_WF {
     emit:
     summary = NAIVECOV.out.summary
     windows = NAIVECOV.out.windows
+    blocks  = NAIVECOV.out.blocks
+    ratios  = NAIVECOV.out.ratios
 }

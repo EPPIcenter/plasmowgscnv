@@ -8,18 +8,32 @@ process GENOTYPE {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
+    publishDir "${params.outdir}/blocks/gcnv", mode: params.publish_dir_mode, pattern: '*.gcnv_blocks.bed'
+
     input:
     tuple val(sample_id), path(dcr), path(intervals_vcf), path(segments_vcf)
     path call_regions
 
     output:
-    path "${sample_id}.gt.tsv", emit: gt
+    path "${sample_id}.gt.tsv",          emit: gt
+    path "${sample_id}.gcnv_blocks.bed", emit: gcnv_bed
 
     script:
     """
     bcftools query -f '%CHROM\\t%POS\\t%INFO/END\\t[%CN\\t%QS\\t%QA\\t%NP]\\n' ${segments_vcf} > ${sample_id}.segments.tsv
     python -m pf_cnv.genotype --sample ${sample_id} --segments ${sample_id}.segments.tsv \\
         --dcr ${dcr} --call-regions ${call_regions} --out ${sample_id}.gt.tsv
+
+    # gCNV dup/del segments as BED6 (same convention as the het / naivecov block BEDs), so the three
+    # coverage lines can be intersected/plotted together. Ploidy is 1 (Pf): CN=1 is normal, CN=0 a
+    # deletion, CN>=2 a duplication. BED is 0-based half-open; VCF POS is 1-based, INFO/END inclusive.
+    # name = sample|CN<n>|<dup|del>; score = QS capped 1000; strand always '+'. Empty file if none.
+    awk -v s='${sample_id}' 'BEGIN{OFS="\\t"}
+        \$4=="." || \$4=="" { next }
+        { cn=\$4+0; if (cn==1) next; type=(cn>1)?"dup":"del";
+          qs=(\$5+0>1000)?1000:(\$5+0<0?0:\$5+0);
+          print \$1, \$2-1, \$3, s"|CN"cn"|"type, qs, "+" }' \\
+        ${sample_id}.segments.tsv > ${sample_id}.gcnv_blocks.bed
     """
 }
 

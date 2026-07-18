@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import sys
 from pathlib import Path
 
@@ -40,6 +41,13 @@ def _glob(spec: str, pattern: str) -> list[str]:
     if p.is_dir():
         return [str(x) for x in sorted(p.glob(pattern))]
     return [spec]
+
+
+def _open(fn, newline=""):
+    fn = str(fn)
+    if fn.endswith(".gz"):
+        return gzip.open(fn, "rt", newline=newline)
+    return open(fn, newline=newline)
 
 
 def load_genotype(spec) -> dict[tuple[str, str], dict]:
@@ -98,12 +106,13 @@ def load_faceaway(spec, prop_thr: float, min_reads: int) -> dict[tuple[str, str]
 
 def load_naivecov(spec) -> dict[tuple[str, str], dict]:
     out = {}
-    for fn in _glob(spec, "naivecov_summary.tsv"):
-        with open(fn, newline="") as fh:
+    for fn in _glob(spec, "naivecov_summary.tsv*"):
+        with _open(fn) as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 out[(r["sample"], r["gene"])] = {
                     "call": r["call"],
                     "in_call_region": r.get("in_call_region", "") == "True",
+                    "covers_gene": r.get("covers_gene", "") == "True",
                     "block_median_ratio": r.get("block_median_ratio", ""),
                 }
     return out
@@ -192,17 +201,24 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 # a deletion needs coverage + breakpoint evidence (Hathaway 2024 / MalariaGEN):
                 db_confirmed = bool(db and db["deletion_type"] in _CONFIRMED_DEL_TYPES)
                 db_coverage = bool(db and db["deletion_present"])
+                # naivecov is a coverage line for deletions only when its del block COVERS the gene
+                # (overlaps the gene body) -- same "must hit the gene, not just be in the window" rule
+                # as the dup path. A confirmed breakpoint still governs the final call.
+                nc_supports = bool(nc and nc["call"] == "del" and nc["covers_gene"])
                 if db_confirmed:
                     cls, final, conf = deletion_type, "deletion", "high"
-                elif db_coverage or cov == 1:
+                elif db_coverage or cov == 1 or nc_supports:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
                 else:
                     cls, final, conf = "no_deletion", "no_call", "moderate"
-                n_lines = sum([cov == 1, db_coverage, db_confirmed])
+                n_lines = sum([cov == 1, db_coverage, db_confirmed, nc_supports])
             else:
                 cls, final, conf = concordance(cov, het_val, fa_call, call_type)
-                n_lines = sum([cov == 1, het_val is True, fa_call == 1,
-                               bool(nc and nc["call"] == "dup" and nc["in_call_region"])])
+                # naivecov counts as a supporting line only when its dup block actually COVERS the
+                # gene (encompasses the gene body), not merely that some block was the longest one in
+                # the wide call window -- a longest-in-window block can sit entirely off the gene.
+                nc_supports = bool(nc and nc["call"] == "dup" and nc["covers_gene"])
+                n_lines = sum([cov == 1, het_val is True, fa_call == 1, nc_supports])
 
             rows.append({
                 "sample": s, "gene": gene, "call_type": call_type,
@@ -213,6 +229,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "faceaway_call": fa_call,
                 "naivecov_call": (nc["call"] if nc else ""),
                 "naivecov_in_region": (str(nc["in_call_region"]) if nc else ""),
+                "naivecov_covers_gene": (str(nc["covers_gene"]) if nc else ""),
                 "deletion_type": deletion_type,
                 "breakpoint_region": breakpoint_region,
                 "n_supporting_lines": n_lines,
@@ -250,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold, args.faceaway_min_reads)
     cols = ["sample", "gene", "call_type", "coverage_gt", "het_present", "het_monoclonal",
             "faceaway_prop", "faceaway_call", "naivecov_call", "naivecov_in_region",
-            "deletion_type", "breakpoint_region",
+            "naivecov_covers_gene", "deletion_type", "breakpoint_region",
             "n_supporting_lines", "concordance_class", "final_call", "confidence"]
     with open(args.out, "w") as fo:
         fo.write("\t".join(cols) + "\n")

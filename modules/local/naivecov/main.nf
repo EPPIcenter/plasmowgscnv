@@ -54,7 +54,10 @@ process NAIVECOV {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    publishDir "${params.outdir}/naivecov", mode: params.publish_dir_mode
+    // TSVs land in naivecov/; the block + per-window-ratio BEDs go under a common blocks/ tree
+    // alongside the gCNV and het block BEDs, so the three coverage lines are easy to intersect/plot.
+    publishDir "${params.outdir}/naivecov",        mode: params.publish_dir_mode, pattern: '*.tsv.gz'
+    publishDir "${params.outdir}/blocks/naivecov", mode: params.publish_dir_mode, pattern: '*.bed*'
 
     input:
     path regions
@@ -62,8 +65,10 @@ process NAIVECOV {
     path manifest
 
     output:
-    path 'naivecov_windows.tsv',  emit: windows
-    path 'naivecov_summary.tsv',  emit: summary
+    path 'naivecov_windows.tsv.gz',      emit: windows
+    path 'naivecov_summary.tsv.gz',      emit: summary
+    path 'naivecov_blocks.bed',          emit: blocks
+    path 'naivecov_window_ratios.bed.gz', emit: ratios
 
     script:
     def manifest_arg = manifest.name != 'NO_MANIFEST.txt' ? "--manifest ${manifest}" : ''
@@ -72,6 +77,9 @@ process NAIVECOV {
         ${manifest_arg} --call-regions ${call_regions} \\
         --dup-threshold ${params.naivecov_dup_threshold} --del-threshold ${params.naivecov_del_threshold} \\
         --min-block-windows ${params.naivecov_min_block_windows} \\
-        --out-windows naivecov_windows.tsv --out-summary naivecov_summary.tsv
+        --min-block-len ${params.naivecov_min_block_len} \\
+        --block-max-gap ${params.naivecov_block_max_gap} \\
+        --out-windows naivecov_windows.tsv.gz --out-summary naivecov_summary.tsv.gz \\
+        --out-blocks-bed naivecov_blocks.bed --out-ratios-bed naivecov_window_ratios.bed.gz
     """
 }
