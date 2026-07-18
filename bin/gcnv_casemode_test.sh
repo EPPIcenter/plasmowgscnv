@@ -26,16 +26,25 @@ for d in "$PLOIDY_MODEL" "$GCNV_MODEL"; do [ -d "$d" ] || { echo "missing model:
 
 BAM_DIR="$(cd "$BAM_DIR" && pwd)"
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
-mkdir -p "$OUT/counts" "$OUT/gcnv"
+mkdir -p "$OUT/gcnv"
+
+# Tunables: parallel CollectReadCounts workers, OMP/BLAS threads for the CASE inference, and a
+# SHARED counts dir so a preceding train run's counts are reused instead of re-collected.
+JOBS="${GCNV_JOBS:-4}"
+THREADS="${GCNV_THREADS:-4}"
+COUNTS="${GCNV_COUNTS_DIR:-$OUT/counts}"
+mkdir -p "$COUNTS"; COUNTS="$(cd "$COUNTS" && pwd)"
 
 # gatk-in-docker helper: mount models (ro), bams (ro), out (rw); run as current uid.
 # Running non-root means $HOME (/root) is unwritable, so Theano/matplotlib caches must be
 # redirected to a writable path (the gCNV steps are Theano/ADVI). /tmp is world-writable in
 # the image; base_compiledir is what our pipeline + MalariaGEN set for the same reason.
+MOUNTS=(-v "$MODELS":"$MODELS":ro -v "$BAM_DIR":"$BAM_DIR":ro -v "$OUT":"$OUT")
+case "$COUNTS" in "$OUT"|"$OUT"/*) ;; *) MOUNTS+=(-v "$COUNTS":"$COUNTS");; esac
 dgatk() { docker run --rm -u "$(id -u):$(id -g)" \
-  -e HOME=/tmp -e THEANO_FLAGS="base_compiledir=/tmp/theano" -e MPLCONFIGDIR=/tmp \
-  -v "$MODELS":"$MODELS":ro -v "$BAM_DIR":"$BAM_DIR":ro -v "$OUT":"$OUT" -w "$OUT" \
-  "$GATK_IMG" gatk "$@"; }
+  -e HOME=/tmp -e THEANO_FLAGS="base_compiledir=/tmp/theano,openmp=True" -e MPLCONFIGDIR=/tmp \
+  -e OMP_NUM_THREADS="$THREADS" -e MKL_NUM_THREADS="$THREADS" -e OPENBLAS_NUM_THREADS="$THREADS" \
+  "${MOUNTS[@]}" -w "$OUT" "$GATK_IMG" gatk "$@"; }
 
 # 1. Build a Picard interval_list from the model's interval_list.tsv (strip GC_CONTENT; the @SQ
 #    header + exact interval order must match the model, so we derive it straight from the model).
@@ -44,18 +53,20 @@ awk 'BEGIN{FS=OFS="\t"} /^@/{print; next} $1=="CONTIG"{next}
      {print $1,$2,$3,"+","interval_"NR}' "$GCNV_MODEL/interval_list.tsv" > "$IL"
 echo "interval_list: $(grep -vc '^@' "$IL") intervals"
 
-# 2. CollectReadCounts per BAM over the model intervals (TSV, as MalariaGEN did).
-INPUTS=()
+# 2. CollectReadCounts per BAM over the model intervals (TSV) -- JOBS at a time, into shared dir.
+INPUTS=(); launched=0
 for bam in "$BAM_DIR"/*.bam; do
   sid="$(basename "$bam" | cut -d. -f1)"
-  out="$OUT/counts/${sid}.counts.tsv"
+  out="$COUNTS/${sid}.counts.tsv"
   if [ ! -s "$out" ]; then
     echo ">> CollectReadCounts $sid"
     dgatk CollectReadCounts --intervals "$IL" --input "$bam" --format TSV \
-      --interval-merging-rule OVERLAPPING_ONLY --output "$out"
+      --interval-merging-rule OVERLAPPING_ONLY --output "$out" >/dev/null 2>&1 &
+    launched=$((launched+1)); [ $((launched % JOBS)) -eq 0 ] && wait
   fi
   INPUTS+=(--input "$out")
 done
+wait
 echo "collected ${#INPUTS[@]} inputs (/2 samples)"
 
 # 3. DetermineGermlineContigPloidy -- CASE mode (model provides priors + intervals).
