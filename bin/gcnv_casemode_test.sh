@@ -46,6 +46,24 @@ dgatk() { docker run --rm -u "$(id -u):$(id -g)" \
   -e OMP_NUM_THREADS="$THREADS" -e MKL_NUM_THREADS="$THREADS" -e OPENBLAS_NUM_THREADS="$THREADS" \
   "${MOUNTS[@]}" -w "$OUT" "$GATK_IMG" gatk "$@"; }
 
+# Count one BAM. GATK CollectReadCounts rejects BAMs whose header carries >1 @RG SM value (merged
+# BAMs), so if that's the case we first samtools-reheader to a single SM=sid inside the container
+# (header-only rewrite to /tmp, discarded after). args: bam out sid
+dcollect() {
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp "${MOUNTS[@]}" -w /tmp "$GATK_IMG" bash -c '
+    set -e; bam="$1"; il="$2"; out="$3"; sid="$4"; in="$bam"
+    # Count unique SM in @RG lines only (a @PG bwa CL record can embed a literal "\tSM:..." that
+    # must not be miscounted). Real @RG fields are tab-separated so SM:[^space] stops at the tab.
+    nsm=$(samtools view -H "$bam" | grep "^@RG" | grep -oE "SM:[^[:space:]]+" | sort -u | wc -l)
+    if [ "$nsm" -gt 1 ]; then
+      echo "[reheader] $sid: $nsm @RG SM tags -> SM:$sid"
+      samtools view -H "$bam" | sed -E "/^@RG/ s/SM:[^[:space:]]+/SM:$sid/g" | samtools reheader - "$bam" > /tmp/rh.bam
+      samtools index /tmp/rh.bam; in=/tmp/rh.bam
+    fi
+    gatk CollectReadCounts --intervals "$il" --input "$in" --format TSV \
+      --interval-merging-rule OVERLAPPING_ONLY --output "$out"
+  ' _ "$1" "$IL" "$2" "$3"; }
+
 # 1. Build a Picard interval_list from the model's interval_list.tsv (strip GC_CONTENT; the @SQ
 #    header + exact interval order must match the model, so we derive it straight from the model).
 IL="$OUT/model_intervals.interval_list"
@@ -63,8 +81,7 @@ for bam in "$BAM_DIR"/*.bam; do
   out="$COUNTS/${sid}.counts.tsv"
   if [ ! -s "$out" ]; then
     echo ">> CollectReadCounts $sid"
-    dgatk CollectReadCounts --intervals "$IL" --input "$bam" --format TSV \
-      --interval-merging-rule OVERLAPPING_ONLY --output "$out" > "$COUNTS/${sid}.collect.log" 2>&1 &
+    dcollect "$bam" "$out" "$sid" > "$COUNTS/${sid}.collect.log" 2>&1 &
     launched=$((launched+1)); [ $((launched % JOBS)) -eq 0 ] && wait
   fi
   INPUTS+=(--input "$out"); USED+=("$sid")
