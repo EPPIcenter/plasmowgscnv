@@ -27,12 +27,13 @@ process GENOTYPE {
     # gCNV dup/del segments as BED6 (same convention as the het / naivecov block BEDs), so the three
     # coverage lines can be intersected/plotted together. Ploidy is 1 (Pf): CN=1 is normal, CN=0 a
     # deletion, CN>=2 a duplication. BED is 0-based half-open; VCF POS is 1-based, INFO/END inclusive.
-    # name = sample|CN<n>|<dup|del>; score = QS capped 1000; strand always '+'. Empty file if none.
+    # name = sample|CN<n>|<dup|del>|QS<raw>; score = QS capped 1000 (BED score max); strand always '+'.
+    # The raw (uncapped) QS is kept in the name so it survives the score cap. Empty file if none.
     awk -v s='${sample_id}' 'BEGIN{OFS="\\t"}
         \$4=="." || \$4=="" { next }
         { cn=\$4+0; if (cn==1) next; type=(cn>1)?"dup":"del";
-          qs=(\$5+0>1000)?1000:(\$5+0<0?0:\$5+0);
-          print \$1, \$2-1, \$3, s"|CN"cn"|"type, qs, "+" }' \\
+          rawqs=\$5+0; qs=(rawqs>1000)?1000:(rawqs<0?0:rawqs);
+          print \$1, \$2-1, \$3, s"|CN"cn"|"type"|QS"rawqs, qs, "+" }' \\
         ${sample_id}.segments.tsv > ${sample_id}.gcnv_blocks.bed
     """
 }
