@@ -54,19 +54,26 @@ awk 'BEGIN{FS=OFS="\t"} /^@/{print; next} $1=="CONTIG"{next}
 echo "interval_list: $(grep -vc '^@' "$IL") intervals"
 
 # 2. CollectReadCounts per BAM over the model intervals (TSV) -- JOBS at a time, into shared dir.
-INPUTS=(); launched=0
+#    Each parallel job logs to a per-sample .collect.log (not /dev/null) so a failure is diagnosable,
+#    and we HARD-CHECK every expected count exists before proceeding -- a missing count silently
+#    poisons DetermineGermlineContigPloidy otherwise (a BAM lacking its .bai is the usual culprit).
+INPUTS=(); USED=(); launched=0
 for bam in "$BAM_DIR"/*.bam; do
   sid="$(basename "$bam" | cut -d. -f1)"
   out="$COUNTS/${sid}.counts.tsv"
   if [ ! -s "$out" ]; then
     echo ">> CollectReadCounts $sid"
     dgatk CollectReadCounts --intervals "$IL" --input "$bam" --format TSV \
-      --interval-merging-rule OVERLAPPING_ONLY --output "$out" >/dev/null 2>&1 &
+      --interval-merging-rule OVERLAPPING_ONLY --output "$out" > "$COUNTS/${sid}.collect.log" 2>&1 &
     launched=$((launched+1)); [ $((launched % JOBS)) -eq 0 ] && wait
   fi
-  INPUTS+=(--input "$out")
+  INPUTS+=(--input "$out"); USED+=("$sid")
 done
 wait
+miss=0; for sid in "${USED[@]}"; do
+  [ -s "$COUNTS/${sid}.counts.tsv" ] || { echo "  ERROR: counts missing for $sid (see $COUNTS/${sid}.collect.log)" >&2; miss=$((miss+1)); }
+done
+[ "$miss" -gt 0 ] && { echo "aborting: $miss count file(s) missing -- inspect the .collect.log(s), fix/index or drop the BAM(s), then rerun (cached counts are skipped)" >&2; exit 1; }
 echo "collected ${#INPUTS[@]} inputs (/2 samples)"
 
 # 3. DetermineGermlineContigPloidy -- CASE mode (model provides priors + intervals).

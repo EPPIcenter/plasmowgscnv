@@ -73,14 +73,14 @@ for sid in "${NEUTRAL[@]}"; do
   if [ ! -s "$out" ]; then
     echo ">> CollectReadCounts $sid"
     dgatk CollectReadCounts --intervals "$IL" --input "$bam" --format TSV \
-      --interval-merging-rule OVERLAPPING_ONLY --output "$out" >/dev/null 2>&1 &
+      --interval-merging-rule OVERLAPPING_ONLY --output "$out" > "$COUNTS/${sid}.collect.log" 2>&1 &
     launched=$((launched+1)); [ $((launched % JOBS)) -eq 0 ] && wait
   fi
   INPUTS+=(--input "$out"); USED+=("$sid")
 done
 wait
-miss=0; for sid in "${USED[@]}"; do [ -s "$COUNTS/${sid}.counts.tsv" ] || { echo "  ERROR: counts missing for $sid" >&2; miss=$((miss+1)); }; done
-[ "$miss" -gt 0 ] && { echo "aborting: $miss count files missing (rerun to retry)" >&2; exit 1; }
+miss=0; for sid in "${USED[@]}"; do [ -s "$COUNTS/${sid}.counts.tsv" ] || { echo "  ERROR: counts missing for $sid (see $COUNTS/${sid}.collect.log)" >&2; miss=$((miss+1)); }; done
+[ "$miss" -gt 0 ] && { echo "aborting: $miss count file(s) missing -- inspect the .collect.log(s), fix/index or drop the BAM(s), then rerun" >&2; exit 1; }
 echo "training on ${#USED[@]} samples over $(grep -vc '^@' "$IL") intervals"
 
 # 2. DetermineGermlineContigPloidy -- COHORT (train). Produces the ploidy MODEL + calls.
