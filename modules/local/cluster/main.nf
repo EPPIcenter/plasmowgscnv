@@ -58,6 +58,7 @@ process COVERAGE_CLUSTER {
     output:
     path 'cohort_manifest.tsv', emit: manifest
     path 'cluster_profile.tsv', emit: profile
+    path 'cluster_centroids.tsv', emit: centroids
 
     script:
     def k_arg = params.cluster_k ? "--k ${params.cluster_k}" : "--distance-threshold ${params.cluster_distance_threshold}"
@@ -65,6 +66,32 @@ process COVERAGE_CLUSTER {
     python -m pf_cnv.cluster --regions ${regions.join(' ')} \\
         ${k_arg} --linkage ${params.cluster_linkage} \\
         --min-callable-frac ${params.cluster_min_callable_frac} \\
-        --out cohort_manifest.tsv --out-profile cluster_profile.tsv
+        --out cohort_manifest.tsv --out-profile cluster_profile.tsv \\
+        --out-centroids cluster_centroids.tsv
+    """
+}
+
+process CLUSTER_MATCH {
+    // Route NEW samples to the nearest saved cluster (by mosdepth profile vs the library centroids).
+    tag 'cluster_match'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    publishDir "${params.outdir}/cluster", mode: params.publish_dir_mode
+
+    input:
+    path regions
+    path centroids
+
+    output:
+    path 'matched_manifest.tsv', emit: manifest
+
+    script:
+    def maxd = params.cluster_match_max_distance ? "--max-distance ${params.cluster_match_max_distance}" : ''
+    def fb = params.cluster_match_fallback_cohort ? "--fallback-cohort ${params.cluster_match_fallback_cohort}" : ''
+    """
+    python -m pf_cnv.cluster_match --centroids ${centroids} --regions ${regions.join(' ')} \\
+        ${maxd} ${fb} --out matched_manifest.tsv --out-distances match_distances.tsv
     """
 }

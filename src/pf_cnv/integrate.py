@@ -56,7 +56,9 @@ def load_genotype(spec) -> dict[tuple[str, str], dict]:
         with open(fn, newline="") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 out[(r["sample"], r["gene"])] = {"gt": int(r["gt"]), "call_type": r["call_type"],
-                                                 "region_dcr": r.get("region_dcr", "")}
+                                                 "region_dcr": r.get("region_dcr", ""),
+                                                 "sample_median_dcr": r.get("sample_median_dcr", ""),
+                                                 "coverage_qc": r.get("coverage_qc", "")}
     return out
 
 
@@ -179,6 +181,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             gt = genotype.get((s, gene))
             call_type = gt["call_type"] if gt else ("del" if gene.lower().startswith("hrp") else "dup")
             cov = gt["gt"] if gt else -1
+            coverage_qc = gt.get("coverage_qc", "") if gt else ""
+            sample_median_dcr = gt.get("sample_median_dcr", "") if gt else ""
 
             het = hetblock.get((s, gene))
             if het is None:
@@ -220,6 +224,13 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 nc_supports = bool(nc and nc["call"] == "dup" and nc["covers_gene"])
                 n_lines = sum([cov == 1, het_val is True, fa_call == 1, nc_supports])
 
+            # Coverage-QC downgrade: on a HYPERAMPLIFIED sample (scattered sWGA over-amplification
+            # the bias model can't remove), a coverage-supported dup is suspect -- a spurious spike
+            # can masquerade as an amplicon -- so knock confidence down one notch. Deletions (dCR~0)
+            # are unaffected by upward amplification, so this touches dup calls only.
+            if call_type == "dup" and coverage_qc == "hyperamplified" and cov == 1:
+                conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
+
             rows.append({
                 "sample": s, "gene": gene, "call_type": call_type,
                 "coverage_gt": cov,
@@ -236,6 +247,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "concordance_class": cls,
                 "final_call": final,
                 "confidence": conf,
+                "sample_median_dcr": sample_median_dcr,
+                "coverage_qc": coverage_qc,
             })
     return rows
 
@@ -268,7 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     cols = ["sample", "gene", "call_type", "coverage_gt", "het_present", "het_monoclonal",
             "faceaway_prop", "faceaway_call", "naivecov_call", "naivecov_in_region",
             "naivecov_covers_gene", "deletion_type", "breakpoint_region",
-            "n_supporting_lines", "concordance_class", "final_call", "confidence"]
+            "n_supporting_lines", "concordance_class", "final_call", "confidence",
+            "sample_median_dcr", "coverage_qc"]
     with open(args.out, "w") as fo:
         fo.write("\t".join(cols) + "\n")
         for r in rows:

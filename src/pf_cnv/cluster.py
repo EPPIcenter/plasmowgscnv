@@ -108,6 +108,11 @@ def cluster(
     return labels, Z
 
 
+def centroids(logrel: np.ndarray, labels: np.ndarray) -> dict[int, np.ndarray]:
+    """Per-cluster centroid = median of member profiles (robust to outliers). {label: vector}."""
+    return {int(lab): np.median(logrel[labels == lab], axis=0) for lab in np.unique(labels)}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--regions", nargs="+", required=True,
@@ -120,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cohort-prefix", default="cohort", help="cohort label prefix (e.g. cohort1)")
     p.add_argument("--out", required=True, help="output cohort manifest TSV (sample<TAB>cohort)")
     p.add_argument("--out-profile", help="optional: per-sample QC (median depth, n_windows, cluster)")
+    p.add_argument("--out-centroids", help="optional: per-cluster centroid over the clustering windows "
+                   "(chrom start end + one column per cohort). Feed to `pf_cnv.cluster_match` to route "
+                   "NEW samples to the nearest cluster's trained model.")
     args = p.parse_args(argv)
 
     # expand directories / globs
@@ -153,6 +161,14 @@ def main(argv: list[str] | None = None) -> int:
             fo.write("sample\tmedian_depth\tn_windows\tcohort\n")
             for s, m, lab in zip(samples, med, labels):
                 fo.write(f"{s}\t{m:.2f}\t{mat.shape[1]}\t{args.cohort_prefix}{lab}\n")
+
+    if args.out_centroids:
+        cents = centroids(logrel, labels)
+        cols = sorted(cents)
+        with open(args.out_centroids, "w") as fo:
+            fo.write("chrom\tstart\tend\t" + "\t".join(f"{args.cohort_prefix}{c}" for c in cols) + "\n")
+            for i, (chrom, s0, e0) in enumerate(windows):
+                fo.write(f"{chrom}\t{s0}\t{e0}\t" + "\t".join(f"{cents[c][i]:.5f}" for c in cols) + "\n")
 
     # stderr summary
     uniq, counts = np.unique(labels, return_counts=True)

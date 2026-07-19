@@ -6,10 +6,17 @@ GT in {-1 uncallable, 0 not amplified/deleted, 1 amplified/deleted} per (sample,
 region.
 
 Auto -1 (uncallable) if any of:
-  * number of segments on the contig > max_segments (5)  -- this is what rejects the noisy,
-    over-segmented sWGA profiles (a real event is a few clean segments);
+  * number of segments over the call site > max_segments (8)  -- rejects noisy, over-segmented
+    sWGA profiles (a real event is a few clean segments). RESCUE: a confident dup (CN>1 covering
+    the gene at QS>=qs_primary) in a well-calibrated sample bypasses this guard -- only a
+    hyperamplified sample (genome-wide median dCR >= qc_hyperamp, scattered sWGA spikes) is vetoed;
   * contig ploidy != 1 (non-haploid);
   * no CN=1 segment, or CN=1 occupies < 80% of the contig (too much CN!=1 == noise).
+
+A per-sample coverage-QC label (pass / marginal / hyperamplified) is derived from the genome-wide
+median dCR (haploid ref -> ~1.0). Hyperamplified samples (median dCR >= 1.3) carry scattered sWGA
+over-amplification that the bias model cannot remove; their calls are flagged so downstream
+(integrate) can downgrade confidence.
 
 Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
 else pass segments with (QS >= 400 or QA >= 40). If a pass segment exists AND mean-abs-residual
@@ -27,8 +34,20 @@ from __future__ import annotations
 
 import argparse
 import csv
+import statistics
 import sys
 from dataclasses import dataclass
+
+
+def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float) -> str:
+    """Per-sample coverage quality from the genome-wide median dCR (haploid ref ~1.0)."""
+    if median_dcr is None:
+        return "unknown"
+    if median_dcr < marginal:
+        return "pass"
+    if median_dcr < hyperamp:
+        return "marginal"
+    return "hyperamplified"
 
 
 @dataclass
@@ -99,7 +118,7 @@ def genotype(
     call_type: str,          # "dup" | "del"
     ploidy_ok: bool = True,
     *,
-    max_segments: int = 5,
+    max_segments: int = 8,
     mar_threshold: float = 0.3,
     qs_primary: float = 400,
     qa_primary: float = 40,
@@ -110,6 +129,8 @@ def genotype(
     min_contig_cn1_occ: float = 0.80,
     call_region_start: int | None = None,
     call_region_end: int | None = None,
+    sample_median_dcr: float | None = None,
+    qc_hyperamp: float = 1.3,
 ) -> Genotype:
     region_len = region_end - region_start
     segs = [s for s in segments if s.chrom == chrom]
@@ -132,7 +153,16 @@ def genotype(
                           if region_len else 0) for s in segs}
 
     # --- auto-uncallable guards ---
-    if len(site_segs) > max_segments:
+    # The segment-count guard vetoes fragmented (untrustworthy) call sites. RESCUE: a confident dup
+    # -- CN>1 covering >=amp_call_occupancy of the gene at QS>=qs_primary (or QA>=qa_primary) -- in a
+    # well-calibrated sample is trusted despite local fragmentation; only a HYPERAMPLIFIED sample
+    # (genome-wide median dCR >= qc_hyperamp; scattered sWGA spikes the bias model can't remove) is
+    # still vetoed. This recovers real amplicons in mildly-noisy samples without trusting the worst.
+    hyperamplified = sample_median_dcr is not None and sample_median_dcr >= qc_hyperamp
+    strong_dup = call_type == "dup" and any(
+        s.cn > 1 and region_occ[id(s)] >= amp_call_occupancy and (s.qs >= qs_primary or s.qa >= qa_primary)
+        for s in segs)
+    if len(site_segs) > max_segments and not (strong_dup and not hyperamplified):
         return Genotype(-1, f">{max_segments} segments over call site ({len(site_segs)})",
                         len(segs), None, None, None)
     if not ploidy_ok:
@@ -202,6 +232,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dcr", required=True, help="dCR.tsv")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--ploidy", type=int, default=1, help="contig ploidy (default 1 haploid)")
+    p.add_argument("--qc-marginal", type=float, default=1.15,
+                   help="median dCR at/above this = 'marginal' coverage QC")
+    p.add_argument("--qc-hyperamp", type=float, default=1.3,
+                   help="median dCR at/above this = 'hyperamplified' (scattered sWGA over-amplification)")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
 
@@ -209,17 +243,24 @@ def main(argv: list[str] | None = None) -> int:
     dcr = read_dcr(args.dcr)
     regions = _load_call_regions(args.call_regions)
 
+    # Per-sample coverage QC from the genome-wide median dCR (haploid ref ~1.0). Same for every gene.
+    dcr_vals = [v for _, _, _, v in dcr]
+    sample_median_dcr = statistics.median(dcr_vals) if dcr_vals else None
+    coverage_qc = classify_coverage_qc(sample_median_dcr, args.qc_marginal, args.qc_hyperamp)
+    smd = "" if sample_median_dcr is None else f"{sample_median_dcr:.3f}"
+
     with open(args.out, "w") as fo:
         fo.write("sample\tgene\tcall_type\tgt\treason\tn_contig_segments\tmean_abs_residual\t"
-                 "determining_cn\tregion_dcr\n")
+                 "determining_cn\tregion_dcr\tsample_median_dcr\tcoverage_qc\n")
         for gene, (chrom, gs, ge, cs, ce, ctype) in regions.items():
             g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1),
-                         call_region_start=cs, call_region_end=ce)
+                         call_region_start=cs, call_region_end=ce,
+                         sample_median_dcr=sample_median_dcr, qc_hyperamp=args.qc_hyperamp)
             mar = "" if g.mean_abs_residual is None else f"{g.mean_abs_residual:.3f}"
             rdcr = "" if g.region_dcr is None else f"{g.region_dcr:.3f}"
             dcn = "" if g.determining_cn is None else g.determining_cn
             fo.write(f"{args.sample}\t{gene}\t{ctype}\t{g.gt}\t{g.reason}\t{g.n_contig_segments}\t"
-                     f"{mar}\t{dcn}\t{rdcr}\n")
+                     f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\n")
     print(f"genotype: {args.sample} genotyped {len(regions)} call regions -> {args.out}",
           file=sys.stderr)
     return 0

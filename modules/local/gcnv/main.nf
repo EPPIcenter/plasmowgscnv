@@ -124,20 +124,32 @@ process COLLECT_READ_COUNTS {
     script:
     def xmx = task.memory.toMega().intValue() - 512
     """
+    # GATK CollectReadCounts REJECTS a BAM whose header carries >1 @RG SM value (merged BAMs),
+    # before it produces any counts. If this BAM is multi-SM, reheader it to a single SM=sample_id
+    # first (header-only rewrite; @RG lines only, so a @PG bwa CL record embedding a literal
+    # '\\tSM:...' is not miscounted). Single-SM BAMs pass through untouched.
+    in_bam=${bam}
+    nsm=\$(samtools view -H ${bam} | grep '^@RG' | grep -oE 'SM:[^[:space:]]+' | sort -u | wc -l)
+    if [ "\$nsm" -gt 1 ]; then
+        echo "reheader: ${sample_id} has \$nsm @RG SM tags -> collapsing to SM:${sample_id}" >&2
+        samtools view -H ${bam} | sed -E '/^@RG/ s/SM:[^[:space:]]+/SM:${sample_id}/g' \\
+            | samtools reheader - ${bam} > reheadered.bam
+        samtools index reheadered.bam
+        in_bam=reheadered.bam
+    fi
+
     gatk CollectReadCounts --java-options "-Xmx${xmx}m" \\
         --intervals ${intervals} \\
-        --input ${bam} \\
+        --input \$in_bam \\
         --format TSV \\
         --interval-merging-rule OVERLAPPING_ONLY \\
         --output ${sample_id}.counts.tsv
 
     # GATK takes the sample name from the BAM's @RG SM tag, which need not equal sample_id
-    # (SM may carry plate/well prefixes, or the BAM may be merged). That name propagates
-    # through the caller into sample_name.txt and thus the POSTPROCESS_CALLS output names,
-    # so a mismatch silently splits each sample in two at INTEGRATE -- every other module
-    # keys on sample_id. Normalise SM here, on the counts header, so nothing downstream
-    # has to know. (CollectReadCounts itself rejects BAMs with 0 or >1 SM values; merged
-    # BAMs still need a `samtools reheader` first.)
+    # (SM may carry plate/well prefixes). That name propagates through the caller into
+    # sample_name.txt and thus the POSTPROCESS_CALLS output names, so a mismatch silently
+    # splits each sample in two at INTEGRATE -- every other module keys on sample_id. Normalise
+    # SM here, on the counts header, so nothing downstream has to know.
     awk -v s='${sample_id}' 'BEGIN{FS=OFS="\\t"} /^@RG/{for(i=1;i<=NF;i++) if(\$i ~ /^SM:/) \$i="SM:" s} {print}' \\
         ${sample_id}.counts.tsv > counts.norm.tsv && mv counts.norm.tsv ${sample_id}.counts.tsv
     """
@@ -286,6 +298,191 @@ process GERMLINE_CNV {
         --caller-internal-admixing-rate ${params.gcnv_inference_caller_internal_admixing_rate} \\
         --caller-external-admixing-rate ${params.gcnv_inference_caller_external_admixing_rate} \\
         --disable-annealing ${params.gcnv_inference_disable_annealing}
+    """
+}
+
+// ------------------------------------------------------------------ stage 03 CASE mode
+// Apply a PRE-TRAINED model (a panel-of-normals / MalariaGEN bundle) instead of training on this
+// run's samples. Intervals + bias factors + GC curve are frozen in the model, so a recurrent CNV
+// in this cohort cannot be re-fit away as "bias" (the failure of COHORT training at large n).
+
+process MODEL_INTERVALS {
+    tag 'model_intervals'
+    label 'process_single'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    path model_dir
+
+    output:
+    path 'model.interval_list', emit: intervals
+
+    script:
+    // The model's interval_list.tsv IS a GATK annotated-intervals file (@SQ header + CONTIG START
+    // END GC_CONTENT). CASE-mode read counts must be collected over exactly these intervals, so we
+    // derive the Picard interval_list straight from the model. GATK validates contig compatibility
+    // against the BAMs downstream; here we just surface the model's provenance for the run log.
+    """
+    awk 'BEGIN{FS=OFS="\\t"} /^@/{print;next} \$1=="CONTIG"{next} {print \$1,\$2,\$3,"+","interval_"NR}' \\
+        ${model_dir}/interval_list.tsv > model.interval_list
+    n=\$(grep -vc '^@' model.interval_list || true)
+    ver=\$(cat ${model_dir}/gcnvkernel_version.json 2>/dev/null | tr -d '[:space:]' || echo '?')
+    echo "gCNV CASE model=${model_dir} intervals=\$n gcnvkernel=\$ver" >&2
+    """
+}
+
+process DETERMINE_PLOIDY_CASE {
+    tag "${cohort}"
+    label 'process_medium'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    // model carried in the tuple so it can vary PER COHORT (each cluster its own model); for the
+    // single-model paths every cohort is paired with the same model upstream.
+    tuple val(cohort), path(counts, stageAs: 'counts/*'), path(ploidy_model)
+
+    output:
+    tuple val(cohort), path("${cohort}-case-contig-ploidy-calls"), emit: ploidy
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 512
+    def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
+    """
+    mkdir -p tmp
+    THEANO_FLAGS="base_compiledir=tmp" gatk DetermineGermlineContigPloidy --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        --model ${ploidy_model} \\
+        ${input_flags} \\
+        --output . \\
+        --output-prefix ${cohort}-case-contig-ploidy \\
+        --mapping-error-rate ${params.contig_ploidy_model_mapping_error_rate} \\
+        --sample-psi-scale ${params.contig_ploidy_model_sample_psi_scale}
+    """
+}
+
+process GERMLINE_CNV_CASE {
+    tag "${cohort}"
+    label 'process_high'
+    conda params.conda_gatk
+    container params.container_gatk
+
+    input:
+    // model carried in the tuple -> can vary per cohort (per-cluster library); the model dir is
+    // joined back to the calls downstream for POSTPROCESS, so it is not re-emitted here.
+    tuple val(cohort), path(counts, stageAs: 'counts/*'), path(ploidy_calls), path(gcnv_model)
+
+    output:
+    tuple val(cohort), path("${cohort}-case-gcnv-calls"), emit: calls
+
+    script:
+    def xmx = task.memory.toMega().intValue() - 1024
+    def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
+    // CASE mode: model-baked params (p-active, bias factors, GC curve, psi/ARD, coherence classes)
+    // come from the model; we pass only the calling + ADVI inference params (matched to COHORT).
+    """
+    mkdir -p tmp
+    export OMP_NUM_THREADS=${task.cpus}
+    export MKL_NUM_THREADS=${task.cpus}
+    export OPENBLAS_NUM_THREADS=${task.cpus}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+        --run-mode CASE \\
+        --model ${gcnv_model} \\
+        --contig-ploidy-calls ${ploidy_calls} \\
+        ${input_flags} \\
+        --interval-merging-rule OVERLAPPING_ONLY \\
+        --output . \\
+        --output-prefix ${cohort}-case-gcnv \\
+        --p-alt ${params.gcnv_model_p_alt} \\
+        --cnv-coherence-length ${params.gcnv_model_cnv_coherence_length} \\
+        --max-copy-number ${params.gcnv_model_max_copy_number} \\
+        --mapping-error-rate ${params.gcnv_model_mapping_error_rate} \\
+        --sample-psi-scale ${params.gcnv_model_sample_psi_scale} \\
+        --depth-correction-tau ${params.gcnv_model_depth_correction_tau} \\
+        --copy-number-posterior-expectation-mode ${params.gcnv_model_copy_number_posterior_expectation_mode} \\
+        --active-class-padding-hybrid-mode ${params.gcnv_model_active_class_padding_hybrid_mode} \\
+        --learning-rate ${params.gcnv_inference_learning_rate} \\
+        --adamax-beta-1 ${params.gcnv_inference_adamax_beta_1} \\
+        --adamax-beta-2 ${params.gcnv_inference_adamax_beta_2} \\
+        --log-emission-samples-per-round ${params.gcnv_inference_log_emission_samples_per_round} \\
+        --log-emission-sampling-median-rel-error ${params.gcnv_inference_log_emission_sampling_median_rel_error} \\
+        --log-emission-sampling-rounds ${params.gcnv_inference_log_emission_sampling_rounds} \\
+        --max-advi-iter-first-epoch ${params.gcnv_inference_max_advi_iter_first_epoch} \\
+        --max-advi-iter-subsequent-epochs ${params.gcnv_inference_max_advi_iter_subsequent_epochs} \\
+        --min-training-epochs ${params.gcnv_inference_min_training_epochs} \\
+        --max-training-epochs ${params.gcnv_inference_max_training_epochs} \\
+        --initial-temperature ${params.gcnv_inference_initial_temperature} \\
+        --num-thermal-advi-iters ${params.gcnv_inference_num_thermal_advi_iters} \\
+        --convergence-snr-averaging-window ${params.gcnv_inference_convergence_snr_averaging_window} \\
+        --convergence-snr-trigger-threshold ${params.gcnv_inference_convergence_snr_trigger_threshold} \\
+        --convergence-snr-countdown-window ${params.gcnv_inference_convergence_snr_countdown_window} \\
+        --max-calling-iters ${params.gcnv_inference_max_calling_iters} \\
+        --caller-update-convergence-threshold ${params.gcnv_inference_caller_update_convergence_threshold} \\
+        --caller-internal-admixing-rate ${params.gcnv_inference_caller_internal_admixing_rate} \\
+        --caller-external-admixing-rate ${params.gcnv_inference_caller_external_admixing_rate} \\
+        --disable-annealing ${params.gcnv_inference_disable_annealing}
+    """
+}
+
+process PUBLISH_GCNV_MODEL {
+    // Publish a freshly-trained model bundle (gcnv-model + contig-ploidy-model) as a reusable
+    // panel-of-normals, in the layout the CASE path (--gcnv_model_dir / --gcnv_ploidy_model_dir)
+    // and bin/gcnv_casemode_test.sh consume. publishDir target is set in conf/modules.config.
+    tag 'publish_model'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    tuple path(gcnv_model, stageAs: 'in-gcnv-model'), path(ploidy_model, stageAs: 'in-ploidy-model')
+
+    output:
+    tuple path('gcnv-model'), path('contig-ploidy-model'), emit: bundle
+
+    script:
+    """
+    cp -rL in-gcnv-model gcnv-model
+    cp -rL in-ploidy-model contig-ploidy-model
+    """
+}
+
+process PUBLISH_LIBRARY_MODEL {
+    // Publish ONE cluster's trained bundle into the library layout the APPLY path consumes:
+    // ${outdir}/gcnv_library/<cluster>/{gcnv-model,contig-ploidy-model}. publishDir in modules.config.
+    tag "${cluster}"
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    tuple val(cluster), path(gcnv_model, stageAs: 'in-gcnv-model'), path(ploidy_model, stageAs: 'in-ploidy-model')
+
+    output:
+    tuple val(cluster), path('gcnv-model'), path('contig-ploidy-model'), emit: bundle
+
+    script:
+    """
+    cp -rL in-gcnv-model gcnv-model
+    cp -rL in-ploidy-model contig-ploidy-model
+    """
+}
+
+process PUBLISH_CENTROIDS {
+    // Publish the cluster centroids alongside the per-cluster models (${outdir}/gcnv_library/).
+    tag 'centroids'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    path centroids
+
+    output:
+    path 'cluster_centroids.tsv', emit: centroids
+
+    script:
+    """
+    cp -L ${centroids} cluster_centroids.tsv
     """
 }
 

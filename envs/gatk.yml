@@ -13,3 +13,6 @@ channels:
   - bioconda
 dependencies:
   - gatk4=4.5.0.0
+  # samtools: only used to reheader merged BAMs carrying >1 @RG SM value before CollectReadCounts
+  # (GATK rejects multi-SM BAMs). The broadinstitute/gatk container already bundles samtools.
+  - samtools>=1.13

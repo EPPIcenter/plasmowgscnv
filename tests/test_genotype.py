@@ -1,6 +1,6 @@
 """genotype: MalariaGEN rule -- amplify a clean CN=2 event, uncallable on noise."""
 
-from pf_cnv.genotype import Segment, genotype
+from pf_cnv.genotype import Segment, classify_coverage_qc, genotype
 
 
 def _dcr(chrom, segs):
@@ -27,12 +27,46 @@ def test_clean_amplification_called():
 
 def test_over_segmented_at_call_site_is_uncallable():
     chrom = "Pf3D7_07_v3"
-    # 8 fragmented segments straddling the CRT call region (363968-442800) -> uncallable
-    segs = [Segment(chrom, 360000 + i * 10000, 370000 + i * 10000, (2 if i % 2 else 1), 500, 50, 20)
-            for i in range(8)]
+    # 10 low-QS fragmented segments straddling the CRT call region (> max_segments=8) -> uncallable
+    segs = [Segment(chrom, 355000 + i * 9000, 364000 + i * 9000, (2 if i % 2 else 1), 50, 20, 20)
+            for i in range(10)]
     g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup",
                  call_region_start=363968, call_region_end=442800)
     assert g.gt == -1 and "segments" in g.reason
+
+
+def test_confident_dup_rescued_despite_fragmentation():
+    # >max_segments over the call site, BUT a confident CN=2 dup covers the gene (QS>=400) in a
+    # well-calibrated sample -> rescued (guard bypassed), called.
+    chrom = "Pf3D7_07_v3"
+    segs = [
+        Segment(chrom, 154770, 398000, 1, 3000, 50, 400),
+        Segment(chrom, 398000, 408000, 2, 900, 50, 20),          # confident amplicon over the gene
+    ] + [Segment(chrom, 408000 + i * 4000, 412000 + i * 4000, (2 if i % 2 else 1), 40, 20, 8)
+         for i in range(10)]                                      # fragmentation within the call region
+    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup",
+                 call_region_start=363968, call_region_end=442800, sample_median_dcr=1.02)
+    assert g.gt == 1 and g.determining_cn == 2
+
+
+def test_hyperamplified_not_rescued():
+    # Same shape, but the sample is hyperamplified (median dCR >= qc_hyperamp) -> NOT rescued.
+    chrom = "Pf3D7_07_v3"
+    segs = [
+        Segment(chrom, 154770, 398000, 1, 3000, 50, 400),
+        Segment(chrom, 398000, 408000, 2, 900, 50, 20),
+    ] + [Segment(chrom, 408000 + i * 4000, 412000 + i * 4000, (2 if i % 2 else 1), 40, 20, 8)
+         for i in range(10)]
+    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup",
+                 call_region_start=363968, call_region_end=442800, sample_median_dcr=1.6)
+    assert g.gt == -1 and "segments" in g.reason
+
+
+def test_coverage_qc_classification():
+    assert classify_coverage_qc(1.00, 1.15, 1.3) == "pass"
+    assert classify_coverage_qc(1.20, 1.15, 1.3) == "marginal"
+    assert classify_coverage_qc(1.85, 1.15, 1.3) == "hyperamplified"
+    assert classify_coverage_qc(None, 1.15, 1.3) == "unknown"
 
 
 def test_noise_away_from_call_site_still_callable():
