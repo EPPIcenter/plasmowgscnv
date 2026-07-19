@@ -141,8 +141,11 @@ nextflow run main.nf -profile singularity,local -c server.config -resume \
 ```
 
 This runs every line: faceaway, hetblock (Fws-gated), Fws, naivecov, gCNV (+ genotype), delbreak,
-and the truth-table `integrate` → `results/integrate/integrated_calls.tsv`. Toggle any line off
-with `--run_<x> false`. `-resume` reuses completed work if you re-run.
+and the truth-table `integrate`, which writes four tidy tables to `results/integrate/`:
+`calls.tsv` (headline decision per sample×gene), `evidence.tsv` (long-format, one row per line of
+evidence), `breakpoints.tsv` (per-junction everted-pair evidence), and `amplicon_scores.tsv`
+(collected candidate-amplicon scores). Toggle any line off with `--run_<x> false`. `-resume`
+reuses completed work if you re-run.
 
 Outputs: `results/{faceaway,hetblock,fws,naivecov,gcnv,integrate,delbreak}/…` plus
 `results/pipeline_info/{report,timeline,trace}*.html` for resource profiling.

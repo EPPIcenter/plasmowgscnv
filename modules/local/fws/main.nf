@@ -51,11 +51,14 @@ process FWS_MPILEUP {
     script:
     // Column order follows the (sorted) bam list, which is identical for every shard and matches
     // the samples.txt built in FWS_COMPUTE -> AD columns align positionally across shards.
+    // --ignore-RG: emit exactly ONE column per BAM (named by file), regardless of @RG SM tags.
+    // Without it bcftools groups columns by SM, so a merged/multi-SM BAM yields >1 column and the
+    // positional AD<->sample mapping breaks (n_cols != n_samples -> every site dropped in parsing).
     def bam_names = bams.collect { it.name }.join(' ')
     """
     printf '%s\\n' ${bam_names} > bamlist.txt
 
-    bcftools mpileup -B -q ${params.het_mpileup_q} -Q ${params.het_mpileup_Q} \\
+    bcftools mpileup --ignore-RG -B -q ${params.het_mpileup_q} -Q ${params.het_mpileup_Q} \\
         -d ${params.het_mpileup_max_depth} -a FORMAT/AD -f ${ref} -R ${shard} -b bamlist.txt -Ou \\
       | bcftools norm -m- -f ${ref} -Ou \\
       | bcftools view -e 'ALT="."' -Ou \\

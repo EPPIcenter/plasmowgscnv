@@ -39,7 +39,8 @@ def test_truth_table_classes():
     assert concordance(1, True, 1, "dup")[:2] == ("concordant_divergent_dup", "amplification")
     assert concordance(1, False, 1, "dup")[:2] == ("dup_identical_copies", "amplification")
     assert concordance(1, True, 0, "dup")[1] == "amplification"          # repeat-embedded junction
-    assert concordance(0, True, 0, "dup")[:2] == ("collapsed_paralog_or_mismapping", "no_call")
+    # het-only (blacklist-filtered) is now a low-confidence amplification, not a no_call
+    assert concordance(0, True, 0, "dup")[:2] == ("het_only_dup", "amplification")
     assert concordance(0, False, 1, "dup")[:2] == ("chimera_artifact", "no_call")
     assert concordance(0, False, 0, "dup")[:2] == ("no_evidence", "no_call")
 

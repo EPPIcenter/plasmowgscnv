@@ -89,22 +89,31 @@ process INTEGRATE {
     path faceaways,  stageAs: 'fa/*'
     path naivecov_summary
     path delbreaks, stageAs: 'db/*'
+    path amplicons, stageAs: 'amp/*'
     path call_regions
 
     output:
-    path 'integrated_calls.tsv', emit: calls
+    path 'calls.tsv',            emit: calls
+    path 'evidence.tsv',         emit: evidence
+    path 'breakpoints.tsv',      emit: breakpoints
+    path 'amplicon_scores.tsv',  emit: amplicon_scores
 
     script:
     def het_arg = hetsummaries.name != 'NO_HET.txt' ? '--hetblock het' : ''
     def fa_arg  = faceaways.name   != 'NO_FA.txt'  ? '--faceaway fa'   : ''
     def nc_arg  = naivecov_summary.name != 'NO_NC.txt' ? "--naivecov ${naivecov_summary}" : ''
     def db_arg  = delbreaks.name != 'NO_DB.txt' ? '--delbreak db' : ''
+    def amp_arg = amplicons.name != 'NO_AMP.txt' ? '--amplicon amp' : ''
     """
-    python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} \\
+    python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} \\
         --call-regions ${call_regions} \\
         --faceaway-proportion-threshold ${params.faceaway_proportion_threshold} \\
         --faceaway-min-reads ${params.faceaway_min_reads} \\
-        --out integrated_calls.tsv
+        --outdir .
+
+    # the scorer only writes amplicon_scores.tsv when --amplicon is given; guarantee the emit target
+    # exists (empty header) so the channel is always satisfiable when no amplicon inputs were staged.
+    [ -f amplicon_scores.tsv ] || printf 'sample\\ttarget_gene\\tbreakpoint_id\\televation_fraction\\trank\\n' > amplicon_scores.tsv
     """
 }
 

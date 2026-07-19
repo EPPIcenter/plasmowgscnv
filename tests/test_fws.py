@@ -1,8 +1,9 @@
 """Fws: monoclonal samples score ~1, polyclonal samples score lower."""
 
 import numpy as np
+import pytest
 
-from pf_cnv.fws import compute_fws, load_exclude_regions
+from pf_cnv.fws import compute_fws, load_exclude_regions, parse_ad_table
 
 
 def _synthetic():
@@ -34,3 +35,21 @@ def test_exclude_regions_parse(tmp_path):
                  "CRT\tX\tPf3D7_07_v3\t403222\t406317\t+\t401883\t442800\tnote\n")
     excl = load_exclude_regions(p)
     assert excl["Pf3D7_07_v3"] == [(401883, 442800)]
+
+
+def test_parse_ad_table_column_mismatch_raises(tmp_path):
+    # A multi-@RG-SM BAM inflates bcftools columns: 3 AD values per site but 2 samples given.
+    # The parser must fail fast with an actionable message, not silently drop every site.
+    ad = tmp_path / "ad.tsv"
+    ad.write_text("Pf3D7_01_v3\t100\tA\tT\t10,5\t8,0\t9,1\n"
+                  "Pf3D7_01_v3\t200\tC\tG\t12,0\t7,3\t6,6\n")
+    with pytest.raises(ValueError, match="ignore-RG"):
+        parse_ad_table(str(ad), ["S1", "S2"])
+
+
+def test_parse_ad_table_ok_when_columns_match(tmp_path):
+    ad = tmp_path / "ad.tsv"
+    ad.write_text("Pf3D7_01_v3\t100\tA\tT\t10,5\t8,2\n")
+    ref, alt = parse_ad_table(str(ad), ["S1", "S2"])
+    assert ref.shape == (1, 2) and alt.shape == (1, 2)
+    assert list(ref[0]) == [10, 8] and list(alt[0]) == [5, 2]

@@ -91,6 +91,7 @@ workflow {
     def no_het = file("${projectDir}/etc/NO_HET.txt")
     def no_fa  = file("${projectDir}/etc/NO_FA.txt")
     def no_nc  = file("${projectDir}/etc/NO_NC.txt")
+    def no_amp = file("${projectDir}/etc/NO_AMP.txt")
 
     // Evidence channels (default to sentinels so integrate can run with whatever lines are on).
     ch_faceaway = Channel.value(no_fa)
@@ -150,6 +151,7 @@ workflow {
                 ch_faceaway,
                 ch_naivecov,
                 ch_delbreak,
+                GENOTYPE.out.amplicon.collect().ifEmpty(no_amp),
                 file(params.call_regions_fnp),
             )
         }

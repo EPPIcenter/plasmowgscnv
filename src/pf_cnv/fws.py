@@ -66,6 +66,8 @@ def parse_ad_table(
     """
     exclude = exclude or {}
     ref_rows, alt_rows = [], []
+    n_col_mismatch = 0
+    seen_col_counts: set[int] = set()
     with open(fn) as fh:
         for line in fh:
             f = line.rstrip("\n").split("\t")
@@ -76,6 +78,8 @@ def parse_ad_table(
                 continue
             ads = f[4:]
             if len(ads) != len(samples):
+                n_col_mismatch += 1
+                seen_col_counts.add(len(ads))
                 continue
             refs, alts = [], []
             ok = True
@@ -90,6 +94,16 @@ def parse_ad_table(
                         ok = False; break
             if ok:
                 ref_rows.append(refs); alt_rows.append(alts)
+    # Fail fast with an actionable message: if EVERY site was dropped purely because the AD column
+    # count never matched len(samples), the AD table and the sample list are misaligned (classically
+    # a multi-@RG-SM BAM inflating bcftools columns -- see FWS_MPILEUP --ignore-RG). Silently
+    # returning an empty array would surface only as the opaque "no usable biallelic SNP sites".
+    if not ref_rows and n_col_mismatch:
+        raise ValueError(
+            f"AD table has {sorted(seen_col_counts)} value column(s) per site but {len(samples)} "
+            f"samples were given -- all {n_col_mismatch} sites dropped. The AD columns and sample "
+            f"list are misaligned (e.g. a multi-@RG-SM BAM adds columns; run mpileup with --ignore-RG)."
+        )
     return np.array(ref_rows, dtype=float), np.array(alt_rows, dtype=float)
 
 
