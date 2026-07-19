@@ -475,14 +475,14 @@ process PUBLISH_CENTROIDS {
     container params.container_pf_cnv
 
     input:
-    path centroids
+    path(centroids, stageAs: 'in_centroids.tsv')
 
     output:
     path 'cluster_centroids.tsv', emit: centroids
 
     script:
     """
-    cp -L ${centroids} cluster_centroids.tsv
+    cp -L in_centroids.tsv cluster_centroids.tsv
     """
 }
 
