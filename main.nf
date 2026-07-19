@@ -138,7 +138,12 @@ workflow {
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {
-            GENOTYPE(COVERAGE_GCNV.out.calls, file(params.call_regions_fnp))
+            GENOTYPE(
+                COVERAGE_GCNV.out.calls,
+                file(params.call_regions_fnp),
+                file(params.breakpoints_tandem_fnp),
+                file(params.breakpoints_dtd_fnp),
+            )
             INTEGRATE(
                 GENOTYPE.out.gt.collect(),
                 ch_het,

@@ -34,9 +34,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import statistics
 import sys
 from dataclasses import dataclass
+
+from pf_cnv.amplicon import read_candidates, score_sample
 
 
 def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float) -> str:
@@ -236,6 +239,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="median dCR at/above this = 'marginal' coverage QC")
     p.add_argument("--qc-hyperamp", type=float, default=1.3,
                    help="median dCR at/above this = 'hyperamplified' (scattered sWGA over-amplification)")
+    p.add_argument("--breakpoints-tandem", help="candidate amplicons for amplicon-region scoring")
+    p.add_argument("--breakpoints-dtd")
+    p.add_argument("--amplicon-ef-min", type=float, default=0.6,
+                   help="a dup gene is amplicon-called if its best candidate's elevation_fraction >= this "
+                        "(on a clean/marginal sample) -- recovers real amplicons the QS gate under-calls")
+    p.add_argument("--amplicon-ef-min-hyperamp", type=float, default=0.85,
+                   help="stricter elevation_fraction for hyperamplified samples: their scattered sWGA "
+                        "spikes can hit an amplicon span by chance, so require a stronger signal there")
+    p.add_argument("--out-amplicon", help="write per-candidate amplicon scores here (long format)")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
 
@@ -249,18 +261,58 @@ def main(argv: list[str] | None = None) -> int:
     coverage_qc = classify_coverage_qc(sample_median_dcr, args.qc_marginal, args.qc_hyperamp)
     smd = "" if sample_median_dcr is None else f"{sample_median_dcr:.3f}"
 
+    # --- amplicon-region scoring: best candidate per target_gene (approach-1 ranking) ---
+    best_amp: dict[str, dict] = {}   # target_gene -> best (rank-1) candidate row
+    if args.breakpoints_tandem:
+        dcr_by_chrom: dict[str, list[tuple[int, int, float]]] = {}
+        for c, a, b, v in dcr:
+            dcr_by_chrom.setdefault(c, []).append((a, b, v))
+        amp_rows = score_sample(dcr_by_chrom, read_candidates(args.breakpoints_tandem, args.breakpoints_dtd))
+        for r in amp_rows:
+            if r["rank"] == 1:
+                best_amp[r["target_gene"]] = r
+        if args.out_amplicon:
+            cols = ["sample", "target_gene", "breakpoint_id", "breakpoint_name", "chrom", "start", "end",
+                    "span_bp", "n_bins", "control_dcr", "elevation_fraction", "amplicon_ratio", "rank"]
+            with open(args.out_amplicon, "w") as fo:
+                fo.write("\t".join(cols) + "\n")
+                for r in sorted(amp_rows, key=lambda r: (r["target_gene"], r["rank"])):
+                    row = {"sample": args.sample, "breakpoint_id": r["id"], "breakpoint_name": r["name"], **r}
+                    fo.write("\t".join(f"{row[c]:.4f}" if isinstance(row[c], float) else str(row[c])
+                                       for c in cols) + "\n")
+
+    hyperamp = coverage_qc == "hyperamplified"
+
     with open(args.out, "w") as fo:
         fo.write("sample\tgene\tcall_type\tgt\treason\tn_contig_segments\tmean_abs_residual\t"
-                 "determining_cn\tregion_dcr\tsample_median_dcr\tcoverage_qc\n")
+                 "determining_cn\tregion_dcr\tsample_median_dcr\tcoverage_qc\t"
+                 "amplicon_ef\tamplicon_top_structure\tcall_source\n")
         for gene, (chrom, gs, ge, cs, ce, ctype) in regions.items():
             g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1),
                          call_region_start=cs, call_region_end=ce,
                          sample_median_dcr=sample_median_dcr, qc_hyperamp=args.qc_hyperamp)
+            gt, reason, source = g.gt, g.reason, ("segment" if g.gt == 1 else "")
+            # amplicon call (dup only): best candidate elevation_fraction >= threshold. The threshold is
+            # QC-dependent -- the elevation_fraction is control-normalised (relative to the sample's own
+            # flanking-Core baseline), so it already handles a raised global floor, but a hyperamplified
+            # sample's scattered spikes can still hit a span by chance, so those must clear a higher bar.
+            # Recovers real amplicons the segment/QS rule under-calls (matched by target_gene;
+            # plasmepsin2/3 -> the 'plasmepsin' candidates).
+            amp = best_amp.get(gene) or best_amp.get(re.sub(r"\d+$", "", gene))
+            amp_ef = amp["elevation_fraction"] if amp else ""
+            amp_top = amp["name"] if amp else ""
+            ef_min = args.amplicon_ef_min_hyperamp if hyperamp else args.amplicon_ef_min
+            if ctype == "dup" and amp and amp["elevation_fraction"] >= ef_min:
+                if gt == 1:
+                    source = "segment+amplicon"
+                else:
+                    gt, reason, source = 1, "amplicon", "amplicon"
             mar = "" if g.mean_abs_residual is None else f"{g.mean_abs_residual:.3f}"
             rdcr = "" if g.region_dcr is None else f"{g.region_dcr:.3f}"
             dcn = "" if g.determining_cn is None else g.determining_cn
-            fo.write(f"{args.sample}\t{gene}\t{ctype}\t{g.gt}\t{g.reason}\t{g.n_contig_segments}\t"
-                     f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\n")
+            ef_s = f"{amp_ef:.3f}" if isinstance(amp_ef, float) else ""
+            fo.write(f"{args.sample}\t{gene}\t{ctype}\t{gt}\t{reason}\t{g.n_contig_segments}\t"
+                     f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\t{ef_s}\t{amp_top}\t{source}\n")
     print(f"genotype: {args.sample} genotyped {len(regions)} call regions -> {args.out}",
           file=sys.stderr)
     return 0

@@ -9,20 +9,30 @@ process GENOTYPE {
     container params.container_pf_cnv
 
     publishDir "${params.outdir}/blocks/gcnv", mode: params.publish_dir_mode, pattern: '*.gcnv_blocks.bed'
+    publishDir "${params.outdir}/amplicon", mode: params.publish_dir_mode, pattern: '*.amplicon_scores.tsv'
 
     input:
     tuple val(sample_id), path(dcr), path(intervals_vcf), path(segments_vcf)
     path call_regions
+    path breakpoints_tandem
+    path breakpoints_dtd
 
     output:
-    path "${sample_id}.gt.tsv",          emit: gt
-    path "${sample_id}.gcnv_blocks.bed", emit: gcnv_bed
+    path "${sample_id}.gt.tsv",              emit: gt
+    path "${sample_id}.amplicon_scores.tsv", emit: amplicon
+    path "${sample_id}.gcnv_blocks.bed",     emit: gcnv_bed
 
     script:
+    def dtd = breakpoints_dtd.name != 'NO_FILE' ? "--breakpoints-dtd ${breakpoints_dtd}" : ''
     """
     bcftools query -f '%CHROM\\t%POS\\t%INFO/END\\t[%CN\\t%QS\\t%QA\\t%NP]\\n' ${segments_vcf} > ${sample_id}.segments.tsv
     python -m pf_cnv.genotype --sample ${sample_id} --segments ${sample_id}.segments.tsv \\
-        --dcr ${dcr} --call-regions ${call_regions} --out ${sample_id}.gt.tsv
+        --dcr ${dcr} --call-regions ${call_regions} \\
+        --breakpoints-tandem ${breakpoints_tandem} ${dtd} \\
+        --amplicon-ef-min ${params.amplicon_ef_min} \\
+        --amplicon-ef-min-hyperamp ${params.amplicon_ef_min_hyperamp} \\
+        --out-amplicon ${sample_id}.amplicon_scores.tsv \\
+        --out ${sample_id}.gt.tsv
 
     # gCNV dup/del segments as BED6 (same convention as the het / naivecov block BEDs), so the three
     # coverage lines can be intersected/plotted together. Ploidy is 1 (Pf): CN=1 is normal, CN=0 a
