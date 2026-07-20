@@ -1,0 +1,208 @@
+# Ways to run `wgs_cnv_workflow`
+
+This pipeline is two things wired together:
+
+1. **A set of independent evidence lines** (each toggled with `--run_<x>`), and
+2. **A coverage caller (GATK gCNV) that has five operating modes**, selected by parameters.
+
+This document is the reference for every supported way to run it. For a server runbook (indexes,
+containers, machine limits, staging) see [RUNNING_ON_SERVER.md](RUNNING_ON_SERVER.md); for the
+scientific provenance of the constants see [METHODS.md](METHODS.md).
+
+---
+
+## 1. Execution profiles
+
+Profiles combine an executor with a software-provisioning backend. Pick one of each and join with a
+comma.
+
+| profile | effect |
+|---|---|
+| `local` | run on this machine's cores (the only executor wired today) |
+| `docker` | each process runs in its container image (`container_*` params) |
+| `singularity` | same, via Singularity/Apptainer `.sif` images (typical on HPC) |
+| `conda` | each process runs in its conda env (`conda_*` params / `envs/*.yml`) |
+
+Typical: `-profile docker,local` (laptop/workstation), `-profile singularity,local` (HPC box),
+`-profile conda,local` (no container runtime). GATK gCNV needs `gcnvkernel`; on Linux it *may* work
+under conda but the container is the reliable path — see RUNNING_ON_SERVER.md §3.
+
+---
+
+## 2. Inputs
+
+| input | flag | needed by |
+|---|---|---|
+| directory of indexed BAMs | `--bam_dir` | everything (required) |
+| reference FASTA (+ `.fai`, `.dict` beside it; a **superset** of BAM contigs) | `--genome_fnp` | gCNV, hetblock, naivecov, delly |
+| trusted biallelic-SNP BED | `--het_trusted_sites_fnp` | Fws, hetblock (curated-panel mode) |
+| output directory | `--outdir` | all |
+
+`call_regions.tsv`, the region-class BED, and the curated breakpoints ship in `assets/` and are the
+defaults. Run only a subset of a messy BAM directory with `--sample_subset_fnp samples.txt` (1-column;
+each line reduced to the token before the first `.`).
+
+> **Core-filtered vs full-genome BAMs.** hrp2/hrp3 deletion calling (`delbreak`) needs **full-genome**
+> BAMs (the chr11/13 paralogy and subtelomeres are required); core-filtered BAMs flag those calls
+> uncallable-by-provenance. gCNV/amplicon/CRT work on either, but core-only training is cleaner for
+> recurrent-amplicon cohorts (`--gcnv_exclude_noncore true`, the default).
+
+---
+
+## 3. Evidence-line toggles
+
+Each line is independent and writes its own `outdir/<line>/` report; `integrate` fuses them into a
+truth table. Defaults in `conf/params/pf_cnv.config`.
+
+| flag | default | line |
+|---|---|---|
+| `--run_gcnv` | true | GATK gCNV coverage caller (see §4 for its modes) |
+| `--run_faceaway` | true | everted-read-pair breakpoint evidence (no genome needed) |
+| `--run_hetblock` | true | heterozygosity-divergence blocks (BAF); needs a genome |
+| `--run_fws` | true | Fws monoclonality (only actually runs with trusted sites); gates hetblock interpretation |
+| `--run_naivecov` | true | transparent coverage-ratio CNV test; needs a genome |
+| `--run_integrate` | true | genotype + truth-table integration across whatever lines ran |
+| `--run_cluster` | false | de-novo coverage-bias clustering → cohort manifest (see §5) |
+| `--run_delly` | false | optional standalone structural-variant line (translocation-focused) |
+
+Turn a line off with `--run_<x> false`. `integrate` uses whatever lines were on.
+
+---
+
+## 4. The five gCNV modes
+
+Selected by parameters, **checked in this order** (first match wins). All converge on the same
+`[cohort, model, calls, ploidy]` → POSTPROCESS path, so outputs are identical in shape.
+
+### 4a. COHORT (default)
+Train a fresh model on **this run's samples** and call them. Cohort assignment = the manifest if
+given (`--cohort_manifest_fnp`), else a single `all` cohort.
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
+  --het_trusted_sites_fnp /data/snps.bed --outdir results
+```
+*Use when:* you have one coherent cohort and want a self-contained call set. Assumes CNVs are rare
+enough that the model isn't biased by them (gCNV's design assumption).
+
+### 4b. TRAIN (build + publish one model, optionally on a subset)
+Train **one** model — optionally on a CNV-negative subset (a panel of normals) — publish it, then
+case-call everyone (unless `--gcnv_train_only`).
+
+```bash
+# train a panel-of-normals on known-negative samples, then case-call all
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
+  --gcnv_training_subset_fnp neutral_samples.txt \
+  --outdir results
+# train-and-stop (reuse later via --gcnv_model_dir): add --gcnv_train_only true
+```
+*Use when:* CNVs are common enough that COHORT-mode training absorbs the recurrent amplicon into the
+model's bias factors and erases it. Training on a CNV-rare subset keeps the frozen factors clean.
+Publishes `results/gcnv_model/{gcnv-model,contig-ploidy-model}`.
+
+### 4c. CASE — apply one supplied pre-trained model
+Apply a single frozen model (from a prior TRAIN run) to all input samples. No training.
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/new_bams --genome_fnp /data/ref.fasta \
+  --gcnv_model_dir        /prior/gcnv_model/gcnv-model \
+  --gcnv_ploidy_model_dir /prior/gcnv_model/contig-ploidy-model \
+  --outdir results
+```
+*Use when:* you have a validated panel-of-normals model and want to score new samples against it
+(recommended for recurrent-CNV cohorts). Both `--gcnv_model_dir` and `--gcnv_ploidy_model_dir` are
+required together.
+
+### 4d. BUILD LIBRARY — de-novo cluster, train one model per cluster
+Cluster the samples by coverage bias, train one model per cluster (on the training subset if given),
+and publish a **library**. No calls.
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
+  --gcnv_build_library true --cluster_k 3 \
+  --outdir results
+# -> results/gcnv_library/{cluster_centroids.tsv, cohort1/…, cohort2/…, cohort3/…}
+```
+*Use when:* the cohort mixes coverage-bias regimes (e.g. sWGA vs gDNA/MDA) where one model does not
+fit all. A no-op on single-bias data (everything routes to one cluster).
+
+### 4e. APPLY LIBRARY — match each sample to the nearest cluster and case-call
+Match each input sample's coverage profile to the nearest saved cluster centroid, then case-call it
+against **that cluster's** frozen model.
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/new_bams --genome_fnp /data/ref.fasta \
+  --gcnv_model_library /prior/results/gcnv_library \
+  --outdir results
+# optional: --cluster_match_max_distance 0.4  (beyond -> 'unassigned' / fallback cohort)
+```
+*Use when:* you built a library (4d) and want to score new samples with per-cluster models and
+automatic assignment. Library layout: `<dir>/cluster_centroids.tsv` + `<dir>/<cluster>/{gcnv-model,
+contig-ploidy-model}`.
+
+---
+
+## 5. De-novo cohort clustering (feeding COHORT mode)
+
+gCNV should train only same-bias samples together. If a cohort mixes preps, generate a manifest
+first, inspect it, then feed it back:
+
+```bash
+# 1) cluster only
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --run_cluster true \
+  --run_gcnv false --run_faceaway false --run_hetblock false \
+  --run_naivecov false --run_fws false --run_integrate false \
+  --outdir results_cluster
+# -> results_cluster/cluster/cohort_manifest.tsv
+
+# 2) real run using the manifest
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
+  --cohort_manifest_fnp results_cluster/cluster/cohort_manifest.tsv \
+  --outdir results
+```
+
+---
+
+## 6. Common recipes
+
+| goal | command sketch |
+|---|---|
+| **Everything, one cohort** | defaults + `--bam_dir --genome_fnp --het_trusted_sites_fnp --outdir` |
+| **gCNV only** (fast machinery check) | `--run_faceaway false --run_hetblock false --run_naivecov false --run_fws false --run_integrate false` |
+| **Cheap lines only** (no GATK) | `--run_gcnv false` |
+| **Panel-of-normals workflow** | TRAIN (4b, `--gcnv_train_only`) → CASE (4c, `--gcnv_model_dir/…`) |
+| **Multi-bias workflow** | BUILD LIBRARY (4d) → APPLY LIBRARY (4e) |
+| **Add structural variants** | `--run_delly true` (needs a genome; standalone `delly/` report) |
+| **Subset a messy BAM dir** | `--sample_subset_fnp samples.txt` |
+
+`-resume` reuses completed work across re-runs — but only resume a run that **failed on a task**, not
+one that ran out of disk or was killed mid-write (stale symlinks corrupt the cache; start fresh
+instead). Machine limits (`max_task_*`, `max_executor_*`) and container images: see
+RUNNING_ON_SERVER.md.
+
+---
+
+## 7. Outputs
+
+`outdir/` contains one directory per line that ran:
+
+```
+faceaway/  hetblock/  fws/  naivecov/  gcnv/  delbreak/  delly/  blocks/
+integrate/    calls.tsv  evidence.tsv  breakpoints.tsv  amplicon_scores.tsv
+gcnv_model/   (TRAIN)          gcnv_library/ (BUILD LIBRARY)
+pipeline_info/ report|timeline|trace .html
+```
+
+- **`integrate/calls.tsv`** — headline decision per sample×gene (final_call, confidence, concordance
+  class, copy_estimate, call_source, coverage_qc).
+- **`integrate/evidence.tsv`** — long format, one row per line of evidence with its per-line verdict.
+- **`integrate/breakpoints.tsv`** — per-junction everted-pair (faceaway) evidence.
+- **`integrate/amplicon_scores.tsv`** — collected candidate-amplicon elevation-fraction scores.
+- **`blocks/`** — BED6 tracks (gCNV / het / naivecov / delly) on a common coordinate system.

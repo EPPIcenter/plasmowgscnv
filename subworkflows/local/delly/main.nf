@@ -1,0 +1,53 @@
+include { DELLY_REF; DELLY_EXCLUDE; DELLY_CALL; DELLY_SUMMARY; DELLY_COLLATE } from '../../../modules/local/delly/main.nf'
+
+/*
+ * Delly structural-variant evidence (OPTIONAL). A secondary, translocation-focused line that
+ * complements the coverage/het/faceaway callers: those are read-depth and allele-frequency based
+ * and are blind to copy-neutral rearrangements (inversions, translocations), which Delly finds
+ * via split-read + discordant-pair junctions. Restricted to Core, and every per-sample summary
+ * carries an sWGA-artifact flag -- on flagged (or known-sWGA) samples the user ignores Delly, as
+ * its discordant/split signal is swamped by phi29 chimeras. Never fed into the integrate
+ * truth-table; it is a standalone report by design.
+ */
+workflow DELLY_SV {
+
+    take:
+    ch_bams          // channel: [ sample_id, bam, bai ]
+    regions_class_fnp // path (Core/Subtelomeric/... classification -> non-Core exclude)
+    genome_fnp        // path (reference FASTA; .fai derived)
+
+    main:
+    ch_orig_ref = Channel.value(tuple(
+        file(genome_fnp, checkIfExists: true),
+        file("${genome_fnp}.fai", checkIfExists: true),
+    ))
+
+    // Optionally build a Delly-local reference carrying every mitochondrion alias so a mixed-era
+    // cohort runs in one pass (see DELLY_REF). `.first()` makes the single-item outputs value
+    // channels so DELLY_CALL reuses them across ALL samples (a 1-item queue would run only once).
+    def auto_dual = params.delly_auto_dual_mito.toString().toBoolean()
+    ch_ref = (auto_dual && params.delly_mito_aliases)
+        ? DELLY_REF(ch_orig_ref).ref.first()
+        : ch_orig_ref
+
+    // Exclude BED is built from the (possibly combined) reference's .fai, so BOTH mito names get
+    // full-length exclude rows -- the appended duplicate mito must not be analysed either.
+    ch_exclude = DELLY_EXCLUDE(
+        file(regions_class_fnp, checkIfExists: true),
+        ch_ref.map { _r, fai -> fai },
+    ).exclude.first()
+
+    DELLY_CALL(ch_bams, ch_ref, ch_exclude)
+    DELLY_SUMMARY(DELLY_CALL.out.bcf)
+
+    DELLY_COLLATE(
+        DELLY_SUMMARY.out.summary.map { _sid, f -> f }.collect(),
+        DELLY_SUMMARY.out.events.map  { _sid, f -> f }.collect(),
+    )
+
+    emit:
+    summary        = DELLY_COLLATE.out.summary          // cohort delly_summary.tsv (with QC flag)
+    recurrent      = DELLY_COLLATE.out.recurrent        // recurrent (artifact) breakend loci
+    per_sample     = DELLY_SUMMARY.out.summary          // per-sample summary rows
+    translocations = DELLY_SUMMARY.out.translocations   // per-sample trusted BND
+}

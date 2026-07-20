@@ -75,6 +75,35 @@ def window_rows(
     return out
 
 
+def _fai_lengths(fai_fn: str | Path) -> dict[str, int]:
+    """Read contig -> length from a .fai (col 1 name, col 2 length)."""
+    lengths: dict[str, int] = {}
+    with Path(fai_fn).open() as fh:
+        for line in fh:
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[1].isdigit():
+                lengths[parts[0]] = int(parts[1])
+    return lengths
+
+
+def whole_contig_rows(
+    contigs: list[str], lengths: dict[str, int]
+) -> list[tuple[str, int, int, str]]:
+    """Full-length exclude rows for entirely-excluded contigs (e.g. circular organelles that
+    Delly's linear breakpoint model mishandles). Contigs absent from the .fai are skipped with
+    a warning rather than erroring -- a reference need not carry every organelle."""
+    out: list[tuple[str, int, int, str]] = []
+    for c in contigs:
+        c = c.strip()
+        if not c:
+            continue
+        if c in lengths:
+            out.append((c, 0, lengths[c], "WholeContigExcluded"))
+        else:
+            print(f"exclude: --exclude-whole contig {c!r} not in .fai; skipped", file=sys.stderr)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--regions", required=True, help="region-classification file (1-based)")
@@ -85,12 +114,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--window", type=int, help="tile output into fixed-size windows (bp)")
     p.add_argument("--min-tile", type=int, default=5000, help="drop trailing tiles smaller than this")
+    # Exclude whole contigs (append full-length rows). Used by the Delly line to drop the circular
+    # mitochondrion / apicoplast, which a linear SV caller cannot model (origin-spanning reads look
+    # like translocations/inversions). Needs --fai for the lengths.
+    p.add_argument("--exclude-whole", help="comma-list of contigs to exclude entirely (needs --fai)")
+    p.add_argument("--fai", help="reference .fai, for --exclude-whole lengths")
     p.add_argument("--out", help="output BED (default: stdout)")
     args = p.parse_args(argv)
 
     rows = build_bed(args.regions, args.mode, _load_contigs(args.contigs))
     if args.window:
         rows = window_rows(rows, args.window, args.min_tile)
+    if args.exclude_whole:
+        if not args.fai:
+            p.error("--exclude-whole requires --fai")
+        rows += whole_contig_rows(args.exclude_whole.split(","), _fai_lengths(args.fai))
     out = open(args.out, "w") if args.out else sys.stdout
     try:
         for chrom, s, e, cls in rows:

@@ -9,7 +9,9 @@ include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
 include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
+include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
 include { GENOTYPE; INTEGRATE; DELBREAK } from './modules/local/integrate/main.nf'
+include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
  * wgs_cnv_workflow -- P. falciparum CNV calling.
@@ -65,6 +67,9 @@ workflow {
 
     ch_bams = build_bam_channel()
 
+    // Drop a self-documenting README into the results root (explains the output layout).
+    PUBLISH_README(file("${projectDir}/assets/results_README.md"))
+
     // Coerce toggles robustly: a CLI `--run_x false` arrives as the STRING "false" (truthy in
     // Groovy), so compare via toBoolean() rather than truthiness.
     def run_cluster  = params.run_cluster.toString().toBoolean()
@@ -73,6 +78,7 @@ workflow {
     def run_gcnv     = params.run_gcnv.toString().toBoolean()
     def run_naivecov = params.run_naivecov.toString().toBoolean()
     def run_fws      = params.run_fws.toString().toBoolean()
+    def run_delly    = params.run_delly.toString().toBoolean()
 
     // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV.
     if (run_cluster) {
@@ -125,6 +131,15 @@ workflow {
         ch_naivecov = NAIVECOV_WF.out.summary
     } else if (run_naivecov) {
         log.warn "NAIVECOV_WF skipped: --genome_fnp not provided"
+    }
+
+    // Delly structural-variant discovery (OPTIONAL, standalone). Core-only; foregrounds
+    // translocations. Not wired into integrate -- it publishes its own delly/ report, and each
+    // per-sample summary carries an sWGA-artifact flag the user can filter on.
+    if (run_delly && params.genome_fnp) {
+        DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp)
+    } else if (run_delly) {
+        log.warn "DELLY_SV skipped: --genome_fnp not provided"
     }
 
     // Coverage-based CNV (GATK gCNV) -- trained per cohort. Cohort assignment: the manifest if

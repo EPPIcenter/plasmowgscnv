@@ -16,6 +16,22 @@ def _write(tmp_path):
     return p
 
 
+def test_whole_contig_rows_from_fai():
+    lengths = {"Pf_M76611": 5967, "Pf3D7_API_v3": 34250, "Pf3D7_01_v3": 640851}
+    rows = exclude.whole_contig_rows(["Pf_M76611", "Pf3D7_API_v3", "absent"], lengths)
+    # circular organelles get full-length exclude rows; a contig absent from the .fai is skipped
+    assert rows == [
+        ("Pf_M76611", 0, 5967, "WholeContigExcluded"),
+        ("Pf3D7_API_v3", 0, 34250, "WholeContigExcluded"),
+    ]
+
+
+def test_fai_lengths_parse(tmp_path):
+    fai = tmp_path / "ref.fa.fai"
+    fai.write_text("Pf_M76611\t5967\t10\t60\t61\nPf3D7_API_v3\t34250\t20\t60\t61\n")
+    assert exclude._fai_lengths(fai) == {"Pf_M76611": 5967, "Pf3D7_API_v3": 34250}
+
+
 def test_core_mode_1based_to_bed(tmp_path):
     rows = exclude.build_bed(_write(tmp_path), "core")
     # Core rows only; start converted 92901 (1-based) -> 92900 (BED), end unchanged

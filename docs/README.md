@@ -36,6 +36,78 @@ implementing this table, so disagreements are surfaced rather than silently aver
 > signature). **Never trust an SV/coverage call without a second orthogonal line and a
 > panel-of-normals recurrence filter** (`pon` module).
 
+## Delly (optional structural-variant line)
+
+`--run_delly true` enables an **optional, standalone** Delly line (off by default). It is the
+only caller here that resolves **base-resolution breakpoint junctions** (split-read +
+discordant-pair) and can see **copy-neutral rearrangements — inversions and, especially,
+translocations (BND)** — which the read-depth (gCNV, naivecov) and allele-frequency (het)
+lines are structurally blind to. It runs over **Core only** (the non-Core regions are handed
+to `delly -x`, via `pf_cnv.exclude`), and it is **never fed into the `integrate` truth-table** —
+it publishes its own `delly/` report the user reads (or ignores) separately.
+
+**It is deliberately not gated on sWGA.** Translocations are the reason: a BND is
+inter-chromosomal, so it cannot be produced by a single local phi29 chimera the way an
+intra-chromosomal DUP/INV can, and it survives amplification better. So Delly runs on whatever
+you give it, and instead of a gate every per-sample summary carries an **sWGA-artifact QC flag**
+— on a flagged (or known-sWGA) sample the user simply ignores the Delly output, exactly as they
+would for any known-sWGA library.
+
+The flag keys on the **INV flood** (the phi29 / low-quality inverted-chimera signature; `-t ALL`
+produced ~59k INV on these libraries), **not total events** — a genuinely divergent lab isolate
+(7G8, Dd2, HB3 …) legitimately carries hundreds of real DELs and real CNVs (e.g. Dd2's *mdr1*
+amplification, whose copy number varies between stocks), so a raw-total tripwire would mis-flag
+real biology. The **primary test is the INV *fraction* of PASS calls**, which is
+depth-independent — on the mixed test set non-sWGA isolates (including a deeply-sequenced
+`Pf3D7`, the same-strain-as-reference noise floor) sat at **1.7–6.6 % INV**, while a floody /
+low-quality library ran **~43 %**; the default `delly_flag_inv_frac = 0.20` sits cleanly in the
+gap. Raw counts (`delly_flag_max_inv`, `delly_flag_max_pass`) are backstops for absolute floods.
+(The flag catches sWGA *and* low-quality libraries — one non-sWGA isolate tripped it — so read it
+as "Delly is unreliable on this sample," not strictly "this is sWGA".)
+
+Outputs under `${outdir}/delly/`:
+
+| file | contents |
+|---|---|
+| `delly_summary.tsv` | one row per sample: PASS + "trusted" (PASS + split-read + paired-end) counts by SVTYPE, `inv_frac`, and the `swga_artifact_flag` + reason |
+| `per_sample/<s>.delly_translocations.tsv` | trusted **BND** only — both breakends, with PE/SR/MAPQ (the headline product on sWGA data) |
+| `per_sample/<s>.delly_svs.tsv` | trusted intra-chromosomal **DEL/DUP/INV/INS** with spans — the general product for **non-sWGA** data |
+| `blocks/delly/<s>.delly.bed` | trusted **DEL/DUP** as BED6 — joins the `blocks/` tree next to the naivecov/het/gCNV block BEDs for intersection |
+| `per_sample/<s>.delly_events.tsv` | every record, annotated with `trusted` — the audit trail |
+| `delly_recurrent.tsv` | breakends recurring across ≥ `delly_recurrence_frac` of samples — shared chimera/mapping artifacts (pon-style; note even a clean `Pf3D7` yields many core-repeat BND, so this filter matters) |
+| `vcf/<s>.delly.vcf.gz` | raw Delly VCF |
+
+A "trusted" event requires **PASS + split-read support (SR ≥ `delly_min_sr`) + paired-end
+support (PE ≥ `delly_min_pe`)** — the split read (a precisely assembled junction) is the key
+discriminator, because the sWGA phantom DUP/INV floods carried `SR=0`. This collapses a clean
+isolate's ~650 PASS events to ~15 trusted, per the same skepticism the truth table encodes.
+
+### Mixed-reference cohorts (the mitochondrion rename)
+
+Delly (like GATK gCNV and the het caller) requires every BAM `@SQ` contig to be present in
+`--genome_fnp` and aborts otherwise. Over years of processing the reference mitochondrion was
+renamed between eras — `Pf_M76611` ⇄ `Pf3D7_MIT_v3` — though it is the *same* 5967 bp sequence
+(GenBank M76611) and the 14 nuclear chromosomes + apicoplast are byte-identical between the two
+references. So a cohort spanning both eras cannot naively share one reference.
+
+**For Delly this is handled automatically** (`delly_auto_dual_mito = true`, default): a one-off
+`DELLY_REF` step builds a Delly-local reference that carries every name in `delly_mito_aliases`
+(appending whichever is missing, sourced from the present mito), so a cohort spanning both eras
+runs in one pass against a single `--genome_fnp` — no user action. It is used for the Delly step
+only; the duplicate mito is excluded from calling, so calls are **byte-identical** to a native-ref
+run (verified). Set `delly_auto_dual_mito = false` to run Delly against `--genome_fnp` directly (a
+contig mismatch then fails loudly with a hint rather than being masked as an empty result).
+
+For the **rest of the pipeline** (gCNV/het hit the same check), build one superset reference and
+point `--genome_fnp` at it:
+
+```
+bin/build_dual_mito_ref.sh <base_ref.fasta> <out_ref.fasta>   # + .fai and GATK .dict
+```
+
+(Alternative: `samtools reheader` each BAM to a canonical mito name — normalises the archive
+uniformly but rewrites every BAM. The superset reference is cheaper and needs no per-BAM I/O.)
+
 ## The one parameter that governs coverage resolution
 
 GATK gCNV's `--cnv-coherence-length` (`gcnv_cnv_coherence_length`, default **10000**) is the
@@ -68,6 +140,10 @@ thresholds — lives in [`conf/params/pf_cnv.config`](../conf/params/pf_cnv.conf
 `assets/` TSVs. No such value is hardcoded in code.
 
 ## Quickstart (Phase 0: faceaway)
+
+> **All the ways to run the pipeline** — the five gCNV modes (cohort / train / case / build-library /
+> apply-library), evidence-line toggles, profiles, and common recipes — are documented in
+> [RUN_MODES.md](RUN_MODES.md). Server runbook: [RUNNING_ON_SERVER.md](RUNNING_ON_SERVER.md).
 
 ```bash
 # one-time: build the conda envs (native arm64 where possible; delly/gatk via osx-64)
