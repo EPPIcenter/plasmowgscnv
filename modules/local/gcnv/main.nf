@@ -537,3 +537,32 @@ process POSTPROCESS_CALLS {
         --output-genotyped-segments ${sample_id}.segments.vcf.gz
     """
 }
+
+process COMBINE_DCR {
+    // Concatenate every per-sample denoised-copy-ratio table into ONE long-format, tidy TSV: strip
+    // the SAM-style @ header lines and the per-file column header, and append a `sample` column.
+    // Runs once after all POSTPROCESS_CALLS complete. Output is gzipped (one row per bin per sample).
+    tag 'combine_dcr'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    publishDir "${params.outdir}/gcnv", mode: params.publish_dir_mode
+
+    input:
+    path dcrs, stageAs: 'dcr/*'
+
+    output:
+    path 'combined_denoised_copy_ratios.tsv.gz', emit: combined
+
+    script:
+    """
+    printf 'CONTIG\\tSTART\\tEND\\tLINEAR_COPY_RATIO\\tsample\\n' > combined_denoised_copy_ratios.tsv
+    for f in dcr/*.dCR.tsv; do
+        s=\$(basename "\$f" .dCR.tsv)
+        awk -v s="\$s" -F'\\t' '!/^@/ && \$1!="CONTIG" { print \$0 "\\t" s }' "\$f" \\
+            >> combined_denoised_copy_ratios.tsv
+    done
+    gzip combined_denoised_copy_ratios.tsv
+    """
+}

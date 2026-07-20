@@ -219,9 +219,12 @@ def summarize(args: argparse.Namespace) -> int:
         for e in events:
             if e.svtype in ("DEL", "DUP") and e.is_trusted(args.min_sr, args.min_pe):
                 start0 = max(0, e.pos - 1)          # Delly POS is 1-based -> BED 0-based
-                score = min(1000, e.pe + e.sr)
+                # score = PE + SR supporting reads, UNCAPPED (may exceed BED's 1000 max on purpose);
+                # both counts are labelled in the name so the score's meaning is explicit.
+                score = e.pe + e.sr
+                name = f"{args.sample}|{e.svtype}|PE{e.pe}|SR{e.sr}"
                 fh.write("\t".join(str(x) for x in [
-                    e.chrom, start0, e.end, f"{e.svtype}_{args.sample}", score, "+",
+                    e.chrom, start0, e.end, name, score, "+",
                 ]) + "\n")
 
     # one-row per-sample summary

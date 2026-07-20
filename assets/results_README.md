@@ -27,14 +27,33 @@ The fused, human-readable call set. Four tidy tables:
 
 | directory | line | contents |
 |---|---|---|
-| `gcnv/` | GATK gCNV coverage | per-sample `*.dCR.tsv` (denoised copy ratios), `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
+| `gcnv/` | GATK gCNV coverage | per-sample `*.dCR.tsv` (denoised copy ratios), `*.intervals.vcf.gz`, `*.segments.vcf.gz`; **`combined_denoised_copy_ratios.tsv.gz`** = all samples' dCR bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample) |
 | `hetblock/` | allele-balance (BAF) | per-sample × region `*.het_summary.tsv` (divergence blocks), `*.het_sites.tsv` |
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | per-sample `*.faceaway.tsv`, `*.mate_landing.tsv` (diagnostic) |
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
 | `delbreak/` | hrp2/hrp3 deletions | per-sample `*.delbreak.tsv` (mechanism-driven) |
 | `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_recurrent.tsv`, `per_sample/`, `vcf/` |
-| `blocks/` | — | BED6 tracks on a common coordinate system: `gcnv/`, `het/`, `naivecov/`, `delly/` (intersect/plot together) |
+| `blocks/` | — | BED6 tracks on a common coordinate system: `gcnv/`, `het/`, `naivecov/`, `delly/` (intersect/plot together). See the score note below. |
+
+**BED6 `score` column (column 5) — NOT capped at the usual 1000.** Each track's score is the raw
+supporting metric (so it can exceed 1000; strict BED tools may object). The same number is also
+labelled in the `name` column (column 4) so its meaning is always explicit:
+
+| track | score = | name carries |
+|---|---|---|
+| `blocks/gcnv/*.gcnv_blocks.bed` | segment quality score (QS) | `sample\|CN<n>\|<dup\|del>\|QS<raw>` |
+| `blocks/het/*.het_block.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>` — **present blocks only** (see note) |
+| `blocks/naivecov/*.bed` | number of windows in the block | `sample\|gene\|<call>\|<tier>\|nwin<N>` |
+| `blocks/delly/*.delly.bed` | supporting reads (PE + SR) | `sample\|<DEL\|DUP>\|PE<n>\|SR<n>` |
+
+**hetblock is pre-filtered so `blocks/het/` holds only the calls that matter:** only **present**
+blocks (divergence blocks that cleared the site-count / length / fold-enrichment thresholds, on a
+non-polyclonal sample) go there. Blocks that were found but fell short go to
+**`blocks/het_subthreshold/*.het_block.subthreshold.bed`**, with the reason in the name
+(`subthreshold:few_sites` / `short_block` / `low_fold_enrich`). **Polyclonal samples are excluded
+from both** (het VAF isn't interpretable when ~0.5-VAF sites are mixed strains, not copies) — the
+per-sample `hetblock/*.het_summary.tsv` still records them (`present`, `reason`, `monoclonal`).
 
 ## Model artifacts (mode-dependent)
 

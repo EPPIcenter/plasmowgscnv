@@ -16,6 +16,7 @@ include {
     PUBLISH_CENTROIDS;
     COLLATE_CALLS;
     POSTPROCESS_CALLS;
+    COMBINE_DCR;
 } from '../../../modules/local/gcnv/main.nf'
 
 include {
@@ -231,7 +232,11 @@ workflow COVERAGE_GCNV {
     ch_pp = ch_index.combine(ch_gcnv, by: 0)
     POSTPROCESS_CALLS(ch_pp)
 
+    // once every sample is postprocessed, fold the per-sample dCR tables into one tidy long TSV
+    COMBINE_DCR(POSTPROCESS_CALLS.out.calls.map { _sid, dcr, _iv, _seg -> dcr }.collect())
+
     emit:
     calls     = POSTPROCESS_CALLS.out.calls
+    combined_dcr = COMBINE_DCR.out.combined
     intervals = ch_intervals
 }

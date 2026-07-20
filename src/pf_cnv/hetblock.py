@@ -183,8 +183,14 @@ def iter_sites(
 ) -> "list[Site]":
     """Run mpileup|norm|query and yield biallelic-SNP candidate sites with strand depths."""
     bcf = _bcftools()
+    # --ignore-RG: pile the WHOLE bam up as ONE sample. A merged/multi-@RG-SM bam (e.g. two ENA runs
+    # of the same biological isolate) otherwise emits one FORMAT column PER sample, so the per-sample
+    # `[%ADF]`/`[%ADR]` iteration concatenates their "ref,alt" strings with no separator
+    # (e.g. "69,1" + "62,0" -> "69,162,0"); the downstream `.split(",")[:2]` then reads the second
+    # sample's ref-forward as a bogus alt depth, faking a ~0.5-VAF het at every covered site across
+    # the whole region. Treating the bam as a single sample restores the correct single "ref,alt".
     mpileup = [
-        bcf, "mpileup", "-B", "-d", str(max_depth), "-q", str(q), "-Q", str(Q),
+        bcf, "mpileup", "--ignore-RG", "-B", "-d", str(max_depth), "-q", str(q), "-Q", str(Q),
         "-a", "FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/SP,FORMAT/DP",
         "-f", ref, "-r", region,
     ]
@@ -309,6 +315,9 @@ class HetResult:
     gene: str = ""               # call-region label (for integrate joins)
     monoclonal: str = "unknown"  # "True" | "False" | "unknown" (from Fws, see fws.py)
     fws: float | None = None
+    # why the block is NOT present ("" when present): no_block | short_block | few_sites |
+    # low_fold_enrich | polyclonal. polyclonal is assigned in main() once monoclonality is known.
+    reason: str = ""
 
 
 def analyze(
@@ -378,6 +387,18 @@ def analyze(
             and (fold >= min_fold_enrich or out_density == 0)
         )
 
+    # why not present (for the BED name + summary); polyclonal is layered on later in main()
+    if present:
+        reason = ""
+    elif not block:
+        reason = "no_block"
+    elif block_len < min_block_len:
+        reason = "short_block"
+    elif n_block_sites < min_block_sites:
+        reason = "few_sites"
+    else:
+        reason = "low_fold_enrich"
+
     result = HetResult(
         sample, chrom, start, end,
         n_candidate=len(classified), n_het=len(het),
@@ -388,6 +409,7 @@ def analyze(
         median_sb=median_sb,
         fold_enrichment=(None if fold == float("inf") else fold),
         present=present,
+        reason=reason,
     )
     return result, classified
 
@@ -437,7 +459,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
         "n_block_sites", "median_vaf", "median_sb", "fold_enrichment", "present",
-        "monoclonal", "fws",
+        "reason", "monoclonal", "fws",
     ]
     def fmt(c: str) -> str:
         v = getattr(result, c)
@@ -454,21 +476,41 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         fo.write("\t".join(fmt(c) for c in cols) + "\n")
 
 
-def write_block_bed(result: HetResult, out_fn: str | Path) -> None:
-    """Write the divergence block as a single BED6 interval (browser-loadable). Empty file when no
-    block was found. name = sample|gene|{present|subthreshold}; score = n_block_sites (capped 1000).
-    Strand is always '+' (het blocks are strandless -- this just marks the region, and '+'/'-' keeps
-    downstream tools that require a valid BED strand happy)."""
+def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | None = None) -> None:
+    """Write the divergence block as BED6, routed by outcome so the MAIN track holds only the calls
+    that matter (present, interpretable) and the caller doesn't have to filter afterwards:
+
+      * PRESENT block on a non-polyclonal sample  -> ``out_fn``  (blocks/het/)
+      * block found but sub-threshold (few_sites / short_block / low_fold_enrich), non-polyclonal
+                                                   -> ``sub_fn``  (blocks/het_subthreshold/), if given
+      * POLYCLONAL sample                          -> EXCLUDED from both (het VAF is not interpretable
+                                                      when ~0.5-VAF sites are mixed strains, not copies)
+      * no block                                   -> both files empty
+
+    name = sample|gene|<present|subthreshold:<reason>>|nsites<N>; score = n_block_sites, UNCAPPED (may
+    exceed the BED 1000 max -- intentional; the count is also in the name). strand always '+'. Both
+    files are always created (possibly empty) so publishing never fails on a missing path."""
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
-    with out_fn.open("w") as fo:
-        if result.block_start is not None and result.block_end is not None:
-            status = "present" if result.present else "subthreshold"
-            name = f"{result.sample}|{result.gene}|{status}"
-            score = min(result.n_block_sites, 1000)
-            # BED is 0-based half-open; block_start/end are 1-based inclusive
-            fo.write(f"{result.chrom}\t{result.block_start - 1}\t{result.block_end}\t"
-                     f"{name}\t{score}\t+\n")
+    sub_path = Path(sub_fn) if sub_fn else None
+    if sub_path:
+        sub_path.parent.mkdir(parents=True, exist_ok=True)
+
+    has_block = result.block_start is not None and result.block_end is not None
+    polyclonal = result.monoclonal == "False"
+    # BED is 0-based half-open; block_start/end are 1-based inclusive
+    def _row(status: str) -> str:
+        name = f"{result.sample}|{result.gene}|{status}|nsites{result.n_block_sites}"
+        return f"{result.chrom}\t{result.block_start - 1}\t{result.block_end}\t{name}\t{result.n_block_sites}\t+\n"
+
+    main_line = _row("present") if (has_block and result.present and not polyclonal) else ""
+    sub_line = ""
+    if has_block and not result.present and not polyclonal:
+        sub_line = _row(f"subthreshold:{result.reason or 'subthreshold'}")
+
+    out_fn.write_text(main_line)
+    if sub_path:
+        sub_path.write_text(sub_line)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -524,12 +566,17 @@ def main(argv: list[str] | None = None) -> int:
     result.gene = args.gene_label or (args.gene or "")
     result.monoclonal = args.monoclonal
     result.fws = args.fws
-    if args.require_monoclonal and args.monoclonal == "False":
-        result.present = False  # het duplication signal is not valid in a polyclonal sample
+    if args.monoclonal == "False":
+        # polyclonal: ~0.5-VAF sites are mixed strains, not duplicated copies -> not interpretable.
+        # Record the reason and (if requested) drop present; the BED writer excludes it either way.
+        result.reason = "polyclonal"
+        if args.require_monoclonal:
+            result.present = False
 
     write_sites_tsv(args.sample, classified, f"{args.out_prefix}.het_sites.tsv")
     write_summary_tsv(result, f"{args.out_prefix}.het_summary.tsv")
-    write_block_bed(result, f"{args.out_prefix}.het_block.bed")
+    write_block_bed(result, f"{args.out_prefix}.het_block.bed",
+                    f"{args.out_prefix}.het_block.subthreshold.bed")
 
     mode = "trusted" if args.trusted_sites else "de-novo"
     print(

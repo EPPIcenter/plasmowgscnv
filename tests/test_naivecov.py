@@ -146,8 +146,9 @@ def test_write_bed_outputs(tmp_path):
     write_ratios_bed(rows, ratios)
     # block BED: BED6, del call, gene-coverage tier in the name, strand '+', 0-based tile coords
     line = blocks.read_text().strip().splitlines()[0].split("\t")
-    assert len(line) == 6 and line[0] == "Pf3D7_08_v3" and line[3] == "S|hrp2|del|covers_gene" \
-        and line[5] == "+"
+    assert len(line) == 6 and line[0] == "Pf3D7_08_v3" and line[5] == "+"
+    # name = sample|gene|call|tier|nwin<N>; score = block_windows (uncapped)
+    assert line[3].startswith("S|hrp2|del|covers_gene|nwin") and int(line[4]) >= 3
     assert int(line[1]) == 1370000 and int(line[2]) == 1370000 + 19 * 500 + 1000
     # ratio BED (gzip): score = ratio*100, name carries the exact ratio
     with gzip.open(ratios, "rt") as fh:

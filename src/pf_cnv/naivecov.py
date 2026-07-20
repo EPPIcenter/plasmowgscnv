@@ -309,21 +309,22 @@ def write_blocks_bed(summ, out_fn) -> None:
       * sample|gene|<call>|covers_gene  -- block covers the gene (del: overlaps; dup: encompasses);
       * sample|gene|<call>|in_region    -- longest in-call-window block, but does NOT cover the gene;
       * sample|gene|novel_<call>        -- longest block OUTSIDE the call window (never covers gene).
-    So grep '|covers_gene' for the high-confidence set. score = block_windows (capped 1000); strand
-    always '+' (regions are strandless -- '+' keeps downstream tools that require a valid BED strand
-    happy). Empty file when nothing called."""
+    So grep '|covers_gene' for the high-confidence set. The block-window count is appended as a
+    |nwin<N> token AND is the score = block_windows, UNCAPPED (may exceed BED's 1000 max on purpose,
+    so the true window count survives). strand always '+' (regions are strandless -- '+' keeps
+    downstream tools that require a valid BED strand happy). Empty file when nothing called."""
     with _open(out_fn, "wt") as fo:
         for r in summ:
             chrom = r["chrom"]
             if r["call"] != "normal" and r["block_start"] != "":
                 tier = "covers_gene" if r["covers_gene"] else "in_region"
-                name = f"{r['sample']}|{r['gene']}|{r['call']}|{tier}"
+                name = f"{r['sample']}|{r['gene']}|{r['call']}|{tier}|nwin{r['block_windows']}"
                 fo.write(f"{chrom}\t{r['block_start']}\t{r['block_end']}\t{name}\t"
-                         f"{min(int(r['block_windows']), 1000)}\t+\n")
+                         f"{int(r['block_windows'])}\t+\n")
             if r["novel_call"] != "normal" and r["novel_start"] != "":
-                name = f"{r['sample']}|{r['gene']}|novel_{r['novel_call']}"
+                name = f"{r['sample']}|{r['gene']}|novel_{r['novel_call']}|nwin{r['novel_windows']}"
                 fo.write(f"{chrom}\t{r['novel_start']}\t{r['novel_end']}\t{name}\t"
-                         f"{min(int(r['novel_windows']), 1000)}\t+\n")
+                         f"{int(r['novel_windows'])}\t+\n")
 
 
 def write_ratios_bed(rows, out_fn) -> None:

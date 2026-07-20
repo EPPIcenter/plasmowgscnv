@@ -104,9 +104,11 @@ def test_cnv_bed_is_trusted_del_dup_bed6(tmp_path):
     lines = [ln.split("\t") for ln in open(ns.out_bed).read().splitlines() if ln.strip()]
     # only the trusted DEL qualifies (DUP is LowQual); BED6, 0-based start, strand '+'
     assert len(lines) == 1
-    chrom, start, end, name, _score, strand = lines[0]
+    chrom, start, end, name, score, strand = lines[0]
     assert chrom == "Pf3D7_08_v3" and start == "599999" and end == "610000"
-    assert name == "DEL_S" and strand == "+"
+    # name = sample|SVTYPE|PE<n>|SR<n>; score = PE+SR (uncapped)
+    assert name.startswith("S|DEL|PE") and "|SR" in name and strand == "+"
+    assert int(score) >= 0
 
 
 def _many(svtype, n, start=100000):

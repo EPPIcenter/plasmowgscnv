@@ -15,6 +15,7 @@ process HETBLOCK {
     tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_summary.tsv"), emit: summary
     tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_sites.tsv"),   emit: sites
     tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_block.bed"),    emit: block
+    tuple val(sample_id), val(gene), path("${sample_id}.${gene}.het_block.subthreshold.bed"), emit: block_sub
 
     script:
     def extra_args    = task.ext.args ? task.ext.args : ''

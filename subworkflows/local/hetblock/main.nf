@@ -35,10 +35,13 @@ workflow HET_EVIDENCE {
         .splitCsv(header: true, sep: '\t')
         .map { row -> tuple(row.gene, row.chrom, row.call_start as int, row.call_end as int) }
 
-    // attach per-sample monoclonality (default unknown if Fws wasn't run)
+    // attach per-sample monoclonality (default unknown if Fws wasn't run). Use combine(by:0), NOT
+    // join(): there are MANY regions per sample (one per call_regions row) but only ONE mono entry
+    // per sample, and join() is a strict 1:1 key match that would keep only the first region per
+    // sample (CRT) and silently drop the rest. combine(by:0) is the correct one-to-many key join.
     ch_jobs = ch_bams.combine(ch_regions)              // [ sid, bam, bai, gene, chrom, start, end ]
         .map { row -> tuple(row[0], row) }             // key by sid
-        .join(ch_mono)                                 // [ sid, row, monoclonal, fws ]
+        .combine(ch_mono, by: 0)                       // [ sid, row, monoclonal, fws ] (one-to-many)
         .map { sid, row, mono, fws -> row + [mono, fws] }  // append mono + fws
 
     HETBLOCK(ch_jobs, ch_ref, ch_trusted, ch_blacklist)
