@@ -5,6 +5,7 @@ include {
     ANNOTATE_INTERVALS;
     COLLECT_READ_COUNTS;
     COLLECT_READ_COUNTS as COLLECT_READ_COUNTS_CASE;
+    COLLECT_READ_COUNTS as COLLECT_READ_COUNTS_LIBCASE;
     FILTER_INTERVALS;
     DETERMINE_PLOIDY;
     GERMLINE_CNV;
@@ -32,7 +33,11 @@ include {
  *   APPLY LIBRARY gcnv_model_library       -- match each sample to the nearest saved cluster and
  *                                             case-call it against that cluster's model.
  *   BUILD LIBRARY gcnv_build_library        -- de-novo cluster, train one model per cluster (on the
- *                                             training subset if given), publish a library. No calls.
+ *                                             training subset -- the neutrals -- that fell into each
+ *                                             cluster), publish a library, then case-call every
+ *                                             sample against ITS cluster's model (unless train_only).
+ *                                             Clusters carrying < gcnv_min_cluster_neutrals neutrals
+ *                                             are skipped (warned): too few to train a stable model.
  *   TRAIN         gcnv_training_subset_fnp / gcnv_train_only -- train ONE model on the subset,
  *                                             publish it, then case-call all (unless train_only).
  *   COHORT (default)                         -- train per run-cohort on this run's samples.
@@ -56,7 +61,8 @@ workflow COVERAGE_GCNV {
     def train_only    = params.gcnv_train_only as boolean
     def train_mode    = !case_supplied && !build_library && !apply_library &&
                         (params.gcnv_training_subset_fnp || train_only)
-    def do_case       = case_supplied || apply_library || (train_mode && !train_only)
+    def do_case       = case_supplied || apply_library || (train_mode && !train_only) ||
+                        (build_library && !train_only)
 
     if (case_supplied && !params.gcnv_ploidy_model_dir) {
         error "gcnv_model_dir is set but gcnv_ploidy_model_dir is not -- CASE mode needs both."
@@ -136,7 +142,10 @@ workflow COVERAGE_GCNV {
             : null
 
         if (build_library) {
-            // de-novo cluster all samples, then train one model PER cluster on its (neutral) members
+            // de-novo cluster ALL samples, then train one model PER cluster on the (neutral) members
+            // that fell into it, and (unless train_only) case-call every sample against ITS cluster's
+            // model. The clustering assigns every sample -- neutral and not -- so calling reuses that
+            // assignment directly (no centroid re-matching needed, unlike APPLY LIBRARY).
             ch_windows = LIB_MAKE_CORE_WINDOWS(
                 Channel.value(file(params.regions_class_fnp, checkIfExists: true))
             ).windows.first()
@@ -145,12 +154,30 @@ workflow COVERAGE_GCNV {
             ch_cluster_of = LIB_CLUSTER.out.manifest
                 .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
 
+            // Per-cluster training counts = the NEUTRAL members of each cluster (train_ids). A
+            // cluster's grouped list size therefore == its neutral count, so the min-neutrals guard
+            // is just a size filter: clusters with too few neutrals are dropped (warned below) --
+            // gCNV needs enough same-bias normals to fit a stable model.
+            def min_neu = (params.gcnv_min_cluster_neutrals ?: 10) as int
             ch_train_by_cluster = ch_counts.join(ch_cluster_of)   // [sid, counts, cluster]
                 .filter { sid, c, cl -> train_ids == null || train_ids.contains(sid) }
-                .map { sid, c, cl -> tuple(cl, c) }.groupTuple()  // [cluster, [counts]]
+                .map { sid, c, cl -> tuple(cl, c) }.groupTuple()  // [cluster, [neutral counts]]
 
-            // FilterIntervals ONCE on all training samples -> a common filtered set every cluster
-            // model shares (so APPLY can count all samples over one interval set).
+            // WARN (side-effect) for EVERY undersized cluster -- including ones with zero neutrals,
+            // which never reach ch_train_by_cluster -- so the skip is always visible in the log.
+            ch_cluster_of
+                .map { sid, cl -> tuple(cl, (train_ids == null || train_ids.contains(sid)) ? 1 : 0) }
+                .groupTuple().map { cl, flags -> tuple(cl, flags.sum() as int) }
+                .filter { cl, n -> n < min_neu }
+                .subscribe { cl, n -> log.warn(
+                    "gCNV cluster '${cl}': ${n} neutral sample(s) (< gcnv_min_cluster_neutrals=${min_neu}) " +
+                    "-- skipping its model and calls; its samples get NO coverage call (other evidence " +
+                    "lines still run). Merge clusters: lower --cluster_k or raise --cluster_distance_threshold.") }
+
+            ch_train_valid = ch_train_by_cluster.filter { cl, counts -> counts.size() >= min_neu }
+
+            // FilterIntervals ONCE on all training (neutral) samples -> a common filtered set every
+            // cluster model shares (so all samples can be re-counted over one interval set for calling).
             ch_lib_train_all = (train_ids
                     ? ch_counts.filter { sid, c -> train_ids.contains(sid) }
                     : ch_counts)
@@ -158,19 +185,28 @@ workflow COVERAGE_GCNV {
             ch_lib_filt = FILTER_INTERVALS(ch_lib_train_all, ch_intervals, ch_annotated).filtered
                 .map { c, il -> il }.first()
 
-            ch_lp = DETERMINE_PLOIDY(ch_train_by_cluster.combine(ch_lib_filt), ch_priors).ploidy
+            ch_lp = DETERMINE_PLOIDY(ch_train_valid.combine(ch_lib_filt), ch_priors).ploidy
             ch_lg = GERMLINE_CNV(
-                ch_train_by_cluster.combine(ch_lib_filt)
+                ch_train_valid.combine(ch_lib_filt)
                     .join(ch_lp.map { cl, m, calls -> tuple(cl, calls) }),
                 ch_annotated,
             ).gcnv
 
-            PUBLISH_LIBRARY_MODEL(
-                ch_lg.map { cl, g, calls, ploidy -> tuple(cl, g) }
-                    .join(ch_lp.map { cl, m, calls -> tuple(cl, m) })   // [cluster, gcnv_model, ploidy_model]
-            )
+            // [cluster, gcnv_model, ploidy_model] -- only the valid (adequately-sized) clusters
+            ch_lib_models = ch_lg.map { cl, g, calls, ploidy -> tuple(cl, g) }
+                .join(ch_lp.map { cl, m, calls -> tuple(cl, m) })
+            PUBLISH_LIBRARY_MODEL(ch_lib_models)
             PUBLISH_CENTROIDS(LIB_CLUSTER.out.centroids)
-            // ch_gcnv stays empty -- library build produces models, not calls
+
+            if (!train_only) {
+                // re-count ALL samples over the FILTERED intervals (the models' intervals), then feed
+                // the shared case block keyed by de-novo cluster. Samples whose cluster was skipped
+                // have no model, so the join in the shared block drops them (-> no coverage call).
+                ch_case_counts = COLLECT_READ_COUNTS_LIBCASE(ch_bams, ch_lib_filt).counts
+                ch_case_cohort = ch_cluster_of                    // [sid, cluster] (all samples)
+                ch_model_by_cohort = ch_lib_models                // [cluster, gcnv_model, ploidy_model]
+            }
+            // else train_only: ch_gcnv stays empty -- publish the library, no calls.
         }
         else if (train_mode) {
             // train ONE model on the subset, publish, then (unless train_only) case-call all.

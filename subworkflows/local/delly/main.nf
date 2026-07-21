@@ -1,4 +1,8 @@
 include { DELLY_REF; DELLY_EXCLUDE; DELLY_CALL; DELLY_SUMMARY; DELLY_COLLATE } from '../../../modules/local/delly/main.nf'
+include { COLLATE_TSV as COLLATE_DELLY_SVS   } from '../../../modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_DELLY_TRANS } from '../../../modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_DELLY_EVENTS } from '../../../modules/local/combine/main.nf'
+include { COLLATE_BED as COLLATE_DELLY_BLOCKS } from '../../../modules/local/combine/main.nf'
 
 /*
  * Delly structural-variant evidence (OPTIONAL). A secondary, translocation-focused line that
@@ -44,6 +48,14 @@ workflow DELLY_SV {
         DELLY_SUMMARY.out.summary.map { _sid, f -> f }.collect(),
         DELLY_SUMMARY.out.events.map  { _sid, f -> f }.collect(),
     )
+
+    // Fold the per-sample detail tables into one cohort file each (every row carries `sample`; the
+    // BED carries `sample|...` in its name column). The per-sample delly_summary rows are already
+    // folded into the cohort delly_summary.tsv by DELLY_COLLATE, so they are not re-combined here.
+    COLLATE_DELLY_SVS('delly_svs.tsv',             DELLY_SUMMARY.out.svs.map            { _s, f -> f }.collect())
+    COLLATE_DELLY_TRANS('delly_translocations.tsv', DELLY_SUMMARY.out.translocations.map { _s, f -> f }.collect())
+    COLLATE_DELLY_EVENTS('delly_events.tsv',        DELLY_SUMMARY.out.events.map         { _s, f -> f }.collect())
+    COLLATE_DELLY_BLOCKS('delly_blocks.bed',        DELLY_SUMMARY.out.bed.map            { _s, f -> f }.collect())
 
     emit:
     summary        = DELLY_COLLATE.out.summary          // cohort delly_summary.tsv (with QC flag)

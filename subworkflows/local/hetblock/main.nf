@@ -1,4 +1,8 @@
 include { HETBLOCK } from '../../../modules/local/hetblock/main.nf'
+include { COLLATE_TSV as COLLATE_HET_SUMMARY  } from '../../../modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_HET_SITES    } from '../../../modules/local/combine/main.nf'
+include { COLLATE_BED as COLLATE_HET_BLOCK     } from '../../../modules/local/combine/main.nf'
+include { COLLATE_BED as COLLATE_HET_BLOCK_SUB } from '../../../modules/local/combine/main.nf'
 
 /*
  * Heterozygosity-block evidence. For each sample x call-region, call het SNPs (de novo, or at
@@ -45,6 +49,15 @@ workflow HET_EVIDENCE {
         .map { sid, row, mono, fws -> row + [mono, fws] }  // append mono + fws
 
     HETBLOCK(ch_jobs, ch_ref, ch_trusted, ch_blacklist)
+
+    // Fold the per-(sample x gene) outputs into one cohort file each: the two TSVs carry `sample`
+    // (+ `gene` for the summary) columns, and the two BED tracks carry `sample|gene|...` in the BED
+    // name column, so identity survives the concat. het_sites is the large one -> gzip it. The
+    // per-sample summary channel is still emitted below for INTEGRATE (which stages it itself).
+    COLLATE_HET_SUMMARY('het_summary.tsv',    HETBLOCK.out.summary.map { _s, _g, f -> f }.collect())
+    COLLATE_HET_SITES('het_sites.tsv.gz',     HETBLOCK.out.sites.map   { _s, _g, f -> f }.collect())
+    COLLATE_HET_BLOCK('het_blocks.bed',       HETBLOCK.out.block.map   { _s, _g, f -> f }.collect())
+    COLLATE_HET_BLOCK_SUB('het_blocks.subthreshold.bed', HETBLOCK.out.block_sub.map { _s, _g, f -> f }.collect())
 
     emit:
     summary = HETBLOCK.out.summary

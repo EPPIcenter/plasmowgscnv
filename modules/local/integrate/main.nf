@@ -8,8 +8,9 @@ process GENOTYPE {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    publishDir "${params.outdir}/blocks/gcnv", mode: params.publish_dir_mode, pattern: '*.gcnv_blocks.bed'
-    publishDir "${params.outdir}/amplicon", mode: params.publish_dir_mode, pattern: '*.amplicon_scores.tsv'
+    // per-sample outputs are NOT published individually: the gCNV block BEDs are folded into
+    // blocks/gcnv/gcnv_blocks.bed by COLLATE_GCNV_BLOCKS, and the amplicon scores are folded into
+    // integrate/amplicon_scores.tsv by INTEGRATE. Both are still staged for those downstream steps.
 
     input:
     tuple val(sample_id), path(dcr), path(intervals_vcf), path(segments_vcf)

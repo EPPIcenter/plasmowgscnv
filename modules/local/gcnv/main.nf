@@ -523,7 +523,14 @@ process POSTPROCESS_CALLS {
     tuple val(sample_id), path("${sample_id}.dCR.tsv"), path("${sample_id}.intervals.vcf.gz"), path("${sample_id}.segments.vcf.gz"), emit: calls
 
     script:
-    def xmx = task.memory.toMega().intValue() - 512
+    // UNLIKE the other GATK steps here, PostprocessGermlineCNVCalls' memory pressure is NOT the JVM
+    // heap -- it spawns a Python (gcnvkernel/Theano) child to generate segments, and THAT child is
+    // the consumer (worse under x86 emulation on Apple Silicon). So the JVM heap must stay SMALL:
+    // the rest of the task.memory cgroup is the child's. The old `Xmx = mem - 512` did the opposite
+    // -- it scaled the heap WITH the cgroup, so every memory-doubling retry handed almost the whole
+    // container to the JVM and starved the child -> repeated silent exit-247 cgroup OOMs at init.
+    // Cap the heap at min(half the cgroup, 2 GB); Postprocess's JVM side needs <1 GB on Pf.
+    def xmx = Math.min(task.memory.toMega().intValue().intdiv(2), 2048)
     """
     mkdir -p tmp
     THEANO_FLAGS="base_compiledir=tmp" gatk PostprocessGermlineCNVCalls --java-options "-Xmx${xmx}m" --tmp-dir tmp \\

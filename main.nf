@@ -11,6 +11,7 @@ include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
 include { GENOTYPE; INTEGRATE; DELBREAK } from './modules/local/integrate/main.nf'
+include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
@@ -160,6 +161,9 @@ workflow {
                 file(params.breakpoints_tandem_fnp),
                 file(params.breakpoints_dtd_fnp),
             )
+            // Fold the per-sample gCNV dup/del segment BEDs into one cohort track (each row's BED
+            // name carries `sample|CN..|..`); replaces the per-sample blocks/gcnv/*.gcnv_blocks.bed.
+            COLLATE_GCNV_BLOCKS('gcnv_blocks.bed', GENOTYPE.out.gcnv_bed.collect())
             INTEGRATE(
                 GENOTYPE.out.gt.collect(),
                 ch_het,

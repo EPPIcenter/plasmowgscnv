@@ -116,19 +116,27 @@ nextflow run main.nf -profile docker,local \
 (recommended for recurrent-CNV cohorts). Both `--gcnv_model_dir` and `--gcnv_ploidy_model_dir` are
 required together.
 
-### 4d. BUILD LIBRARY — de-novo cluster, train one model per cluster
-Cluster the samples by coverage bias, train one model per cluster (on the training subset if given),
-and publish a **library**. No calls.
+### 4d. BUILD LIBRARY — de-novo cluster, per-cluster neutral PON, call in one run
+Cluster the samples by coverage bias, train one model per cluster **on the neutral samples that fell
+into that cluster** (`--gcnv_training_subset_fnp`), publish a **library**, and case-call every sample
+against **its own cluster's** model — all in one run. This is the multi-prep panel-of-normals: each
+sequencing run / prep forms its own bias cluster and is scored against normals of the same regime.
 
 ```bash
+# one run: cluster -> per-cluster neutral model -> call everyone against their cluster's model
 nextflow run main.nf -profile docker,local \
   --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --gcnv_build_library true --cluster_k 3 \
+  --gcnv_build_library true --gcnv_training_subset_fnp neutrals.txt --cluster_k 3 \
   --outdir results
-# -> results/gcnv_library/{cluster_centroids.tsv, cohort1/…, cohort2/…, cohort3/…}
+# -> results/gcnv_library/{cluster_centroids.tsv, cohort1/…, …} + full call set in integrate/, gcnv/
+# publish-only (no calls, reuse later via APPLY LIBRARY): add --gcnv_train_only true
 ```
-*Use when:* the cohort mixes coverage-bias regimes (e.g. sWGA vs gDNA/MDA) where one model does not
-fit all. A no-op on single-bias data (everything routes to one cluster).
+*Use when:* the cohort mixes coverage-bias regimes (e.g. sWGA vs gDNA/MDA, or different sequencing
+runs) where one model does not fit all. A no-op on single-bias data (everything routes to one
+cluster). **Guard:** a cluster carrying fewer than `--gcnv_min_cluster_neutrals` neutrals (default 10)
+is skipped with a warning — too few normals to train a stable model, so its samples get no coverage
+call. If you see that warning, merge clusters by **lowering `--cluster_k`** or **raising
+`--cluster_distance_threshold`** so each cluster carries ≥ 10 neutrals.
 
 ### 4e. APPLY LIBRARY — match each sample to the nearest cluster and case-call
 Match each input sample's coverage profile to the nearest saved cluster centroid, then case-call it
@@ -178,7 +186,7 @@ nextflow run main.nf -profile docker,local \
 | **gCNV only** (fast machinery check) | `--run_faceaway false --run_hetblock false --run_naivecov false --run_fws false --run_integrate false` |
 | **Cheap lines only** (no GATK) | `--run_gcnv false` |
 | **Panel-of-normals workflow** | TRAIN (4b, `--gcnv_train_only`) → CASE (4c, `--gcnv_model_dir/…`) |
-| **Multi-bias workflow** | BUILD LIBRARY (4d) → APPLY LIBRARY (4e) |
+| **Multi-bias / multi-prep PON** | one run: BUILD LIBRARY (4d, `--gcnv_build_library --gcnv_training_subset_fnp neutrals.txt`); or split BUILD (4d `--gcnv_train_only`) → APPLY LIBRARY (4e) to reuse the library on later batches |
 | **Add structural variants** | `--run_delly true` (needs a genome; standalone `delly/` report) |
 | **Subset a messy BAM dir** | `--sample_subset_fnp samples.txt` |
 
