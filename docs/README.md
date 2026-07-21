@@ -144,6 +144,8 @@ thresholds — lives in [`conf/params/pf_cnv.config`](../conf/params/pf_cnv.conf
 > **All the ways to run the pipeline** — the five gCNV modes (cohort / train / case / build-library /
 > apply-library), evidence-line toggles, profiles, and common recipes — are documented in
 > [RUN_MODES.md](RUN_MODES.md). Server runbook: [RUNNING_ON_SERVER.md](RUNNING_ON_SERVER.md).
+> Hetblock's limit of detection (depth × minor-allele fraction) and VAF-threshold behaviour:
+> [HETBLOCK_DETECTION.md](HETBLOCK_DETECTION.md).
 
 ```bash
 # one-time: build the conda envs (native arm64 where possible; delly/gatk via osx-64)
