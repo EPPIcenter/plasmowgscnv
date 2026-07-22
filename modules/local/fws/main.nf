@@ -162,14 +162,22 @@ process FWS_COMPUTE {
 
     script:
     // sids and the per-shard bam order match (both derive from the same sorted list), so the AD
-    // columns line up. Sort the shard tables by name for a deterministic, reproducible concat.
+    // columns line up. FWS_COMPUTE runs pf_cnv.fws over exactly ONE AD table, and gets its input(s)
+    // differently per mode:
+    //   - split mode: FWS_MERGE_TILES already emitted the single merged table (staged here as
+    //     ad_table.tsv) -> feed it straight to pf_cnv.fws, NO concat. (The old unconditional
+    //     `cat ad_table.tsv > ad_table.tsv` was both a redundant self-copy and, under
+    //     process.shell's noclobber -C, a fatal self-overwrite -- that was the bug.)
+    //   - classic mode: several per-shard tables (shard_*.ad.tsv) -> concatenate them (sorted for a
+    //     deterministic order) into a distinct name that can never collide with a staged input.
+    // Inputs are bound before the script is evaluated, so ad_list.size() is the real table count.
     def sid_names = sids.join(' ')
-    def ad_names = ([ad_tables].flatten()).collect { it.name }.sort().join(' ')
+    def ad_list   = ([ad_tables].flatten()).collect { it.name }.sort()
+    def ad_in     = ad_list.size() == 1 ? ad_list[0] : 'fws_input_ad.tsv'
+    def concat    = ad_list.size() == 1 ? '' : "cat ${ad_list.join(' ')} > ${ad_in}\n"
     """
     printf '%s\\n' ${sid_names} > samples.txt
-    cat ${ad_names} > ad_table.tsv
-
-    python -m pf_cnv.fws --ad-table ad_table.tsv --samples samples.txt \\
+    ${concat}python -m pf_cnv.fws --ad-table ${ad_in} --samples samples.txt \\
         --min-depth ${params.fws_min_depth} --n-bins ${params.fws_n_bins} \\
         --monoclonal-threshold ${params.fws_monoclonal_threshold} \\
         --exclude-call-regions ${call_regions} --out fws.tsv
