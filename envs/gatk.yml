@@ -2,11 +2,24 @@
 # GermlineCNVCaller, PostprocessGermlineCNVCalls, PreprocessIntervals, AnnotateIntervals,
 # CollectReadCounts, IntervalListTools, FilterIntervals).
 #
-# NOTE: gCNV pulls in a specific Theano/PyMC/gcnvkernel stack that is fragile. MalariaGEN
-# deliberately runs GATK from the broadinstitute/gatk:4.5.0.0 container for this reason.
-# This env is the conda fallback; the container profile is the reproducible path (see
-# conf/profiles.config). On Apple Silicon, gatk4 resolves via osx-64 (Rosetta) — build with
-# CONDA_SUBDIR=osx-64 if a native solve fails.
+# NOTE: this env installs ONLY the gatk4 CLI. That is enough for the non-gCNV GATK tools
+# (CollectReadCounts, PreprocessIntervals, AnnotateIntervals, FilterIntervals, ...) but NOT
+# for the gCNV steps (DetermineGermlineContigPloidy, GermlineCNVCaller): those import the
+# `gcnvkernel` Python package, which is not on conda/PyPI — it ships inside GATK as
+# gatkPythonPackageArchive.zip and must be layered on with a pinned Theano/PyMC/Python-3.6
+# stack. Building from THIS yml alone and running gCNV fails mid-run with:
+#     ModuleNotFoundError: No module named 'gcnvkernel'
+#
+# Two ways to get working gCNV:
+#   1. Container (reproducible): broadinstitute/gatk:4.5.0.0 has gcnvkernel baked in — use a
+#      container profile (see conf/profiles.config, docs/RUNNING_ON_SERVER.md §3).
+#   2. Conda-only (container-free fallback): build a dedicated gcnv env once and point the
+#      pipeline at it, keeping conda for everything else:
+#          bash envs/build_gatk_gcnv_conda_env.sh
+#          nextflow run main.nf -profile conda,local --conda_gatk <printed-env-prefix> ...
+#
+# On Apple Silicon, gatk4 resolves via osx-64 (Rosetta) — build with CONDA_SUBDIR=osx-64 if a
+# native solve fails (gCNV/Theano is x86-only, so the container is strongly preferred on arm64).
 name: pf_cnv_gatk
 channels:
   - conda-forge
