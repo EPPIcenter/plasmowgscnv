@@ -110,6 +110,7 @@ process INTEGRATE {
         --call-regions ${call_regions} \\
         --faceaway-proportion-threshold ${params.faceaway_proportion_threshold} \\
         --faceaway-min-reads ${params.faceaway_min_reads} \\
+        --het-cov-overlap-flank ${params.het_cov_overlap_flank} \\
         --outdir .
 
     # the scorer only writes amplicon_scores.tsv when --amplicon is given; guarantee the emit target

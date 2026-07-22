@@ -110,6 +110,11 @@ class Genotype:
     mean_abs_residual: float | None
     determining_cn: int | None
     region_dcr: float | None
+    # extent (min start, max end) of the determining CN-target segments -- i.e. WHERE the coverage
+    # call sits. Used downstream (integrate) to require a het divergence block to actually overlap
+    # the coverage evidence, not just fall somewhere in the wide call window. None unless gt == 1.
+    cov_start: int | None = None
+    cov_end: int | None = None
 
 
 def genotype(
@@ -204,7 +209,10 @@ def genotype(
         cn_target = (lambda c: c > 1) if call_type == "dup" else (lambda c: c < 1)
         gt = 1 if any(cn_target(s.cn) for s in qc) else 0
         dcn = next((s.cn for s in qc if cn_target(s.cn)), qc[0].cn)
-        return Genotype(gt, "called", len(segs), mar, dcn, region_dcr)
+        det = [s for s in qc if cn_target(s.cn)]
+        cs = min((s.start for s in det), default=None)
+        ce = max((s.end for s in det), default=None)
+        return Genotype(gt, "called", len(segs), mar, dcn, region_dcr, cov_start=cs, cov_end=ce)
 
     # --- rescue (GATK penalises QS for CN!=1 segments; rescue true events) ---
     rescue_occ = sum(contig_occ[id(s)] for s in segs if s.cn == 1 and s.qs >= rescue_qs)
@@ -214,7 +222,10 @@ def genotype(
         cn_target = (lambda c: c > 1) if call_type == "dup" else (lambda c: c < 1)
         gt = 1 if any(cn_target(s.cn) for s in rescued) else 0
         dcn = next((s.cn for s in rescued if cn_target(s.cn)), rescued[0].cn)
-        return Genotype(gt, "rescued", len(segs), mar, dcn, region_dcr)
+        det = [s for s in rescued if cn_target(s.cn)]
+        cs = min((s.start for s in det), default=None)
+        ce = max((s.end for s in det), default=None)
+        return Genotype(gt, "rescued", len(segs), mar, dcn, region_dcr, cov_start=cs, cov_end=ce)
     return Genotype(-1, "no determining segment / failed rescue", len(segs), mar, None, region_dcr)
 
 
@@ -286,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.out, "w") as fo:
         fo.write("sample\tgene\tcall_type\tgt\treason\tn_contig_segments\tmean_abs_residual\t"
                  "determining_cn\tregion_dcr\tsample_median_dcr\tcoverage_qc\t"
-                 "amplicon_ef\tamplicon_top_structure\tcall_source\n")
+                 "amplicon_ef\tamplicon_top_structure\tcall_source\tcov_start\tcov_end\n")
         for gene, (chrom, gs, ge, cs, ce, ctype) in regions.items():
             g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1),
                          call_region_start=cs, call_region_end=ce,
@@ -311,8 +322,10 @@ def main(argv: list[str] | None = None) -> int:
             rdcr = "" if g.region_dcr is None else f"{g.region_dcr:.3f}"
             dcn = "" if g.determining_cn is None else g.determining_cn
             ef_s = f"{amp_ef:.3f}" if isinstance(amp_ef, float) else ""
+            cs = "" if g.cov_start is None else g.cov_start
+            ce = "" if g.cov_end is None else g.cov_end
             fo.write(f"{args.sample}\t{gene}\t{ctype}\t{gt}\t{reason}\t{g.n_contig_segments}\t"
-                     f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\t{ef_s}\t{amp_top}\t{source}\n")
+                     f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\t{ef_s}\t{amp_top}\t{source}\t{cs}\t{ce}\n")
     print(f"genotype: {args.sample} genotyped {len(regions)} call regions -> {args.out}",
           file=sys.stderr)
     return 0

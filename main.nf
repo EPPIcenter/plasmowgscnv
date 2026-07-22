@@ -37,7 +37,7 @@ def build_bam_channel() {
             .collect { it.trim().tokenize('.')[0] }
             .toSet()
     }
-    Channel
+    channel
         .fromPath("${params.bam_dir}/${params.bam_glob}", checkIfExists: true)
         .map { bam ->
             def name = bam.getName()
@@ -101,10 +101,10 @@ workflow {
     def no_amp = file("${projectDir}/etc/NO_AMP.txt")
 
     // Evidence channels (default to sentinels so integrate can run with whatever lines are on).
-    ch_faceaway = Channel.value(no_fa)
-    ch_het      = Channel.value(no_het)
-    ch_naivecov = Channel.value(no_nc)
-    ch_delbreak = Channel.value(file("${projectDir}/etc/NO_DB.txt"))
+    ch_faceaway = channel.value(no_fa)
+    ch_het      = channel.value(no_het)
+    ch_naivecov = channel.value(no_nc)
+    ch_delbreak = channel.value(file("${projectDir}/etc/NO_DB.txt"))
 
     // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
     if (run_integrate) {
@@ -148,7 +148,7 @@ workflow {
     // if you want de-novo bias-based cohorts.
     if (run_gcnv && params.genome_fnp) {
         ch_cohort = params.cohort_manifest_fnp
-            ? Channel.fromPath(params.cohort_manifest_fnp, checkIfExists: true)
+            ? channel.fromPath(params.cohort_manifest_fnp, checkIfExists: true)
                      .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
             : ch_bams.map { sid, bam, bai -> tuple(sid, 'all') }
         COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort)

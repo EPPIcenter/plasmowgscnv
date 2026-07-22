@@ -63,10 +63,44 @@ your images:
 --container_pf_cnv <path>/pf_cnv.sif              (or wgs-cnv/pf_cnv:0.1.0 for docker)
 ```
 
-*Conda alternative:* `mamba env create -f envs/pf_cnv.yml` (+ `gatk.yml`, `delly.yml`) and use
-`-profile conda,local`. On **Linux** the bioconda `gatk4` package often includes a working
-gcnvkernel, so gCNV *may* run under conda — **test `DetermineGermlineContigPloidy` on ~5 samples
-first**; if it errors with `ModuleNotFoundError: gcnvkernel`, use the container for GATK.
+### 3a. Conda-only alternative (no containers)
+
+If Docker/Apptainer isn't available (or you're avoiding container/NFS bind-mount races), the
+pipeline runs fully under conda — with one wrinkle for GATK gCNV.
+
+`mamba env create -f envs/pf_cnv.yml` (+ `delly.yml`) covers the pf_cnv and Delly steps. But the
+bioconda `gatk4` package installs **only the CLI**, not the `gcnvkernel`/Theano stack the gCNV
+steps need. Building GATK from `envs/gatk.yml` alone and running gCNV fails mid-run with:
+
+```
+ModuleNotFoundError: No module named 'gcnvkernel'
+```
+
+(`gcnvkernel` isn't on conda or PyPI — it ships inside GATK as `gatkPythonPackageArchive.zip` and
+must be layered on with a pinned Python-3.6/Theano/PyMC stack.) Build a dedicated GATK gCNV env
+**once** with the helper, which uses GATK's own bundled spec so the pins are always correct:
+
+```bash
+bash envs/build_gatk_gcnv_conda_env.sh          # -> creates env 'pf_cnv_gatk_gcnv', verifies
+                                                #    `import gcnvkernel`, prints the env prefix
+```
+
+Then run with `-profile conda,local` and point **only** the GATK steps at that env (everything
+else still builds from the in-repo YAMLs):
+
+```bash
+nextflow run main.nf -profile conda,local -c server.config -resume \
+  --conda_gatk /path/to/envs/pf_cnv_gatk_gcnv \
+  ...other args...
+```
+
+Notes:
+- **amd64/Linux only** for gCNV: Theano is x86-only, so this path won't work on arm64 — use the
+  container there.
+- The gCNV steps set `THEANO_FLAGS="base_compiledir=tmp"`, compiling into each task's work dir
+  rather than `~/.theano`, which sidesteps the NFS lock races a shared home would hit.
+- **Smoke-test `DetermineGermlineContigPloidy` on ~5 samples first** before committing the full
+  cohort.
 
 ## 3b. Optional: run only a subset of the BAMs
 

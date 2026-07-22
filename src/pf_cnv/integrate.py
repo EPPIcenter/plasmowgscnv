@@ -13,14 +13,21 @@ surfaced rather than averaged away:
   cov het fa | class
    1   1   1 | concordant_divergent_dup         (highest confidence)
    1   0   1 | dup_identical_copies             (het would miss it)
-   0   1   0 | het_only_dup                     (amplification, low; blacklist-filtered het)
-   0   0   1 | chimera_artifact                 (sWGA phi29)
    1   1   0 | dup_repeat_embedded_junction
+   0   1   * | het_naivecov_* dup               (gCNV silent; het co-located with a naivecov dup)
+   0   0   1 | chimera_artifact                 (sWGA phi29)
 
-het is only counted when the sample is monoclonal (in a polyclonal infection ~0.5-VAF sites are
-mixed strains, not duplicated copies) AND survives the paralog/tandem-repeat artifact blacklist;
-a het block clearing both is trusted divergent-copy evidence even without coverage support.
-naivecov is corroboration, not a primary line.
+het is counted ONLY when (a) the sample is monoclonal (in a polyclonal infection ~0.5-VAF sites are
+mixed strains, not duplicated copies), (b) it survives the paralog/tandem-repeat artifact
+blacklist, AND (c) its divergence block spatially OVERLAPS a coverage-called dup region at the same
+locus -- the gCNV dup-segment span and/or a naivecov dup block covering the gene. Requirement (c)
+means het never makes a call on its own: a monoclonal block that merely falls somewhere inside the
+wide call window, not overlapping the coverage evidence, does not count (the old "het-only in
+window" false positives). naivecov is corroboration, not a primary line.
+
+final_call is deliberately simple -- {amplification, amplification_tentative, deletion, no_call};
+copy_estimate carries the dosage, and a best-effort structural hint (when the amplicon scorer
+finds one) goes in the separate amplification_type column.
 """
 
 from __future__ import annotations
@@ -63,7 +70,11 @@ def load_genotype(spec) -> dict[tuple[str, str], dict]:
                                                  "coverage_qc": r.get("coverage_qc", ""),
                                                  "amplicon_ef": r.get("amplicon_ef", ""),
                                                  "amplicon_top_structure": r.get("amplicon_top_structure", ""),
-                                                 "call_source": r.get("call_source", "")}
+                                                 "call_source": r.get("call_source", ""),
+                                                 # span of the gCNV dup segment(s) driving the call
+                                                 # (blank unless gt==1) -- for het co-localization
+                                                 "cov_start": r.get("cov_start", ""),
+                                                 "cov_end": r.get("cov_end", "")}
     return out
 
 
@@ -100,6 +111,10 @@ def load_hetblock(spec) -> dict[tuple[str, str], dict]:
                     "monoclonal": r.get("monoclonal", "unknown"),
                     "fws": r.get("fws", ""),
                     "median_vaf": r.get("median_vaf", ""),
+                    # divergence-block coordinates (on the gene's chrom) -- for co-localization with
+                    # the coverage evidence. Blank when no block was called.
+                    "block_start": r.get("block_start", ""),
+                    "block_end": r.get("block_end", ""),
                 }
     return out
 
@@ -144,6 +159,9 @@ def load_naivecov(spec) -> dict[tuple[str, str], dict]:
                     "in_call_region": r.get("in_call_region", "") == "True",
                     "covers_gene": r.get("covers_gene", "") == "True",
                     "block_median_ratio": r.get("block_median_ratio", ""),
+                    # coverage-block coordinates -- for co-localization with the het divergence block
+                    "block_start": r.get("block_start", ""),
+                    "block_end": r.get("block_end", ""),
                 }
     return out
 
@@ -182,22 +200,26 @@ def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[st
             return "no_deletion", "no_call", "moderate"
         return "uncallable", "no_call", "low"
 
-    # amplifications -- the truth table
+    # amplifications -- the truth table.
+    #
+    # NOTE `hb` here is the CO-LOCALIZED het signal, not raw het presence: het counts only when its
+    # divergence block spatially overlaps a coverage-called dup region (the gCNV dup segment span
+    # and/or a naivecov dup block that covers the gene), computed by the caller. A het block that is
+    # merely somewhere inside the wide call window -- not overlapping the coverage evidence -- is
+    # NOT counted (hb=False). This kills the old "het-only floating in the window" false positives:
+    # het never makes a call on its own, only when it corroborates coverage at the same locus.
     key = (cb, hb, fb)
     table = {
         (True, True, True):   ("concordant_divergent_dup", "amplification", "high"),
         (True, False, True):  ("dup_identical_copies", "amplification", "high"),
         (True, True, False):  ("dup_repeat_embedded_junction", "amplification", "moderate"),
-        (False, True, True):  ("dup_no_coverage", "amplification", "moderate"),
         (True, False, False): ("coverage_only", "amplification_tentative", "low"),
-        # het-only: a divergence block with no coverage support. Historically called
-        # collapsed_paralog_or_mismapping -> no_call, on the assumption het-without-coverage was a
-        # mapping artifact. That FP source (collapsed paralogs / tandem repeats) is now removed
-        # upstream by the het artifact blacklist (assets/het_artifact_blacklist.bed) + the
-        # monoclonality gate, so a surviving block is trustworthy divergent-copy evidence -> a
-        # (low-confidence, single-line) amplification. Recurs on hyperamplified samples whose
-        # coverage is too noisy to call but whose VAF-based het block is intact.
-        (False, True, False): ("het_only_dup", "amplification", "low"),
+        # cov(gCNV)=0 but hb=True -> the co-locating coverage was a naivecov dup block over the gene
+        # (gCNV was silent / too conservative): het + naivecov agree at the SAME locus. A real, if
+        # secondary, two-line dup -> low-confidence amplification. (This is NOT the old het-only:
+        # het with no co-located coverage can no longer reach here -- it falls to no_evidence.)
+        (False, True, True):  ("het_naivecov_faceaway_dup", "amplification", "moderate"),
+        (False, True, False): ("het_naivecov_colocated_dup", "amplification", "low"),
         (False, False, True): ("chimera_artifact", "no_call", "low"),
         (False, False, False): ("no_evidence", "no_call", "high"),
     }
@@ -206,7 +228,23 @@ def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[st
     return "discordant", "no_call", "low"
 
 
-def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads):
+def _as_int(v):
+    try:
+        return int(v)
+    except (ValueError, TypeError):
+        return None
+
+
+def _iv_overlap(a, b, flank=0):
+    """True if closed intervals a=(s,e), b=(s,e) overlap, allowing a `flank` bp gap tolerance.
+    Either interval None -> False (no coordinates to test)."""
+    if a is None or b is None:
+        return False
+    return a[0] - flank <= b[1] and b[0] - flank <= a[1]
+
+
+def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
+              het_cov_overlap_flank=2000):
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
                      | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
                      | {s for (s, g) in delbreak})
@@ -221,7 +259,10 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             region_dcr = gt.get("region_dcr", "") if gt else ""
             amplicon_ef = gt.get("amplicon_ef", "") if gt else ""
             amplicon_top_structure = gt.get("amplicon_top_structure", "") if gt else ""
-            call_source = gt.get("call_source", "") if gt else ""
+            # how the COVERAGE line called it (gCNV HMM segment and/or dCR amplicon elevation) --
+            # "segment" / "amplicon" / "segment+amplicon" / "". Kept distinct from the row-level
+            # call_source below, which itemizes EVERY contributing line (see the sources list).
+            coverage_method = gt.get("call_source", "") if gt else ""
 
             het = hetblock.get((s, gene))
             if het is None:
@@ -237,9 +278,37 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             nc = naivecov.get((s, gene))
             db = delbreak.get((s, gene))
 
+            # --- het co-localization with coverage --------------------------------------------
+            # het is trusted as dup evidence ONLY when its divergence block overlaps a coverage-
+            # called dup region at the SAME locus: the gCNV dup-segment span (gt==1) and/or a
+            # naivecov dup block that covers the gene. A monoclonal het block that merely sits
+            # somewhere in the wide call window -- not overlapping any coverage -- does not count
+            # (this is what suppresses the old het-only-in-window false positives). All lines share
+            # the gene's chrom, so overlap is a pure interval test.
+            het_block_iv = (_as_int(het.get("block_start")), _as_int(het.get("block_end"))) if het else None
+            if het_block_iv and (het_block_iv[0] is None or het_block_iv[1] is None):
+                het_block_iv = None
+            cov_ivs = []
+            if cov == 1 and gt:
+                gc = (_as_int(gt.get("cov_start")), _as_int(gt.get("cov_end")))
+                if gc[0] is not None and gc[1] is not None:
+                    cov_ivs.append(gc)
+            if nc and nc["call"] == "dup" and nc["covers_gene"]:
+                ncv = (_as_int(nc.get("block_start")), _as_int(nc.get("block_end")))
+                if ncv[0] is not None and ncv[1] is not None:
+                    cov_ivs.append(ncv)
+            het_colocated = bool(
+                het_val is True and het_block_iv is not None
+                and any(_iv_overlap(het_block_iv, iv, het_cov_overlap_flank) for iv in cov_ivs))
+
             deletion_type = db["deletion_type"] if db else ""
             breakpoint_region = db["breakpoint_region"] if db else ""
+            db_confirmed = db_coverage = False
 
+            # `sources` itemizes EVERY line that fired, with a distinctive per-method name, so
+            # call_source and n_supporting_lines match exactly what evidence.tsv shows (rather than
+            # folding the two dCR-derived coverage methods into a single "coverage"). Confidence is
+            # still set by the truth table (coverage-as-one), so this changes reporting, not calls.
             if call_type == "del":
                 # a deletion needs coverage + breakpoint evidence (Hathaway 2024 / MalariaGEN):
                 db_confirmed = bool(db and db["deletion_type"] in _CONFIRMED_DEL_TYPES)
@@ -254,14 +323,31 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
                 else:
                     cls, final, conf = "no_deletion", "no_call", "moderate"
-                n_lines = sum([cov == 1, db_coverage, db_confirmed, nc_supports])
+                sources = []
+                if cov == 1:            sources.append("gcnv_hmm_segment")
+                if db_coverage:         sources.append("delbreak_coverage_pattern")
+                if db_confirmed:        sources.append("delbreak_breakpoint")
+                if nc_supports:         sources.append("naive_dcr_block")
             else:
-                cls, final, conf = concordance(cov, het_val, fa_call, call_type)
+                # het enters the truth table ONLY when co-localized with coverage (see above).
+                cls, final, conf = concordance(cov, het_colocated, fa_call, call_type)
                 # naivecov counts as a supporting line only when its dup block actually COVERS the
                 # gene (encompasses the gene body), not merely that some block was the longest one in
                 # the wide call window -- a longest-in-window block can sit entirely off the gene.
                 nc_supports = bool(nc and nc["call"] == "dup" and nc["covers_gene"])
-                n_lines = sum([cov == 1, het_val is True, fa_call == 1, nc_supports])
+                sources = []
+                if cov == 1:
+                    # the coverage genotype itemizes into its two dCR-derived detectors
+                    if "segment" in coverage_method or not coverage_method:
+                        sources.append("gcnv_hmm_segment")
+                    if "amplicon" in coverage_method:
+                        sources.append("dcr_amplicon_elevation")
+                if het_colocated:       sources.append("baf_het")
+                if fa_call == 1:        sources.append("everted_pairs")
+                if nc_supports:         sources.append("naive_dcr_block")
+
+            n_lines = len(sources)
+            call_source = "+".join(sources)
 
             # Coverage-QC downgrade: on a HYPERAMPLIFIED sample (scattered sWGA over-amplification
             # the bias model can't remove), a coverage-supported dup is suspect -- a spurious spike
@@ -270,20 +356,28 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             if call_type == "dup" and coverage_qc == "hyperamplified" and cov == 1:
                 conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
 
-            # GCH1 array exception: GCH1 is a tandem CN array, not a binary dup -- an amplification is
-            # reported as an 'array_amplification' with the copy_estimate as the primary readout.
+            # The final_call column is kept SIMPLE: {amplification, amplification_tentative,
+            # deletion, no_call}. Copy_estimate carries the dosage (the readout for tandem arrays
+            # like GCH1). Any best-effort structural hint (tandem / DTD / ...) goes in the SEPARATE
+            # amplification_type column when the amplicon scorer determined one -- it is often
+            # undeterminable or genuinely mixed (e.g. MDR1 can be a tandem duplication AND a complex
+            # transposition onto chr13 at once), so it never overrides the simple call.
             copy_estimate = _copy_estimate(region_dcr)
-            if gene == "GCH1" and final.startswith("amplification"):
-                final = "array_amplification"
+            amplification_type = amplicon_top_structure if final.startswith("amplification") else ""
 
             rows.append({
                 "sample": s, "gene": gene, "call_type": call_type,
                 "coverage_gt": cov,
                 "region_dcr": region_dcr,
                 "copy_estimate": copy_estimate,
-                "call_source": call_source,
+                "amplification_type": amplification_type,
+                "call_source": call_source,          # itemized: gcnv_hmm_segment+dcr_amplicon_elevation+...
+                "coverage_method": coverage_method,  # the gCNV genotype's own sub-method (segment/amplicon)
                 "amplicon_ef": amplicon_ef,
                 "amplicon_top_structure": amplicon_top_structure,
+                "db_coverage": str(db_coverage) if call_type == "del" else "",
+                "db_confirmed": str(db_confirmed) if call_type == "del" else "",
+                "het_colocated": str(het_colocated) if call_type == "dup" else "",
                 "het_present": ("" if het_val is None else str(het_val)),
                 "het_monoclonal": (het["monoclonal"] if het else ""),
                 "het_median_vaf": (het["median_vaf"] if het else ""),
@@ -308,7 +402,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
 
 # --- tidy output tables (replaces the old single wide integrated_calls.tsv) ---
 CALLS_COLS = ["sample", "gene", "call_type", "final_call", "confidence", "concordance_class",
-              "n_supporting_lines", "copy_estimate", "call_source", "coverage_qc", "sample_median_dcr"]
+              "n_supporting_lines", "copy_estimate", "amplification_type", "call_source",
+              "coverage_qc", "sample_median_dcr"]
 EVIDENCE_COLS = ["sample", "gene", "line", "call", "value", "detail"]
 BREAKPOINTS_COLS = ["sample", "target_gene", "breakpoint_id", "chrom", "n_reads", "proportion", "n_evidence"]
 
@@ -323,29 +418,45 @@ def evidence_rows(row: dict) -> list[dict]:
     def add(line, call, value, detail):
         out.append({"sample": s, "gene": g, "line": line, "call": call, "value": value, "detail": detail})
 
-    # coverage (gCNV) -- always present when the sample was genotyped
+    # The `line` labels match the call_source tokens exactly, so a call=1 line here <-> a token in
+    # calls.tsv call_source <-> +1 in n_supporting_lines.
+    cov_method = row.get("coverage_method", "")
+
+    # gCNV HMM segment (the coverage genotype). call=1 only when a segment actually drove it (an
+    # amplicon-only rescue reports coverage_gt=1 but is credited to dcr_amplicon_elevation below).
     if row["coverage_gt"] != -1 or row["region_dcr"] != "":
-        add("coverage", row["coverage_gt"], row["region_dcr"],
-            f"copy~{row['copy_estimate']}; qc={row['coverage_qc']}; source={row['call_source']}")
-    # amplicon-region elevation (dup only)
+        seg_call = 1 if ("segment" in cov_method or (row["coverage_gt"] == 1 and cov_method == "")) else 0
+        add("gcnv_hmm_segment", seg_call, row["region_dcr"],
+            f"copy~{row['copy_estimate']}; qc={row['coverage_qc']}; gcnv_gt={row['coverage_gt']}")
+    # dCR amplicon elevation (dup only): dCR elevated over a curated amplicon structure.
     if row["amplicon_ef"] != "":
-        add("amplicon", 1 if "amplicon" in row["call_source"] else 0, row["amplicon_ef"],
+        add("dcr_amplicon_elevation", 1 if "amplicon" in cov_method else 0, row["amplicon_ef"],
             row["amplicon_top_structure"])
-    # heterozygosity block (only interpretable when monoclonal)
+    # BAF het divergence block (interpretable only when monoclonal; COUNTS only when its block
+    # overlaps the coverage evidence -- call is 1 only when present AND co-located, else 0).
     if row["het_present"] != "" or row["het_monoclonal"] != "":
-        hcall = "NA" if row["het_present"] == "" else (1 if row["het_present"] == "True" else 0)
-        add("het", hcall, row["het_median_vaf"], f"monoclonal={row['het_monoclonal']}")
-    # faceaway everted-pair proportion at the gene's best breakpoint
+        if row["het_present"] == "":
+            hcall = "NA"
+        elif row["het_present"] == "True":
+            hcall = 1 if row.get("het_colocated") == "True" else 0
+        else:
+            hcall = 0
+        add("baf_het", hcall, row["het_median_vaf"],
+            f"monoclonal={row['het_monoclonal']}; colocated_with_coverage={row.get('het_colocated', '')}")
+    # everted read pairs (faceaway) at the gene's best breakpoint
     if row["faceaway_prop"] != "" or row["faceaway_call"]:
-        add("faceaway", row["faceaway_call"], row["faceaway_prop"], row["faceaway_breakpoint"])
-    # naivecov coverage-ratio block
+        add("everted_pairs", row["faceaway_call"], row["faceaway_prop"], row["faceaway_breakpoint"])
+    # naive dCR-ratio block (naivecov)
     if row["naivecov_call"] != "":
-        add("naivecov", 1 if row["naivecov_covers_gene"] == "True" else 0, row["naivecov_ratio"],
+        add("naive_dcr_block", 1 if row["naivecov_covers_gene"] == "True" else 0, row["naivecov_ratio"],
             f"{row['naivecov_call']}; covers_gene={row['naivecov_covers_gene']}; in_region={row['naivecov_in_region']}")
-    # delbreak deletion breakpoint mechanism (del genes)
+    # delbreak deletion mechanism (del genes): coverage pattern + confirmed breakpoint, itemized to
+    # match the call_source tokens.
     if row["deletion_type"] != "" or row["breakpoint_region"] != "":
-        add("delbreak", 1 if row["deletion_type"] in _CONFIRMED_DEL_TYPES else 0, "",
-            f"{row['deletion_type']}; {row['breakpoint_region']}".strip("; "))
+        add("delbreak_coverage_pattern", 1 if row.get("db_coverage") == "True" else 0, "",
+            row["breakpoint_region"])
+        add("delbreak_breakpoint", 1 if row["deletion_type"] in _CONFIRMED_DEL_TYPES else 0, "",
+            row["deletion_type"])
     return out
 
 
@@ -389,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--call-regions", required=True)
     p.add_argument("--faceaway-proportion-threshold", type=float, default=0.025)
     p.add_argument("--faceaway-min-reads", type=int, default=40)
+    p.add_argument("--het-cov-overlap-flank", type=int, default=2000,
+                   help="bp tolerance when testing whether a het block overlaps the coverage evidence")
     p.add_argument("--outdir", default=".", help="directory for the tidy output tables")
     args = p.parse_args(argv)
 
@@ -403,7 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     nc = load_naivecov(args.naivecov) if args.naivecov else {}
     db = load_delbreak(args.delbreak) if args.delbreak else {}
 
-    rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold, args.faceaway_min_reads)
+    rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
+                     args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -419,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     # 4. amplicon_scores.tsv -- collected per-candidate amplicon scores across all samples
     n_amp_scores = concat_amplicon(args.amplicon, outdir / "amplicon_scores.tsv") if args.amplicon else 0
 
-    n_pos = sum(1 for r in rows if r["final_call"] in ("amplification", "array_amplification", "deletion"))
+    n_pos = sum(1 for r in rows if r["final_call"] in ("amplification", "deletion"))
     print(f"integrate: {len(rows)} (sample,gene) calls, {n_pos} positive; "
           f"{len(ev)} evidence rows; {len(bp)} breakpoint rows; {n_amp_scores} amplicon scores "
           f"-> {outdir}/", file=sys.stderr)

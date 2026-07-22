@@ -136,7 +136,8 @@ runs) where one model does not fit all. A no-op on single-bias data (everything 
 cluster). **Guard:** a cluster carrying fewer than `--gcnv_min_cluster_neutrals` neutrals (default 10)
 is skipped with a warning — too few normals to train a stable model, so its samples get no coverage
 call. If you see that warning, merge clusters by **lowering `--cluster_k`** or **raising
-`--cluster_distance_threshold`** so each cluster carries ≥ 10 neutrals.
+`--cluster_distance_threshold`** so each cluster carries ≥ 10 neutrals. **QC the clustering before
+you pay for the fit — see §5b.**
 
 ### 4e. APPLY LIBRARY — match each sample to the nearest cluster and case-call
 Match each input sample's coverage profile to the nearest saved cluster centroid, then case-call it
@@ -178,6 +179,63 @@ nextflow run main.nf -profile docker,local \
 
 ---
 
+## 5b. Recommended: QC the clustering **before** you build a library
+
+Both BUILD LIBRARY (4d) and manifest-fed COHORT (§5) hinge on the samples forming clean,
+adequately-populated clusters. A cluster carrying fewer than `--gcnv_min_cluster_neutrals`
+(default 10) neutrals is **silently dropped** in build-library mode — its samples get no coverage
+call. `--gcnv_build_library --gcnv_train_only` will *tell* you this, but only after paying for the
+full per-cluster gCNV fit (the expensive half). Check the structure first — it takes minutes and
+uses the same `pf_cnv.cluster` normalisation as the real build, so what you see is what you get.
+
+**Tier 1 — cluster-only run (mosdepth only, no genome, no gCNV fit).** This is §5 step 1. Publishes
+`cluster/cohort_manifest.tsv` (sample→cluster), `cluster_profile.tsv`, `cluster_centroids.tsv`.
+Cross-reference the manifest against your `--gcnv_training_subset_fnp` (neutrals) list and count
+neutrals per cluster: **that count is exactly the `gcnv_min_cluster_neutrals` guard.** Any cluster
+< 10 neutrals → you know before spending on gCNV.
+
+**Tier 2 — structure diagnostic (`bin/cluster_explore.py`).** Answers "real clusters or a smooth
+continuum, and at what k?". Prints ward merge heights, a separation score, and cluster sizes across
+a range of k, and optionally cross-tabs against a per-sample metric (e.g. median dCR) to test that
+the clustering tracks the coverage problem you care about. The mosdepth `*.regions.bed.gz` are **not
+published** (they live in the work dirs), so point `--regions` there:
+
+```bash
+python bin/cluster_explore.py \
+  --regions 'work/*/*/*.regions.bed.gz' \
+  --metric  median_dcr.tsv \
+  --kmax 8
+```
+
+**Then commit.** Pick a `--cluster_k` / `--cluster_distance_threshold` where every cluster keeps
+≥ `gcnv_min_cluster_neutrals` neutrals, and feed that same value into the build so the fit matches
+what you validated. If a cluster is short on neutrals, merge clusters by **lowering `--cluster_k`**
+or **raising `--cluster_distance_threshold`**.
+
+**Build the library QC-only + reuse it later.** Once tiers 1–2 look clean, run BUILD LIBRARY (4d)
+with `--gcnv_train_only true` to publish `${outdir}/gcnv_library/` and stop before case-calling —
+this both confirms every cluster trains a stable model *and* leaves you a reusable library to score
+later batches with APPLY LIBRARY (4e, `--gcnv_model_library`). Strip it to just the training path
+with the line toggles (delbreak rides on `run_integrate`, so turn that off too):
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
+  --gcnv_build_library true --gcnv_train_only true \
+  --gcnv_training_subset_fnp neutrals.txt --cluster_k 3 \
+  --run_faceaway false --run_hetblock false --run_naivecov false \
+  --run_fws false --run_integrate false --run_delly false \
+  --outdir results_library
+# -> results_library/gcnv_library/{cluster_centroids.tsv, cohort1/…}; no calls
+```
+
+> **Recommended progression:** tier 1 (will small clusters form?) → tier 2 (is the structure real,
+> what k?) → BUILD LIBRARY `--gcnv_train_only` (does every cluster train, and bank the library) →
+> APPLY LIBRARY on the real cohort. Each step is cheaper than discovering a degenerate cut halfway
+> through a full fit.
+
+---
+
 ## 6. Common recipes
 
 | goal | command sketch |
@@ -187,6 +245,7 @@ nextflow run main.nf -profile docker,local \
 | **Cheap lines only** (no GATK) | `--run_gcnv false` |
 | **Panel-of-normals workflow** | TRAIN (4b, `--gcnv_train_only`) → CASE (4c, `--gcnv_model_dir/…`) |
 | **Multi-bias / multi-prep PON** | one run: BUILD LIBRARY (4d, `--gcnv_build_library --gcnv_training_subset_fnp neutrals.txt`); or split BUILD (4d `--gcnv_train_only`) → APPLY LIBRARY (4e) to reuse the library on later batches |
+| **QC clustering before a library build** | tier 1 `--run_cluster` + tier 2 `bin/cluster_explore.py` → check neutrals-per-cluster ≥ `gcnv_min_cluster_neutrals` (see §5b) |
 | **Add structural variants** | `--run_delly true` (needs a genome; standalone `delly/` report) |
 | **Subset a messy BAM dir** | `--sample_subset_fnp samples.txt` |
 

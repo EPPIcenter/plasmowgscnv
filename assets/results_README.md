@@ -10,16 +10,36 @@ The fused, human-readable call set. Four tidy tables:
 
 | file | one row per | key columns |
 |---|---|---|
-| **`calls.tsv`** | sample × gene | `final_call`, `confidence`, `concordance_class`, `copy_estimate`, `call_source`, `coverage_qc` |
-| **`evidence.tsv`** | sample × gene × evidence line | `line` (coverage/amplicon/het/faceaway/naivecov/delbreak), `call`, `value`, `detail` |
+| **`calls.tsv`** | sample × gene | `final_call`, `confidence`, `concordance_class`, `copy_estimate`, `amplification_type`, `call_source`, `coverage_qc` |
+| **`evidence.tsv`** | sample × gene × evidence line | `line` (the method name — see below), `call` (1 fired / 0 against / NA), `value`, `detail` |
 | **`breakpoints.tsv`** | sample × candidate junction | everted-read-pair (faceaway) `proportion`, `n_reads` |
 | **`amplicon_scores.tsv`** | sample × candidate amplicon | `elevation_fraction`, `span_bp`, `rank` (per target gene) |
 
 **Reading `calls.tsv`:**
-- `final_call` ∈ {`amplification`, `array_amplification` (GCH1), `amplification_tentative`, `deletion`, `no_call`}.
+- `final_call` ∈ {`amplification`, `amplification_tentative`, `deletion`, `no_call`} — kept
+  deliberately simple. `copy_estimate` carries the dosage (the readout for tandem arrays like GCH1).
+- `amplification_type` — a best-effort structural hint (e.g. the amplicon scorer's top structure)
+  when one is determinable, else blank. It is often undeterminable or genuinely mixed (e.g. MDR1 can
+  be a tandem duplication *and* a complex transposition onto chr13 at once), so it never overrides
+  the simple `final_call`.
 - `confidence` ∈ {high, moderate, low}; `concordance_class` names the evidence pattern (e.g.
-  `concordant_divergent_dup`, `dup_identical_copies`, `het_only_dup`, `coverage_only`).
+  `concordant_divergent_dup`, `dup_identical_copies`, `coverage_only`).
+- **het co-localization:** the heterozygosity line counts as dup evidence **only** when its
+  divergence block overlaps a coverage-called dup region (the gCNV dup segment and/or a naivecov dup
+  block covering the gene). A monoclonal het block that merely falls somewhere in the wide call
+  window — not overlapping the coverage — is *not* counted; het never makes a call on its own.
+  (`evidence.tsv`'s het line reports `colocated_with_coverage=` in its detail.)
 - `copy_estimate` = integer copies from the region's denoised copy ratio (haploid ref: 1 = normal).
+- `call_source` = a `+`-joined, **itemized** list of every detection method that fired, and
+  `n_supporting_lines` is its count. The tokens (same names as `evidence.tsv`'s `line` column) are:
+  `gcnv_hmm_segment` (GATK gCNV HMM segment call), `dcr_amplicon_elevation` (denoised-copy-ratio
+  elevated over a curated amplicon structure), `baf_het` (allele-balance divergence block,
+  co-located with coverage), `everted_pairs` (faceaway breakpoint reads), `naive_dcr_block`
+  (naivecov ratio block), and for deletions `delbreak_coverage_pattern` / `delbreak_breakpoint`.
+  Both `gcnv_hmm_segment` and `dcr_amplicon_elevation` are dCR-derived, so their agreement is two
+  coverage detectors concurring rather than two fully independent lines — `confidence` reflects
+  that (it's set by the concordance pattern, which counts coverage once), while `call_source` /
+  `n_supporting_lines` are the transparent per-method tally.
 - `coverage_qc` ∈ {pass, marginal, hyperamplified} — genome-wide median dCR; `hyperamplified`
   flags scattered sWGA/phi29 over-amplification and down-weights coverage-only calls.
 
