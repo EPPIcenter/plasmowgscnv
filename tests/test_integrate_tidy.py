@@ -43,11 +43,11 @@ def test_evidence_rows_long_format_and_itemized_source():
 
 
 def test_call_source_itemizes_every_contributing_line():
-    # models sample 8078138369 CRT: gCNV segment+amplicon, het co-located, naivecov covers gene ->
+    # models sample SAMPLE05 CRT: gCNV segment+amplicon, het co-located, naivecov covers gene ->
     # call_source lists all four methods and n_supporting_lines == 4 (was 3 when coverage was folded).
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "2.02", "coverage_qc": "pass",
-                         "amplicon_ef": "1.0", "amplicon_top_structure": "Uganda CRT amplicon",
+                         "amplicon_ef": "1.0", "amplicon_top_structure": "CRT amplicon",
                          "call_source": "segment+amplicon", "cov_start": "398000", "cov_end": "441000"}}
     het = {("S", "CRT"): {"present": True, "monoclonal": "True", "median_vaf": "0.475",
                           "block_start": "400000", "block_end": "420000"}}

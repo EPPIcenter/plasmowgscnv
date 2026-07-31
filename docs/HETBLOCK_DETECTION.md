@@ -72,12 +72,12 @@ must be called by coverage/faceaway.)
 ## 2. `het_vaf_low` threshold sweep — sensitivity vs. false positives
 
 **Design.** hetblock was run over the CRT call region for four cohorts and the block-present rate
-tabulated across VAF thresholds: **POS** = 3 confident Uganda CRT-dup positives (truth set);
-**UGA_NEG** = 20 CRT-negative Uganda sWGA samples (noisy — the strict specificity test);
+tabulated across VAF thresholds: **POS** = 3 confident CRT-dup positives (truth set);
+**FIELD_NEG** = 20 CRT-negative sWGA samples (noisy — the strict specificity test);
 **LAB_NEG** = 28 monoclonal lab isolates (1S*/Pf*/-UCSF); **POLY** = 2 known-polyclonal isolates
 (PfML01, PfTG01). "present" = a contiguous block of ≥5 het sites spanning ≥1 kb.
 
-| `het_vaf_low` | POS (n=3) | UGA_NEG sWGA (n=20) | LAB_NEG (n=28) | POLY (n=2)\* |
+| `het_vaf_low` | POS (n=3) | FIELD_NEG sWGA (n=20) | LAB_NEG (n=28) | POLY (n=2)\* |
 |---|---|---|---|---|
 | 0.30 | **100%** | 0% | 0% | 100% |
 | **0.25** | **100%** | **0%** | **0%** | 100% |
@@ -121,7 +121,7 @@ observed).
 - **Threshold sweep:** run `python -m pf_cnv.hetblock --vaf-low 0.05 --blacklist <bed>` once per
   sample over the CRT region (captures every candidate down to VAF 0.05), then for each threshold
   count het-status sites with VAF in `[vl, 1-vl]` and test for a contiguous block (≥5 sites, ≥1 kb,
-  gaps ≤ `het_max_gap`). Uganda BAMs from the rmapped set, lab isolates from the pfdata set; labels
+  gaps ≤ `het_max_gap`). Field-sample BAMs and lab-isolate BAMs; labels
   from `final_samples_for_analysis_with_crt_meta.tsv`.
 
 See also [[crt-amplicon-coordinates]], [[hetblock-artifact-blacklist]], and the module in

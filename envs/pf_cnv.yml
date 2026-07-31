@@ -15,6 +15,12 @@ dependencies:
   - pandas=2.2.2
   - numpy=1.26.4
   - scipy=1.14.1
+  - cyvcf2>=0.30          # dep of plasgenomicsutils (below); the Fws math lives there now
   - pytest=8.*            # for the tests/ suite
   - procps-ng             # provides `ps`, which Nextflow needs to collect task metrics
   - pip
+  - pip:
+      # Fws is implemented once in plasgenomicsutils; pf_cnv.fws is a thin adapter over it.
+      # Its runtime deps (numpy/pandas/scipy/pysam/cyvcf2) are provided above, so pip installs
+      # only the package itself. Pin a tag/commit here once plasgenomicsutils is released.
+      - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@develop"

@@ -14,6 +14,10 @@ dependencies = [
     "pandas>=2.2",
     "numpy>=1.26",
     "scipy>=1.11",
+    # Fws lives in plasgenomicsutils; pf_cnv.fws is a thin adapter. The container installs
+    # pf_cnv with --no-deps and gets this from envs/pf_cnv.yml instead; listed here so a
+    # plain `pip install .` for local dev also pulls it. Pin a tag/commit once released.
+    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@develop",
 ]
 
 [project.optional-dependencies]

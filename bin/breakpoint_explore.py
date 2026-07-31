@@ -3,7 +3,7 @@
 
 Unlike ``pf_cnv.faceaway`` (which TESTS known breakpoints from the TSV), this explores an
 amplicon whose junction is NOT yet in the catalog. It answers three questions used to add the
-Uganda CRT ``CRT_dup_6`` documentation row, and is kept for the split-read refinement step:
+the CRT ``CRT_dup_6`` documentation row, and is kept for the split-read refinement step:
 
   everted   -- harvest ALL everted / faceaway-oriented pairs across a window and cluster their
                (left, right) positions. A real tandem junction => a tight, reciprocal cluster

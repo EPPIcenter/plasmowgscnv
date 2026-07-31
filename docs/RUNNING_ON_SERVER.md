@@ -13,7 +13,7 @@ BAMs** (not core-filtered — see the hrp caveat in [METHODS.md](METHODS.md)).
 | **git** | to clone this repo |
 | the **full-genome BAMs** + `.bai` indexes | one directory |
 | the **reference FASTA** + `.fai` + `.dict` | must be a *superset* of the BAM header contigs |
-| the **trusted het-sites** BED | e.g. `immrse_uganda_snps.bed` (for hetblock + Fws) |
+| the **trusted het-sites** BED | e.g. `trusted_snps.bed` (for hetblock + Fws) |
 
 `call_regions.tsv`, breakpoints, and region-classification assets are already in the repo (`assets/`).
 
@@ -109,9 +109,9 @@ If the directory holds extra/QC-failed BAMs, pass a 1-column file of the samples
 so any of these formats work:
 
 ```
-8025874502
-8025874502.*
-8025874502.sorted.bam
+SAMPLE01
+SAMPLE01.*
+SAMPLE01.sorted.bam
 ```
 
 Only matching samples go through the pipeline; everything else in `bam_dir` is ignored.
@@ -168,7 +168,7 @@ nextflow run main.nf -profile singularity,local -c server.config -resume \
   --bam_dir            /data/full_genome_bams \
   --genome_fnp         /data/ref/ref.fasta \
   --cohort_manifest_fnp /data/cohort_manifest.tsv \
-  --het_trusted_sites_fnp /data/immrse_uganda_snps.bed \
+  --het_trusted_sites_fnp /data/trusted_snps.bed \
   --container_gatk     /data/img/gatk_4.5.0.0.sif \
   --container_pf_cnv   /data/img/pf_cnv.sif \
   --outdir             results

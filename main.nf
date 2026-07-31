@@ -27,8 +27,8 @@ include { PUBLISH_README } from './modules/local/report/main.nf'
 
 def build_bam_channel() {
     def delim = params.sample_id_delim
-    // optional subset: a 1-column file of sample entries (e.g. `8025874502`, `8025874502.*`, or
-    // `8025874502.sorted.bam`). Each line is reduced to the id token (before the first '.') and
+    // optional subset: a 1-column file of sample entries (e.g. `SAMPLE01`, `SAMPLE01.*`, or
+    // `SAMPLE01.sorted.bam`). Each line is reduced to the id token (before the first '.') and
     // only matching BAMs are run -- handy when a directory has extra/QC-failed BAMs.
     def subset = null
     if (params.sample_subset_fnp) {

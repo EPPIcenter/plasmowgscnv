@@ -123,7 +123,7 @@ HMM's expected CNV length scale:
 ## Inputs (genome-agnostic)
 
 - `--bam_dir` — directory of indexed BAMs (required). Sample id = filename up to the first
-  `.` by default (`8078137835.sorted.dup.pf.bam` → `8078137835`); configurable via
+  `.` by default (`SAMPLE02.sorted.dup.pf.bam` → `SAMPLE02`); configurable via
   `--sample_id_delim`.
 - `--genome_fnp` — reference FASTA (required for coverage/het stages). **Must contain a
   superset of the contigs in the BAM headers**, or GATK fails its sequence-dictionary
@@ -191,7 +191,7 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 false positive). `integrate.py` combines coverage GT + het (only when Fws says monoclonal) +
 faceaway + naivecov into a `concordance_class` + `final_call` per the truth table above — on the
 CRT positives it yields `amplification` / `dup_repeat_embedded_junction` (coverage + het +
-naivecov agree, faceaway silent because the Ugandan junction isn't a curated breakpoint), and
+naivecov agree, faceaway silent because this junction isn't a curated breakpoint), and
 `no_call` for the negative. `pon.py` blacklists features recurring in ≥ X% of the cohort (the
 recurrent sWGA artifacts). 27 unit tests; full pipeline parses and the Python lines are all
 validated on the project BAMs.
@@ -200,7 +200,7 @@ validated on the project BAMs.
 is only valid on **monoclonal** samples. `fws.py` (a pure-Python reimplementation of
 `moimix::getFws`) computes Fws per sample from cohort allele depths at the trusted sites,
 **excluding the CNV call windows** (a CNV there would inflate heterozygosity and falsely depress
-Fws). Fws ≥ 0.95 ⇒ monoclonal; hetblock is gated on it. On the 20 immrse samples: 18/20
+Fws). Fws ≥ 0.95 ⇒ monoclonal; hetblock is gated on it. On the 20-sample set: 18/20
 monoclonal (both CRT positives ≈ 0.985–0.994 despite their duplication), and it flagged one
 clearly polyclonal sample (Fws 0.69) where het-block would be invalid.
 
@@ -231,7 +231,7 @@ across projects, where the number of biases varies).
 On the project's known CRT-positive BAMs, `hetblock` (de novo, no trusted sites) called a
 contiguous ~0.47-VAF block from ~401,883 across the CRT locus (median VAF ~0.5 ⇒ 2 copies,
 `present=True`) in both positives and no block in a negative — while faceaway at the five
-curated CRT breakpoints stayed silent (the Ugandan architecture's junctions aren't in the
+curated CRT breakpoints stayed silent (this architecture's junctions aren't in the
 SE-Asian/Laos curated set). This is exactly the coverage/het-vs-faceaway complementarity the
 truth table encodes.
 

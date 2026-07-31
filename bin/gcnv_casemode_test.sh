@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run GATK gCNV in CASE mode against a MalariaGEN pre-trained model, to test whether their
 # frozen bias factors (learned on a cohort where CRT dup is globally rare) preserve the CRT
-# amplicon that our fresh COHORT-mode training on the CRT-enriched Uganda set erases.
+# amplicon that our fresh COHORT-mode training on the CRT-enriched validation set erases.
 #
 # Why this can work where our cohort-mode run fails: in CASE mode the bias factors, GC curve and
 # mean-bias are FIXED from the model; they are not re-fit to this cohort, so a recurrent CNV here

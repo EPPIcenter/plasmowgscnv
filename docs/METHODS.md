@@ -24,7 +24,7 @@ These correct or confirm claims in the project brief against the actual files:
   filename, the human `@SQ` lines remain in the header. Intervals/excludes must be restricted
   to the Pf set. GATK requires the reference to be a **superset** of the BAM header contigs,
   so the combined reference (not a Pf-only FASTA) must be supplied.
-- **Read/insert metrics** (sample 8078137835): mean read length 143 (max 150), insert size
+- **Read/insert metrics** (sample SAMPLE02): mean read length 143 (max 150), insert size
   426 ± 164 bp — consistent with the faceaway `region_size=600` default.
 
 ## Gene coordinates (from `Pf3D7.gff`, 1-based `gene` features)
@@ -93,7 +93,7 @@ params: total depth ≥ 20, alt depth ≥ 5, `0.3 < VAF < 0.7`, block max intern
 mpileup `-q 20 -Q 25 -d 3000`. Copy number from median VAF via (n−1)/n (median ~0.50 ⇒ 2
 copies, ~0.33/0.67 ⇒ 3). Normalized against per-sample outside-block baselines, not an absolute
 rate. **Provenance of the trusted-sites file is the user's responsibility** and must be recorded
-here when finalized (project value: `immrse_uganda_snps.bed`, 27,897 biallelic SNP sites over
+here when finalized (project value: `trusted_snps.bed`, 27,897 biallelic SNP sites over
 the Pf contigs).
 
 ## hrp2/hrp3 deletion handling (`src/pf_cnv/delbreak.py`)
@@ -123,8 +123,7 @@ sufficient* — the same zero arises from a real deletion, sWGA subtelomere drop
 positive mechanism signal (chr11-dup / chr5-junction / TARE1); a depleted window with no mechanism
 is uncallable, not a deletion.
 
-**Data requirement.** delbreak needs **full-genome (not core-filtered) BAMs**. The immrse core
-boundary on chr13 is 2,791,900 — a BAM filtered to core has no reads over the paralogy or hrp3, so
+**Data requirement.** delbreak needs **full-genome (not core-filtered) BAMs**. The core boundary on chr13 is 2,791,900 — a BAM filtered to core has no reads over the paralogy or hrp3, so
 hrp3 deletion cannot be assessed. The tool emits `subtelomere_covered=False` in that case so the
 result is flagged as uncallable-by-provenance rather than silently mis-called. sWGA additionally
 degrades the surviving chr11-duplication signal, so even full-genome sWGA hrp3 calls are noisy.

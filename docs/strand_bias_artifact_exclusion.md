@@ -55,7 +55,7 @@ supplied per project, not seeded.
 
 ## 4. Worked archetype (to calibrate against)
 
-**`Pf3D7_12_v3:975431` (ref `G`), sWGA/NextSeq Ugandan cohort.** Apparent `G>A` het at pooled
+**`Pf3D7_12_v3:975431` (ref `G`), a sWGA/NextSeq monoclonal *P. falciparum* library.** Apparent `G>A` het at pooled
 VAF ~0.25–0.30 — an artifact. Representative sample: fwd alt 2/1465 (0.1%), rev alt 1021/2251
 (45.4%), pooled ~27.5% (would falsely read as ~3–4 copies); alt-read median BQ 9. Reference
 context: a GC island (`GGGG` at 975426–429, `GAGCACG` at 975437–443) in an ~19%-GC background;

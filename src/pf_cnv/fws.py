@@ -5,19 +5,11 @@ caller is only valid on **monoclonal** samples (in a polyclonal infection, ~0.5-
 from mixed strains, not duplicated divergent copies). So we compute Fws per sample and gate
 hetblock on it: Fws >= threshold (default 0.95) == monoclonal.
 
-Fws is the binned within-host / population heterozygosity statistic (Manske 2012; the estimator
-in moimix::getFws). It needs a cohort so population allele frequencies can be estimated, plus
-per-sample allele depths (AD) at biallelic SNP sites (the same trusted sites hetblock uses):
-
-  * population allele frequency p_i at site i = Sigma_s alt_si / Sigma_s (ref_si + alt_si)
-  * population heterozygosity Hs_i = 2 p_i (1 - p_i)
-  * within-sample allele frequency q_si = alt_si / (ref_si + alt_si)
-  * within-sample heterozygosity Hw_si = 2 q_si (1 - q_si)
-  * bin sites by population MAF; per sample Fws = 1 - Sigma_bins mean(Hw) / Sigma_bins mean(Hs)
-
-Binning by allele frequency (vs a raw ratio of sums) down-weights the many rare sites and is
-what moimix does. Excluding SSE artifact sites (a blacklist) matters here too: a strand-biased
-fake het inflates Hw and would push a truly monoclonal sample below the threshold.
+The Fws math now lives once in ``plasgenomicsutils`` (``plasgenomicsutils.lib.fws``); this
+module is a thin adapter that keeps the workflow's CLI, output, and the wgs_cnv_workflow
+estimator. It uses ``estimator="ratio"`` (the binned ratio-of-sums the monoclonality
+threshold was tuned against — NOT the moimix regression estimator, which differs) over
+biallelic SNP sites, matching the historical behaviour exactly.
 """
 
 from __future__ import annotations
@@ -28,138 +20,27 @@ from pathlib import Path
 
 import numpy as np
 
+from plasgenomicsutils.lib.fws import compute_fws as _compute_fws
+from plasgenomicsutils.lib.fws import load_exclude_regions, read_ad_table
 
-def load_exclude_regions(call_regions_fn: str | Path | None) -> dict[str, list[tuple[int, int]]]:
-    """CNV call windows to EXCLUDE from Fws. A CNV inside these inflates within-sample
-    heterozygosity and would artificially depress Fws (a monoclonal sample would look
-    polyclonal), so Fws is computed over the trusted loci OUTSIDE the CNV-investigation windows.
-    Reads call_regions.tsv (chrom, call_start, call_end)."""
-    import csv
-
-    excl: dict[str, list[tuple[int, int]]] = {}
-    if not call_regions_fn:
-        return excl
-    with open(call_regions_fn, newline="") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            excl.setdefault(row["chrom"], []).append(
-                (int(row["call_start"]), int(row["call_end"]))
-            )
-    return excl
+__all__ = ["load_exclude_regions", "parse_ad_table", "compute_fws", "main"]
 
 
-def _in_excluded(chrom: str, pos: int, excl: dict[str, list[tuple[int, int]]]) -> bool:
-    for s, e in excl.get(chrom, ()):
-        if s <= pos <= e:
-            return True
-    return False
+def parse_ad_table(fn, samples, exclude=None):
+    """Read a bcftools query AD table over biallelic **SNP** sites (see
+    :func:`plasgenomicsutils.lib.fws.read_ad_table`)."""
+    return read_ad_table(fn, samples, exclude, snps_only=True)
 
 
-def parse_ad_table(
-    fn: str | Path,
-    samples: list[str],
-    exclude: dict[str, list[tuple[int, int]]] | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Read a bcftools query TSV: CHROM POS REF ALT then one AD ("ref,alt") per sample.
+def compute_fws(ref, alt, min_depth: int = 10, n_bins: int = 10,
+                min_pop_alt_samples: int = 2):
+    """Per-sample Fws via the wgs_cnv_workflow (ratio-of-sums) estimator.
 
-    Returns (ref[n_sites, n_samples], alt[n_sites, n_samples]) for biallelic SNP sites,
-    dropping sites inside any excluded CNV window.
+    Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws` pinned to
+    ``estimator="ratio"`` so the tuned monoclonality threshold stays valid.
     """
-    exclude = exclude or {}
-    ref_rows, alt_rows = [], []
-    n_col_mismatch = 0
-    seen_col_counts: set[int] = set()
-    with open(fn) as fh:
-        for line in fh:
-            f = line.rstrip("\n").split("\t")
-            chrom, pos, r, a = f[0], f[1], f[2], f[3]
-            if len(r) != 1 or len(a) != 1 or a in (".", "<*>"):
-                continue
-            if _in_excluded(chrom, int(pos), exclude):
-                continue
-            ads = f[4:]
-            if len(ads) != len(samples):
-                n_col_mismatch += 1
-                seen_col_counts.add(len(ads))
-                continue
-            refs, alts = [], []
-            ok = True
-            for ad in ads:
-                parts = ad.split(",")
-                if len(parts) < 2 or parts[0] in (".", ""):
-                    refs.append(0); alts.append(0)
-                else:
-                    try:
-                        refs.append(int(parts[0])); alts.append(int(parts[1]))
-                    except ValueError:
-                        ok = False; break
-            if ok:
-                ref_rows.append(refs); alt_rows.append(alts)
-    # Fail fast with an actionable message: if EVERY site was dropped purely because the AD column
-    # count never matched len(samples), the AD table and the sample list are misaligned (classically
-    # a multi-@RG-SM BAM inflating bcftools columns -- see FWS_MPILEUP --ignore-RG). Silently
-    # returning an empty array would surface only as the opaque "no usable biallelic SNP sites".
-    if not ref_rows and n_col_mismatch:
-        raise ValueError(
-            f"AD table has {sorted(seen_col_counts)} value column(s) per site but {len(samples)} "
-            f"samples were given -- all {n_col_mismatch} sites dropped. The AD columns and sample "
-            f"list are misaligned (e.g. a multi-@RG-SM BAM adds columns; run mpileup with --ignore-RG)."
-        )
-    return np.array(ref_rows, dtype=float), np.array(alt_rows, dtype=float)
-
-
-def compute_fws(
-    ref: np.ndarray,
-    alt: np.ndarray,
-    min_depth: int = 10,
-    n_bins: int = 10,
-    min_pop_alt_samples: int = 2,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return (fws[n_samples], n_informative_sites[n_samples]).
-
-    ref/alt are [n_sites, n_samples] allele depths. NaN Fws for samples with no usable sites.
-    """
-    depth = ref + alt
-    n_sites, n_samples = ref.shape
-
-    # population allele frequency from summed counts across samples (only covered entries)
-    tot_alt = alt.sum(axis=1)
-    tot_dp = depth.sum(axis=1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        p = np.where(tot_dp > 0, tot_alt / tot_dp, np.nan)
-    maf = np.minimum(p, 1 - p)
-    Hs = 2 * p * (1 - p)
-
-    # keep polymorphic sites seen as alt in >= min_pop_alt_samples samples
-    alt_present = (alt > 0).sum(axis=1)
-    site_ok = (Hs > 0) & (alt_present >= min_pop_alt_samples) & np.isfinite(maf)
-
-    # bin sites by population MAF (0..0.5)
-    edges = np.linspace(0, 0.5, n_bins + 1)
-    bin_idx = np.clip(np.digitize(maf, edges[1:-1]), 0, n_bins - 1)
-
-    fws = np.full(n_samples, np.nan)
-    n_info = np.zeros(n_samples, dtype=int)
-
-    with np.errstate(invalid="ignore", divide="ignore"):
-        q = np.where(depth > 0, alt / depth, np.nan)
-    Hw = 2 * q * (1 - q)
-
-    for s in range(n_samples):
-        usable = site_ok & (depth[:, s] >= min_depth)
-        if not usable.any():
-            continue
-        sum_hw = 0.0
-        sum_hs = 0.0
-        for b in range(n_bins):
-            sel = usable & (bin_idx == b)
-            if not sel.any():
-                continue
-            sum_hw += np.nanmean(Hw[sel, s])
-            sum_hs += np.nanmean(Hs[sel])
-        if sum_hs > 0:
-            fws[s] = 1.0 - sum_hw / sum_hs
-            n_info[s] = int(usable.sum())
-    return fws, n_info
+    return _compute_fws(ref, alt, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
+                        min_alt_samples=min_pop_alt_samples)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="comma-separated sample ids in the same column order, or a file (one per line)")
     p.add_argument("--min-depth", type=int, default=10)
     p.add_argument("--n-bins", type=int, default=10)
+    p.add_argument("--min-pop-alt-samples", type=int, default=2)
     p.add_argument("--monoclonal-threshold", type=float, default=0.95)
     p.add_argument("--exclude-call-regions",
                    help="call_regions.tsv whose CNV windows are EXCLUDED from Fws (a CNV there "
@@ -187,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     ref, alt = parse_ad_table(args.ad_table, samples, exclude)
     if ref.size == 0:
         raise SystemExit("no usable biallelic SNP sites parsed from the AD table")
-    fws, n_info = compute_fws(ref, alt, args.min_depth, args.n_bins)
+    fws, n_info = compute_fws(ref, alt, args.min_depth, args.n_bins, args.min_pop_alt_samples)
 
     with open(args.out, "w") as fo:
         fo.write("sample\tfws\tn_sites\tmonoclonal\n")

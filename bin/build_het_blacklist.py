@@ -20,7 +20,7 @@ and tandem repeats mismap and stack up at ~0.3-0.5 VAF -- indistinguishable from
 duplication on VAF alone. These families are the recurring P. falciparum mismapping sources; edit
 PARALOG_PATTERNS (or append rows to paralog_genes.bed by hand) to extend the set.
 
-Validated on the 22-sample Uganda set (CRT, de-novo vaf_low=0.2): all 3 truth-positive dups
+Validated on a 22-sample validation set (CRT, de-novo vaf_low=0.2): all 3 truth-positive dups
 retained, 14/15 truth-negatives removed (the survivor is a polyclonal 21x-pileup already gated by
 require_monoclonal downstream).
 """

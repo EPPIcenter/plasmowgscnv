@@ -162,7 +162,7 @@ def profile(region_files, manifest_fn):
 def _longest_block(tiles, predicate, max_gap=0):
     """Longest run of tiles (sorted by start) satisfying predicate(ratio), tolerating interior GAPS of
     failing/NaN tiles up to `max_gap` bp so a real CNV whose per-window ratio dips briefly below the
-    threshold is not split (e.g. the Uganda CRT amplicon is elevated ~400-438 kb but has 1-3 window
+    threshold is not split (e.g. the CRT amplicon is elevated ~400-438 kb but has 1-3 window
     dips <1.5x, incl. right over the gene body -- with no gap tolerance the block fragments and misses
     the gene). Returns (start, end, n_passing, median_ratio_of_passing) or None:
       * n_passing counts only tiles that satisfy the predicate (the evidence for the call);
@@ -208,7 +208,7 @@ def _best_block(tiles, dup_threshold, del_threshold, min_windows, min_len=0, max
     _longest_block). Of the qualifying dup and del blocks the one covering MORE windows wins
     (tie -> dup). Preferring the longer block -- rather than dup unconditionally -- stops a tiny
     elevated spike at a deletion boundary from flipping a long deletion to a 'dup' (seen on hrp3
-    8078138378 at 1 kb tiles)."""
+    SAMPLE06 at 1 kb tiles)."""
     cands = []
     dup = _longest_block(tiles, lambda r: r >= dup_threshold, max_gap)
     if dup and dup[2] >= min_windows and (dup[1] - dup[0]) >= min_len:
@@ -334,7 +334,7 @@ def write_ratios_bed(rows, out_fn) -> None:
     name  = sample|gene|<ratio>   (ratio to 3 dp, so the exact value survives the score cap)
     score = ratio*100 capped 0-1000 (see _ratio_score);  strand always '+'.
     Large + multi-sample, so gzip by giving out_fn a .gz suffix; filter one sample with e.g.
-    `zgrep '|8078137609|' file.bed.gz`."""
+    `zgrep '|SAMPLE03|' file.bed.gz`."""
     with _open(out_fn, "wt") as fo:
         for r in rows:
             ratio = r["ratio"]

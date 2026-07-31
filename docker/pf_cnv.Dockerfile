@@ -17,4 +17,4 @@ COPY --chown=$MAMBA_USER:$MAMBA_USER src /opt/pf_cnv/src
 RUN python -m pip install --no-deps /opt/pf_cnv
 
 # sanity: the package imports, htslib tools resolve, and `ps` exists (Nextflow needs it)
-RUN python -c "import pf_cnv, pysam, pandas, numpy, scipy" && samtools --version | head -1 && ps --version
+RUN python -c "import pf_cnv, pysam, pandas, numpy, scipy, plasgenomicsutils" && samtools --version | head -1 && ps --version
