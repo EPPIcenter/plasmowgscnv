@@ -101,6 +101,28 @@ def _copy_estimate(region_dcr: str, ploidy: int = 1) -> str:
         return ""
 
 
+def _parse_blocks(spec: str) -> list[tuple[int, int]]:
+    """Parse hetblock's `blocks` column ("start-end:nsites;start-end:nsites") -> [(start, end), ...].
+    Tolerates a missing/blank column and a trailing ':nsites' being absent."""
+    out: list[tuple[int, int]] = []
+    for part in (spec or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        iv = part.split(":", 1)[0]
+        a, _, b = iv.partition("-")
+        try:
+            out.append((int(a), int(b)))
+        except ValueError:
+            continue
+    return out
+
+
+def _iv_or_empty(a: str, b: str) -> list[tuple[int, int]]:
+    ia, ib = _as_int(a), _as_int(b)
+    return [(ia, ib)] if ia is not None and ib is not None else []
+
+
 def load_hetblock(spec) -> dict[tuple[str, str], dict]:
     out = {}
     for fn in _glob(spec, "*.het_summary.tsv"):
@@ -115,6 +137,13 @@ def load_hetblock(spec) -> dict[tuple[str, str], dict]:
                     # the coverage evidence. Blank when no block was called.
                     "block_start": r.get("block_start", ""),
                     "block_end": r.get("block_end", ""),
+                    # EVERY qualifying block, "start-end:nsites" ';'-joined (hetblock's `blocks`
+                    # column). A sample can carry several divergence blocks; co-location must test
+                    # them all, or a gene-proximal block hides behind a denser one further along the
+                    # window. Falls back to the primary block for summaries written before the
+                    # column existed.
+                    "blocks": _parse_blocks(r.get("blocks", ""))
+                                or _iv_or_empty(r.get("block_start", ""), r.get("block_end", "")),
                 }
     return out
 
@@ -279,15 +308,22 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             db = delbreak.get((s, gene))
 
             # --- het co-localization with coverage --------------------------------------------
-            # het is trusted as dup evidence ONLY when its divergence block overlaps a coverage-
-            # called dup region at the SAME locus: the gCNV dup-segment span (gt==1) and/or a
-            # naivecov dup block that covers the gene. A monoclonal het block that merely sits
-            # somewhere in the wide call window -- not overlapping any coverage -- does not count
-            # (this is what suppresses the old het-only-in-window false positives). All lines share
-            # the gene's chrom, so overlap is a pure interval test.
-            het_block_iv = (_as_int(het.get("block_start")), _as_int(het.get("block_end"))) if het else None
-            if het_block_iv and (het_block_iv[0] is None or het_block_iv[1] is None):
-                het_block_iv = None
+            # het is trusted as dup evidence ONLY when a divergence block overlaps a coverage-called
+            # dup region at the SAME locus: the coverage genotype's span (gt==1 -- the gCNV dup-segment
+            # span, or the scored amplicon span when the call came from amplicon elevation alone; see
+            # genotype.py) and/or a naivecov dup block that covers the gene. A monoclonal het block
+            # that merely sits somewhere in the wide call window -- not overlapping any coverage --
+            # does not count (this is what suppresses the old het-only-in-window false positives).
+            # All lines share the gene's chrom, so overlap is a pure interval test.
+            #
+            # EVERY qualifying block is tested, not just the primary one: a sample can carry two
+            # blocks separated by a stretch where the copies are identical, and the denser one is not
+            # necessarily the one sitting under the coverage call. Falls back to the primary interval
+            # so a het dict without `blocks` (a summary written before the column existed, or a caller
+            # building the dict by hand) still co-locates.
+            het_block_ivs = list(het.get("blocks") or []) if het else []
+            if het and not het_block_ivs:
+                het_block_ivs = _iv_or_empty(het.get("block_start", ""), het.get("block_end", ""))
             cov_ivs = []
             if cov == 1 and gt:
                 gc = (_as_int(gt.get("cov_start")), _as_int(gt.get("cov_end")))
@@ -298,8 +334,9 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if ncv[0] is not None and ncv[1] is not None:
                     cov_ivs.append(ncv)
             het_colocated = bool(
-                het_val is True and het_block_iv is not None
-                and any(_iv_overlap(het_block_iv, iv, het_cov_overlap_flank) for iv in cov_ivs))
+                het_val is True and het_block_ivs
+                and any(_iv_overlap(hiv, iv, het_cov_overlap_flank)
+                        for hiv in het_block_ivs for iv in cov_ivs))
 
             deletion_type = db["deletion_type"] if db else ""
             breakpoint_region = db["breakpoint_region"] if db else ""
@@ -448,7 +485,14 @@ def evidence_rows(row: dict) -> list[dict]:
         add("everted_pairs", row["faceaway_call"], row["faceaway_prop"], row["faceaway_breakpoint"])
     # naive dCR-ratio block (naivecov)
     if row["naivecov_call"] != "":
-        add("naive_dcr_block", 1 if row["naivecov_covers_gene"] == "True" else 0, row["naivecov_ratio"],
+        # call=1 must mean "this line SUPPORTED the call", so it mirrors nc_supports in integrate():
+        # the block covers the gene AND points the same direction as the locus. covers_gene alone is
+        # not enough -- a naivecov DEL over a dup locus (or a dup over hrp2/hrp3) covers the gene
+        # without supporting anything, and reporting call=1 there breaks this file's contract that a
+        # call=1 line always has a matching call_source token.
+        nc_ok = (row["naivecov_covers_gene"] == "True"
+                 and row["naivecov_call"] == row["call_type"])
+        add("naive_dcr_block", 1 if nc_ok else 0, row["naivecov_ratio"],
             f"{row['naivecov_call']}; covers_gene={row['naivecov_covers_gene']}; in_region={row['naivecov_in_region']}")
     # delbreak deletion mechanism (del genes): coverage pattern + confirmed breakpoint, itemized to
     # match the call_source tokens.

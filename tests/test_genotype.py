@@ -1,6 +1,7 @@
 """genotype: MalariaGEN rule -- amplify a clean CN=2 event, uncallable on noise."""
 
 from pf_cnv.genotype import Segment, classify_coverage_qc, genotype
+from pf_cnv.genotype import main as genotype_main
 
 
 def _dcr(chrom, segs):
@@ -100,3 +101,61 @@ def test_high_cn1_fraction_required():
     ]
     g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup")
     assert g.gt == -1
+
+
+# --------------------------------------------------------------------------- #
+# an amplicon-only call must still publish a coverage interval
+# --------------------------------------------------------------------------- #
+CHROM = "Pf3D7_07_v3"
+AMP_START, AMP_END = 398869, 441600
+
+
+def _write_amplicon_inputs(tmp_path, elevated: bool):
+    """A dCR track that is flat CN=1 everywhere except (optionally) the CRT amplicon span, and the
+    curated-candidate + call-region files genotype.main() needs. No gCNV segment covers the gene, so
+    any gt==1 here can only have come from the amplicon detector."""
+    seg = tmp_path / "segs.tsv"
+    seg.write_text("chrom\tstart\tend\tcn\tqs\tqa\tnp\n"
+                   f"{CHROM}\t154770\t654769\t1\t3000\t50\t400\n")
+    dcr = tmp_path / "dcr.tsv"
+    with open(dcr, "w") as fo:
+        fo.write("chrom\tstart\tend\tratio\n")
+        p = 154770
+        while p < 654769:
+            inside = AMP_START <= p and p + 500 <= AMP_END
+            fo.write(f"{CHROM}\t{p}\t{p + 500}\t{2.0 if (inside and elevated) else 1.0}\n")
+            p += 500
+    cr = tmp_path / "call_regions.tsv"
+    cr.write_text("gene\tgene_id\tchrom\tgene_start\tgene_end\tstrand\tcall_start\tcall_end\tprovenance\n"
+                  f"CRT\tPF3D7_0709000\t{CHROM}\t403222\t406317\t+\t363968\t442800\ttest\n")
+    bp = tmp_path / "tandem.tsv"
+    bp.write_text("chrom\tfirst_breakpoint_start\tfirst_breakpoint_end\tsecond_breakpoint_start\t"
+                  "second_breakpoint_end\tstart_gene_id\tend_gene_id\tbreakpoint_name\t"
+                  "breakpoint_id\ttarget_gene\tuse\tnote\n"
+                  f"{CHROM}\t{AMP_START}\t{AMP_START + 30}\t{AMP_END - 30}\t{AMP_END}\t"
+                  "SCO1\tPF3D7_0709900\tUganda CRT amplicon\tCRT_dup_ug\tCRT\t1\t\n")
+    return seg, dcr, cr, bp
+
+
+def _run_genotype(tmp_path, elevated):
+    seg, dcr, cr, bp = _write_amplicon_inputs(tmp_path, elevated)
+    out = tmp_path / "S.gt.tsv"
+    genotype_main(["--sample", "S", "--segments", str(seg), "--dcr", str(dcr),
+                   "--call-regions", str(cr), "--breakpoints-tandem", str(bp), "--out", str(out)])
+    hdr, row = out.read_text().rstrip("\n").split("\n")
+    return dict(zip(hdr.split("\t"), row.split("\t")))
+
+
+def test_amplicon_only_call_carries_the_amplicon_span(tmp_path):
+    # Without this, cov_start/cov_end are blank on an amplicon rescue and integrate can never
+    # co-locate the het divergence block -> baf_het could never fire on these samples.
+    r = _run_genotype(tmp_path, elevated=True)
+    assert r["gt"] == "1" and r["call_source"] == "amplicon"
+    assert r["cov_start"] == str(AMP_START) and r["cov_end"] == str(AMP_END)
+
+
+def test_no_amplicon_call_leaves_coverage_interval_blank(tmp_path):
+    # flat coverage -> no amplicon call -> no interval invented
+    r = _run_genotype(tmp_path, elevated=False)
+    assert r["gt"] != "1"
+    assert r["cov_start"] == "" and r["cov_end"] == ""

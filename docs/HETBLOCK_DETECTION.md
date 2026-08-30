@@ -77,6 +77,8 @@ tabulated across VAF thresholds: **POS** = 3 confident CRT-dup positives (truth 
 **LAB_NEG** = 28 monoclonal lab isolates (1S*/Pf*/-UCSF); **POLY** = 2 known-polyclonal isolates
 (PfML01, PfTG01). "present" = a contiguous block of ≥5 het sites spanning ≥1 kb.
 
+> **Multi-block note.** A sample can carry several qualifying divergence blocks — two divergent stretches separated by a span where the copies are identical (on the Uganda CRT amplicon: a gene-proximal block and a distal one, 4–13 kb apart). `present` means *at least one* run qualifies; `blocks` in `het_summary.tsv` lists them all, and `blocks/het/het_blocks.bed` carries one row each. `block_start`/`block_end` remain the primary (most-sites) qualifying block.
+
 | `het_vaf_low` | POS (n=3) | FIELD_NEG sWGA (n=20) | LAB_NEG (n=28) | POLY (n=2)\* |
 |---|---|---|---|---|
 | 0.30 | **100%** | 0% | 0% | 100% |
@@ -89,6 +91,34 @@ tabulated across VAF thresholds: **POS** = 3 confident CRT-dup positives (truth 
 \* POLY fire at every threshold because they genuinely *are* polyclonal; the pipeline excludes them
 via the **Fws monoclonality gate** (hetblock is not interpreted for polyclonal samples), so they are
 not integrated false positives.
+
+### Where the Fws gate sits, and why 0.90 (2026-08-30)
+
+`fws_monoclonal_threshold` was lowered **0.95 -> 0.90**. At 0.95 the gate was discarding textbook CRT
+divergence blocks — 22-25 sites over 10.6 kb at median VAF 0.48-0.54 — on samples sitting just under
+the cutoff (PM0496-C 0.913, PM0580-C 0.936, SPT22565 0.948, 8078137559 0.922).
+
+Verified across both CRT cohorts **and all 7 call regions**, replaying the block caller from published
+`het_sites.tsv.gz`:
+
+| | global | Uganda |
+|---|---|---|
+| sensitivity 0.95 -> 0.90 | 42/53 (79%) -> 45/53 (85%) | 48/50 (96%) -> 49/50 (98%) |
+| false-positive rate | 19/549 (3.46%) -> **19/549 (3.46%)** | 1/324 (0.31%) -> 2/324 (0.62%) |
+
+The band `[0.90, 0.95)` holds 43 samples across both cohorts. Only **17** (sample x gene) pairs there
+have a qualifying block at all — the rest are minor-clone polyclonals whose ~0.5-VAF sites never form a
+run that clears `het_min_block_sites`/`het_min_block_len`, because a minor clone's alleles fall near or
+below the `het_vaf_low = 0.20` window edge rather than at 0.5. **The block criteria, not the Fws gate,
+are what exclude them.**
+
+Of those 17, only **4 can co-locate with a coverage interval** — and all 4 are true CRT dups. The other
+13 sit at loci with no coverage support (or off-gene: every one is `covers_gene=FALSE`), so `baf_het`
+cannot fire and integrate keeps them at `no_call`. **Net new false-positive calls: zero.** The residual
+cost is a handful of extra rows in `blocks/het/het_blocks.bed`, all flagged `covers_gene=FALSE`.
+
+The clearest single discriminator among newly-admitted blocks is `covers_gene`: TRUE for all 4 true
+dups, FALSE for all 13 spurious ones.
 
 **Findings:**
 

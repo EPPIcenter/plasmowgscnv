@@ -53,7 +53,7 @@ cannot be merged.
 | directory | line | contents |
 |---|---|---|
 | `gcnv/` | GATK gCNV coverage | **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
-| `hetblock/` | allele-balance (BAF) | `het_summary.tsv` (one row per sample × region divergence block), `het_sites.tsv.gz` (per-site detail) |
+| `hetblock/` | allele-balance (BAF) | `het_summary.tsv` (one row per sample × region; the PRIMARY block in `block_start`/`block_end`, and every qualifying block in `n_blocks`/`blocks` as `start-end:nsites` `;`-joined), `het_sites.tsv.gz` (per-site detail) |
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
@@ -68,7 +68,7 @@ labelled in the `name` column (column 4) so its meaning is always explicit:
 | track | score = | name carries |
 |---|---|---|
 | `blocks/gcnv/gcnv_blocks.bed` | segment quality score (QS) | `sample\|CN<n>\|<dup\|del>\|QS<raw>` |
-| `blocks/het/het_blocks.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>` — **present blocks only** (see note) |
+| `blocks/het/het_blocks.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>\|covers_gene=<TRUE\|FALSE\|NA>` — **present blocks only** (see note); **one row per qualifying block**, so a sample with two divergence blocks separated by a stretch of identical sequence contributes two rows (`nsites`/`covers_gene` differ per row). `covers_gene` is the naivecov rule: dup = block encompasses the gene body, del = block overlaps it, `NA` = no block or no gene bounds. Note a het block's edges are its first and last divergent SNP, so containment needs divergent sites on *both* flanks of the gene — `FALSE` here does not mean the duplication misses the gene. |
 | `blocks/naivecov/naivecov_blocks.bed` | number of windows in the block | `sample\|gene\|<call>\|<tier>\|nwin<N>` |
 | `blocks/delly/delly_blocks.bed` | supporting reads (PE + SR) | `sample\|<DEL\|DUP>\|PE<n>\|SR<n>` |
 

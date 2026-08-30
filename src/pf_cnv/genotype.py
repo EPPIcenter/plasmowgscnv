@@ -324,6 +324,14 @@ def main(argv: list[str] | None = None) -> int:
             ef_s = f"{amp_ef:.3f}" if isinstance(amp_ef, float) else ""
             cs = "" if g.cov_start is None else g.cov_start
             ce = "" if g.cov_end is None else g.cov_end
+            # An amplicon-only rescue promotes gt to 1 from a Genotype that never determined a
+            # segment, so cov_start/cov_end are None and the row would carry NO coverage interval at
+            # all. integrate.py needs one to co-locate the het divergence block (het_colocated), and
+            # without it baf_het can NEVER fire on an amplicon-called sample however good the block
+            # is. Fall back to the scored amplicon span, which is exactly the region that was called.
+            # A segment-derived span is tighter and more specific, so it wins whenever it exists.
+            if gt == 1 and cs == "" and amp is not None and "amplicon" in source:
+                cs, ce = amp["start"], amp["end"]
             fo.write(f"{args.sample}\t{gene}\t{ctype}\t{gt}\t{reason}\t{g.n_contig_segments}\t"
                      f"{mar}\t{dcn}\t{rdcr}\t{smd}\t{coverage_qc}\t{ef_s}\t{amp_top}\t{source}\t{cs}\t{ce}\n")
     print(f"genotype: {args.sample} genotyped {len(regions)} call regions -> {args.out}",

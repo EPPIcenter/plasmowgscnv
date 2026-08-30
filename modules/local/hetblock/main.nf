@@ -6,7 +6,7 @@ process HETBLOCK {
     container params.container_pf_cnv
 
     input:
-    tuple val(sample_id), path(bam), path(bai), val(gene), val(chrom), val(rstart), val(rend), val(monoclonal), val(fws)
+    tuple val(sample_id), path(bam), path(bai), val(gene), val(chrom), val(rstart), val(rend), val(gstart), val(gend), val(monoclonal), val(fws)
     tuple path(ref), path(fai)
     path trusted
     path blacklist
@@ -30,6 +30,8 @@ process HETBLOCK {
         --ref ${ref} \\
         --region ${chrom}:${rstart}-${rend} \\
         --gene-label ${gene} \\
+        --gene-start ${gstart} \\
+        --gene-end ${gend} \\
         --out-prefix ${sample_id}.${gene} \\
         ${trusted_arg} \\
         ${blacklist_arg} \\
