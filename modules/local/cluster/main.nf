@@ -31,6 +31,10 @@ process MOSDEPTH_WINDOWS {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
+    // Published so the per-sample window profiles are reusable without digging through work/
+    // (re-thresholding "behaved region" analyses, cluster_explore.py, finer-window reruns).
+    publishDir "${params.outdir}/cluster/mosdepth", mode: params.publish_dir_mode
+
     input:
     tuple val(sample_id), path(bam), path(bai)
     path windows

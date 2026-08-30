@@ -38,11 +38,26 @@ These correct or confirm claims in the project brief against the actual files:
 | plasmepsin 3 | PF3D7_1408100 | Pf3D7_14_v3:297468–298823 |
 | hrp2 | PF3D7_0831800 | Pf3D7_08_v3:1374236–1375299 |
 | hrp3 | PF3D7_1372200 | Pf3D7_13_v3:2840727–2841703 |
+| K13 (kelch13) | PF3D7_1343700 | Pf3D7_13_v3:1724816–1726997 |
 
 `assets/call_regions.tsv` widens each gene's coverage window to the union of its curated
 breakpoint coordinates + 2 kb flank. **CRT is widened to 363968–442800** (brief directive: the
 divergence tract extends well distal of the gene; MalariaGEN's gene-only 402,385–406,341 is
 too narrow).
+
+**Genes without curated breakpoints.** A locus can be added to `assets/call_regions.tsv` with no
+entry in `breakpoints_{tandem,dtd}.tsv`: the coverage lines (gCNV, naivecov) and hetblock are
+driven entirely off `call_regions.tsv`, and the junction lines (faceaway, amplicon scoring) simply
+contribute nothing for a gene they have no breakpoints for — `integrate` records `faceaway_call=0`
+and blank `amplicon_ef`, so the call rests on coverage ± het concordance (max confidence
+`moderate`; `high` needs a second independent line). **K13** is carried this way: with no
+suspected junctions, its call window is the gene centre ±250 kb (1,475,906–1,975,906), matching the
+gCNV/naivecov analysis window (`gcnv_window_flank` / `naivecov_flank`) so no discovered block is
+gated out for falling outside a narrower curated window. Two consequences: (a) that 500 kb is
+excluded from the Fws SNP panel (call windows are Fws-excluded by design), and (b) chr13 now
+carries a second interval-of-interest, which shifts the contig-level CN=1 occupancy statistics used
+by the hrp3 genotype guards — gCNV must be re-run cohort-wide, not `-resume`d. Narrow the window
+once real breakpoints are known.
 
 ## Curated breakpoints (`assets/breakpoints_{tandem,dtd}.tsv`)
 

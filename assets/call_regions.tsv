@@ -6,3 +6,4 @@ plasmepsin2	PF3D7_1408000	Pf3D7_14_v3	293471	294832	+	281034	365020	breakpoint-u
 plasmepsin3	PF3D7_1408100	Pf3D7_14_v3	297468	298823	+	281034	365020	breakpoint-union+flank
 hrp2	PF3D7_0831800	Pf3D7_08_v3	1374236	1375299	-	1369236	1380299	gene+-5kb (deletion locus)
 hrp3	PF3D7_1372200	Pf3D7_13_v3	2840727	2841703	-	2835727	2846703	gene+-5kb (deletion locus)
+K13	PF3D7_1343700	Pf3D7_13_v3	1724816	1726997	-	1475906	1975906	no curated breakpoints; gene-centre +/-250kb discovery window

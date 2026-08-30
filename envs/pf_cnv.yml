@@ -15,12 +15,19 @@ dependencies:
   - pandas=2.2.2
   - numpy=1.26.4
   - scipy=1.14.1
-  - cyvcf2>=0.30          # dep of plasgenomicsutils (below); the Fws math lives there now
+  - scikit-allel>=1.3     # plasgenomicsutils dep; from conda because the sdist needs a C
+                          # compiler (the base image has no gcc) and has no aarch64/py311 wheel
   - pytest=8.*            # for the tests/ suite
   - procps-ng             # provides `ps`, which Nextflow needs to collect task metrics
+  - git                    # needed by the pip `git+https://` install below (base image has none)
   - pip
   - pip:
+      # cyvcf2 (a plasgenomicsutils dep) comes from PyPI, NOT conda: every current conda
+      # cyvcf2 build links htslib >=1.22, which is unsatisfiable against the htslib=1.21 pinned
+      # above for samtools/bcftools. The manylinux wheels bundle their own htslib, so the two
+      # coexist. Keep it here unless samtools/bcftools are moved off 1.21.
+      - "cyvcf2>=0.30"
       # Fws is implemented once in plasgenomicsutils; pf_cnv.fws is a thin adapter over it.
-      # Its runtime deps (numpy/pandas/scipy/pysam/cyvcf2) are provided above, so pip installs
+      # Its other runtime deps (numpy/pandas/scipy/pysam) are provided above, so pip installs
       # only the package itself. Pin a tag/commit here once plasgenomicsutils is released.
       - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@develop"
