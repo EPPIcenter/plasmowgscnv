@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
-from scipy.spatial.distance import pdist
+from scipy.spatial.distance import pdist, squareform
 
 
 def _open(fn: str | Path):
@@ -34,15 +34,17 @@ def _open(fn: str | Path):
     return gzip.open(fn, "rt") if fn.endswith(".gz") else open(fn)
 
 
-def read_regions(fn: str | Path) -> dict[tuple[str, int, int], float]:
-    """Read a mosdepth regions.bed(.gz): chrom start end [name] depth -> {window: depth}."""
-    out: dict[tuple[str, int, int], float] = {}
+def _iter_regions(fn: str | Path):
+    """Yield ((chrom, start, end), depth) from a mosdepth regions.bed(.gz), streaming."""
     with _open(fn) as fh:
         for line in fh:
             f = line.rstrip("\n").split("\t")
-            depth = float(f[-1])
-            out[(f[0], int(f[1]), int(f[2]))] = depth
-    return out
+            yield (f[0], int(f[1]), int(f[2])), float(f[-1])
+
+
+def read_regions(fn: str | Path) -> dict[tuple[str, int, int], float]:
+    """Read a mosdepth regions.bed(.gz): chrom start end [name] depth -> {window: depth}."""
+    return dict(_iter_regions(fn))
 
 
 def sample_id_from_path(fn: str | Path) -> str:
@@ -58,17 +60,38 @@ def build_matrix(
     min_callable_frac: float = 0.9,
     min_window_depth: float = 1.0,
 ) -> tuple[list[str], list[tuple], np.ndarray]:
-    """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth."""
-    per_sample = {}
-    for fn in region_files:
-        per_sample[sample_id_from_path(fn)] = read_regions(fn)
-    samples = sorted(per_sample)
-    # windows present in all samples
-    common = set.intersection(*(set(d) for d in per_sample.values()))
-    windows = sorted(common)
-    mat = np.array([[per_sample[s][w] for w in windows] for s in samples], dtype=float)
+    """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth.
+
+    Streams each file straight into a preallocated array rather than holding one
+    {window: depth} dict per sample. Holding them all (plus the n-way set intersection
+    over tuple keys) cost ~25x the array itself -- 7.2 GB for 602 samples x 41.7k
+    windows, which OOM-killed COVERAGE_CLUSTER twice before the retry ladder reached
+    9 GB. Output is unchanged: windows still come out sorted and restricted to those
+    present in every sample.
+    """
+    by_sample = sorted((sample_id_from_path(fn), fn) for fn in region_files)
+    samples = [sid for sid, _ in by_sample]
+
+    # window grid from the first file; a window absent there cannot survive the
+    # all-samples intersection anyway, so it is not a candidate.
+    grid = [w for w, _ in _iter_regions(by_sample[0][1])]
+    col = {w: i for i, w in enumerate(grid)}
+
+    mat = np.full((len(samples), len(grid)), np.nan, dtype=float)
+    for row, (_sid, fn) in enumerate(by_sample):
+        for w, depth in _iter_regions(fn):
+            j = col.get(w)
+            if j is not None:
+                mat[row, j] = depth
+
+    # NaN == the window was missing in at least one sample -> same as the intersection
+    present = ~np.isnan(mat).any(axis=0)
+    order = sorted(range(len(grid)), key=lambda i: grid[i])
+    keep_cols = [i for i in order if present[i]]
 
     # keep windows callable (depth >= min) in >= min_callable_frac of samples
+    mat = mat[:, keep_cols]
+    windows = [grid[i] for i in keep_cols]
     callable_frac = (mat >= min_window_depth).mean(axis=0)
     keep = callable_frac >= min_callable_frac
     windows = [w for w, k in zip(windows, keep) if k]
@@ -76,13 +99,21 @@ def build_matrix(
     return samples, windows, mat
 
 
-def normalise(mat: np.ndarray) -> np.ndarray:
-    """Per-sample median-normalise then log2 -> bias shape, global depth removed."""
+def normalise(mat: np.ndarray, inplace: bool = False) -> np.ndarray:
+    """Per-sample median-normalise then log2 -> bias shape, global depth removed.
+
+    `inplace=True` reuses the caller's array instead of building `rel` and `logrel` as separate
+    copies. At 1,872 samples x 41.5k windows each copy is 0.62 GB, so the copying version peaks
+    near 1.9 GB before the distance step has even started -- which is most of a 3 GB reservation.
+    Only pass it where the input is a throwaway (the CLI owns its matrix; cluster_explore does not).
+    """
     med = np.median(mat, axis=1, keepdims=True)
     med[med == 0] = 1.0
-    rel = mat / med
+    rel = mat if inplace else mat / med
+    if inplace:
+        rel /= med
     rel[rel <= 0] = np.nan
-    logrel = np.log2(rel)
+    logrel = np.log2(rel, out=rel) if inplace else np.log2(rel)
     # impute any residual nan with the column mean (rare)
     col_mean = np.nanmean(logrel, axis=0)
     idx = np.where(np.isnan(logrel))
@@ -96,8 +127,22 @@ def cluster(
     distance_threshold: float | None,
     method: str = "ward",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return (labels, linkage). Cut by k clusters or by a correlation-distance threshold."""
-    dist = pdist(logrel, metric="correlation")
+    """Return (labels, linkage). Cut by k clusters or by a correlation-distance threshold.
+
+    Correlation distance is computed as a Gram matrix rather than with `pdist`, which OOM-killed
+    this step at 1,872 samples (exit 139 then 137) after every one of the 1,873 mosdepth tasks had
+    succeeded. `pdist(metric="correlation")` row-standardises internally, so it holds its own copy
+    of a samples x windows matrix on top of the ~1.9 GB `normalise` already peaks at -- ~2.5 GB
+    against a 3 GB reservation. Standardising once and taking Z @ Z.T is the same arithmetic in a
+    single BLAS call: the n x n output is 28 MB at this size, and it is faster besides.
+    """
+    z = logrel - logrel.mean(axis=1, keepdims=True)
+    norms = np.sqrt((z * z).sum(axis=1, keepdims=True))
+    norms[norms == 0] = 1.0
+    z /= norms
+    corr = z @ z.T
+    np.clip(corr, -1.0, 1.0, out=corr)
+    dist = squareform(1.0 - corr, checks=False)
     Z = linkage(dist, method=method)
     if k is not None:
         labels = fcluster(Z, t=k, criterion="maxclust")
@@ -147,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                 "projects, where the number of biases varies)")
 
     samples, windows, mat = build_matrix(files, args.min_callable_frac, args.min_window_depth)
-    logrel = normalise(mat)
+    logrel = normalise(mat, inplace=True)   # the CLI owns `mat`; see normalise()
     labels, _ = cluster(logrel, args.k, args.distance_threshold, args.linkage)
 
     with open(args.out, "w") as fo:

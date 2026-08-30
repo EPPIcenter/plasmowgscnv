@@ -58,11 +58,18 @@ process DELBREAK {
     input:
     tuple val(sample_id), path(bam), path(bai)
     path call_regions
+    path prep_manifest
 
     output:
     path "${sample_id}.delbreak.tsv", emit: delbreak
 
     script:
+    // OPTIONAL prep label. sWGA attenuates a 2x gain toward the noise floor (matched strain pairs:
+    // chr11 1.737 -> 0.82), so an absolute threshold set on WGS cannot fire there. Never required --
+    // with no manifest every sample keeps the WGS threshold, which errs toward missed calls.
+    def prep = prep_manifest.name != 'NO_PREP.txt'
+        ? "--prep-manifest ${prep_manifest} --swga-prep-pattern ${params.delbreak_swga_prep_pattern} --dup-frac-swga ${params.delbreak_dup_frac_swga}"
+        : ''
     """
     python -m pf_cnv.delbreak --sample ${sample_id} --bam ${bam} --call-regions ${call_regions} \\
         --hrp3-del-window ${params.delbreak_hrp3_del_window} \\
@@ -72,9 +79,48 @@ process DELBREAK {
         --paralog-chr13 ${params.delbreak_paralog_chr13} \\
         --chr5-partner ${params.delbreak_chr5_partner} \\
         --del-frac ${params.delbreak_del_frac} --dup-frac ${params.delbreak_dup_frac} \\
+        --min-covered-frac ${params.delbreak_min_covered_frac} \\
+        --baseline-offset-far ${params.delbreak_baseline_offset_far} \\
+        --baseline-offset-near ${params.delbreak_baseline_offset_near} \\
+        ${prep} \\
         --out ${sample_id}.delbreak.tsv
     """
 }
+
+process DELBREAK_COHORT {
+    tag 'delbreak_cohort'
+    label 'process_single'
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    publishDir "${params.outdir}/integrate", mode: params.publish_dir_mode
+
+    input:
+    path delbreaks, stageAs: 'db/*'
+    path cohort_manifest
+
+    output:
+    path 'cohort.delbreak.tsv', emit: delbreak
+
+    script:
+    // The chr11 duplication that confirms a 13-11++ hrp3 deletion is scored per-sample against a
+    // local baseline, which is right for WGS but threshold-fragile: HB3-02 (a true deletion) came
+    // in at 1.445 against a dup_frac of 1.5 and was left indeterminate purely for being a
+    // lower-depth library. Scored against what a one-copy chr11 looks like in its own prep group
+    // it is 1.61 and calls correctly. This step only ever PROMOTES an indeterminate -- it cannot
+    // demote a confirmed call, and it cannot rescue a window that failed the coverage guard.
+    def manifest = cohort_manifest.name != 'NO_MANIFEST.txt' ? "--cohort-manifest ${cohort_manifest}" : ''
+    """
+    python -m pf_cnv.delbreak_cohort --delbreak db \
+        ${manifest} \
+        --rel-dup-frac ${params.delbreak_rel_dup_frac} \
+        --min-covered-frac ${params.delbreak_min_covered_frac} \
+        --del-frac ${params.delbreak_del_frac} \
+        --paralog-label ${params.delbreak_paralog_chr13} \
+        --out cohort.delbreak.tsv
+    """
+}
+
 
 process INTEGRATE {
     tag 'integrate'

@@ -19,6 +19,7 @@ workflow DELLY_SV {
     ch_bams          // channel: [ sample_id, bam, bai ]
     regions_class_fnp // path (Core/Subtelomeric/... classification -> non-Core exclude)
     genome_fnp        // path (reference FASTA; .fai derived)
+    prep_manifest     // path (NO_PREP.txt sentinel when unlabelled)
 
     main:
     ch_orig_ref = Channel.value(tuple(
@@ -27,11 +28,13 @@ workflow DELLY_SV {
     ))
 
     // Optionally build a Delly-local reference carrying every mitochondrion alias so a mixed-era
-    // cohort runs in one pass (see DELLY_REF). `.first()` makes the single-item outputs value
-    // channels so DELLY_CALL reuses them across ALL samples (a 1-item queue would run only once).
+    // cohort runs in one pass (see DELLY_REF). DELLY_CALL must reuse these across ALL samples, so
+    // they have to be value channels -- they already are, because every input to DELLY_REF and
+    // DELLY_EXCLUDE is one, and a process whose inputs are all value channels emits value
+    // channels. An explicit .first() here was therefore a no-op that only produced a warning.
     def auto_dual = params.delly_auto_dual_mito.toString().toBoolean()
     ch_ref = (auto_dual && params.delly_mito_aliases)
-        ? DELLY_REF(ch_orig_ref).ref.first()
+        ? DELLY_REF(ch_orig_ref).ref
         : ch_orig_ref
 
     // Exclude BED is built from the (possibly combined) reference's .fai, so BOTH mito names get
@@ -39,7 +42,7 @@ workflow DELLY_SV {
     ch_exclude = DELLY_EXCLUDE(
         file(regions_class_fnp, checkIfExists: true),
         ch_ref.map { _r, fai -> fai },
-    ).exclude.first()
+    ).exclude
 
     DELLY_CALL(ch_bams, ch_ref, ch_exclude)
     DELLY_SUMMARY(DELLY_CALL.out.bcf)
@@ -47,6 +50,7 @@ workflow DELLY_SV {
     DELLY_COLLATE(
         DELLY_SUMMARY.out.summary.map { _sid, f -> f }.collect(),
         DELLY_SUMMARY.out.events.map  { _sid, f -> f }.collect(),
+        prep_manifest,
     )
 
     // Fold the per-sample detail tables into one cohort file each (every row carries `sample`; the

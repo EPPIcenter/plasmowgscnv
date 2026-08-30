@@ -71,14 +71,39 @@ def binned_baseline(samfile, chrom: str, start: int, end: int, bin_size: int = 2
     return _median(_bin_means(samfile, chrom, start, end, bin_size)) or 0.0
 
 
-def amplified_ratio(samfile, chrom: str, start: int, end: int, baseline: float, bin_size: int = 2000) -> float:
-    """Robust duplication ratio: median over per-bin coverage of only the AMPLIFIED bins (those
-    above 0.25x baseline), so sWGA dropout bins in the window don't drag the estimate to 0."""
+def amplified_ratio(samfile, chrom: str, start: int, end: int, baseline: float,
+                    bin_size: int = 2000, min_covered_frac: float = 0.5) -> tuple[float, float]:
+    """Duplication ratio over the AMPLIFIED bins (>= 0.25x baseline), plus the fraction of bins
+    that qualified. Returns (ratio, covered_frac).
+
+    Ignoring dropout bins keeps sWGA dropout inside a genuinely duplicated window from dragging a
+    real 2x to zero. But conditioning on bins being high and then reporting how high they are is
+    only meaningful while most of the window is still covered: with 90% of a window dropped out,
+    the median of the survivors describes the survivors, not the window. In the 602-sample global
+    cohort this called "Chromosome 11 recombination" on 14 samples whose chr11 window was at 0.38x
+    measured whole -- all of them samples that had lost coverage at EVERY chromosome end, so their
+    hrp3 "deletion" and their chr11 "duplication" were one artifact. `min_covered_frac` is the
+    guard: below it the window is too gappy to score and the ratio is reported as 0.
+
+    Validated on lab strains: the four true hrp3 deletions (PfHB3, HB3-02, HB3-UCSF, PfSD01) all
+    have well-covered chr11 windows and pass; the 14 do not.
+    """
     if baseline <= 0:
-        return 0.0
+        return 0.0, 0.0
     bins = _bin_means(samfile, chrom, start, end, bin_size)
+    return ratio_from_bins(bins, baseline, min_covered_frac)
+
+
+def ratio_from_bins(bins: list[float], baseline: float,
+                    min_covered_frac: float = 0.5) -> tuple[float, float]:
+    """Pure core of `amplified_ratio` -- see there for why the coverage guard exists."""
+    if baseline <= 0 or not bins:
+        return 0.0, 0.0
     amplified = [b for b in bins if b >= 0.25 * baseline]
-    return (_median(amplified) / baseline) if amplified else 0.0
+    covered = len(amplified) / len(bins)
+    if covered < min_covered_frac:
+        return 0.0, covered
+    return (_median(amplified) / baseline), covered
 
 
 def count_tare1(samfile, chrom: str, start: int, end: int, min_units: int = 2, min_mapq: int = 0) -> int:
@@ -117,9 +142,12 @@ class DelResult:
     chr13_del_ratio: float
     chr11_dup_ratio: float
     chr5_dup_ratio: float
+    chr11_covered_frac: float   # fraction of chr11-window bins above 0.25x baseline
+    chr5_covered_frac: float
     n_discordant_chr5: int
     tare1_reads: int
     subtelomere_covered: bool   # False => region stripped (core-filtered BAM) -> uncallable
+    call_status: str            # deletion | no_deletion | indeterminate_* (see analyze)
     breakpoint_region: str
 
 
@@ -140,12 +168,15 @@ def analyze(
     chr5_partner: str,
     del_frac: float = 0.15,
     dup_frac: float = 1.5,
+    is_swga: bool = False,
+    dup_frac_swga: float = 1.15,
     min_discordant: int = 3,
     min_tare1: int = 2,
-    baseline_offset_far: int = 150000,
-    baseline_offset_near: int = 70000,
+    baseline_offset_far: int = 500000,
+    baseline_offset_near: int = 300000,
+    min_covered_frac: float = 0.5,
 ) -> DelResult:
-    empty = DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, True, "")
+    empty = DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, 0, 0, True, "no_deletion", "")
     if not is_del_gene:
         return empty
 
@@ -163,8 +194,13 @@ def analyze(
         b_hi = max(b_lo + 1, gene_start - baseline_offset_near)
         baseline = binned_baseline(sf, gene_chrom, b_lo, b_hi)
         if baseline <= 0:
-            return DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, subtelo_covered, "")
+            return DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, 0, 0, subtelo_covered,
+                             "indeterminate_no_baseline", "")
 
+        # sWGA attenuates a 2x gain toward the noise floor (matched pairs: chr11 1.737 -> 0.82),
+        # so an absolute dup threshold set on WGS cannot fire. Only applied when a prep label is
+        # actually supplied -- unlabelled samples keep the WGS threshold rather than being guessed at.
+        dup_thr = dup_frac_swga if is_swga else dup_frac
         is_hrp3 = gene.lower() == "hrp3"
         del_win = hrp3_del_window if is_hrp3 else hrp2_del_window
         del_ratio = mean_depth(sf, *del_win) / baseline
@@ -175,18 +211,21 @@ def analyze(
         depleted = del_ratio < del_frac
 
         chr11_dup = chr5_dup = 0.0
+        chr11_cov = chr5_cov = 0.0
         n_disc5 = tare1 = 0
         deletion_type = ""
         bp = ""
 
         if is_hrp3:
-            chr11_dup = amplified_ratio(sf, *chr11_dup_window, baseline)  # robust to dropout bins
-            chr5_dup = amplified_ratio(sf, *chr5_dup_window, baseline)
+            chr11_dup, chr11_cov = amplified_ratio(sf, *chr11_dup_window, baseline,
+                                                   min_covered_frac=min_covered_frac)
+            chr5_dup, chr5_cov = amplified_ratio(sf, *chr5_dup_window, baseline,
+                                                 min_covered_frac=min_covered_frac)
             n_disc5 = count_discordant_to(sf, gene_chrom, 2833000, 2842000, chr5_partner)
             tare1 = count_tare1(sf, gene_chrom, gene_start - 20000, gene_end + 5000, min_units=min_tare1)
-            if chr5_dup >= dup_frac and n_disc5 >= min_discordant:  # chr5 needs the junction reads
+            if chr5_dup >= dup_thr and n_disc5 >= min_discordant:  # chr5 needs the junction reads
                 deletion_type, bp = "Chromosome 5 recombination", f"{gene_chrom}:2835587 -> {chr5_partner}:979203"
-            elif chr11_dup >= dup_frac:
+            elif chr11_dup >= dup_thr:
                 deletion_type = "Chromosome 11 recombination"
                 bp = f"within paralog {paralog_chr13[0]}:{paralog_chr13[1]}-{paralog_chr13[2]}"
             elif depleted and tare1 >= 1:
@@ -199,8 +238,23 @@ def analyze(
         # all patterns require the gene window depleted (guards the reciprocal 11-13 hybrid)
         confirmed = {"Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing"}
         present = deletion_type in confirmed and depleted
+
+        # A depleted window with no mechanism is NOT a negative. sWGA preserves the depletion but
+        # destroys both mechanism signals -- on matched lab-strain pairs the chr11 ratio fell 1.74
+        # -> 0.82 (HB3) and TARE1 reads 163 -> 0 (D10), turning two known deletions into confident
+        # negatives. Reporting that as `no_deletion` hides a false negative behind a real call, so
+        # it gets its own status for integrate to treat as uncallable.
+        if not subtelo_covered:
+            call_status = "indeterminate_no_subtelomere"
+        elif present:
+            call_status = "deletion"
+        elif depleted:
+            call_status = "indeterminate_no_mechanism"
+        else:
+            call_status = "no_deletion"
         return DelResult(sample, gene, present, deletion_type if present else "", round(del_ratio, 3),
-                         round(chr11_dup, 3), round(chr5_dup, 3), n_disc5, tare1, subtelo_covered,
+                         round(chr11_dup, 3), round(chr5_dup, 3), round(chr11_cov, 3),
+                         round(chr5_cov, 3), n_disc5, tare1, subtelo_covered, call_status,
                          bp if present else "")
 
 
@@ -218,8 +272,38 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--chr5-partner", default="Pf3D7_05_v3")
     p.add_argument("--del-frac", type=float, default=0.15)
     p.add_argument("--dup-frac", type=float, default=1.5)
+    p.add_argument("--min-covered-frac", type=float, default=0.5,
+                   help="fraction of a dup window's bins that must clear 0.25x baseline before "
+                        "its ratio is trusted; below this the window is too gappy to score")
+    p.add_argument("--baseline-offset-far", type=int, default=500000,
+                   help="baseline window = gene_start - far .. gene_start - near. Must be "
+                        "genuinely interior: the old 150k/70k defaults still sat subtelomeric "
+                        "for hrp3 and were themselves depressed in telomere-poor samples, "
+                        "shrinking the ratio's denominator exactly where it inflates the call")
+    p.add_argument("--baseline-offset-near", type=int, default=300000)
+    p.add_argument("--prep-manifest",
+                   help="OPTIONAL TSV sample<TAB>prep. When a sample's prep matches "
+                        "--swga-prep-pattern its chr11/chr5 duplication threshold is relaxed to "
+                        "--dup-frac-swga. Never required: without it every sample keeps the WGS "
+                        "threshold, which is the conservative direction (missed calls, not false ones).")
+    p.add_argument("--swga-prep-pattern", default="swga",
+                   help="case-insensitive substring marking an sWGA prep in --prep-manifest")
+    p.add_argument("--dup-frac-swga", type=float, default=1.15,
+                   help="relaxed duplication threshold for sWGA samples (see --prep-manifest)")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
+
+    is_swga = False
+    if args.prep_manifest:
+        pat = args.swga_prep_pattern.lower()
+        with open(args.prep_manifest, newline="") as fh:
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 2 and f[0] == args.sample:
+                    is_swga = pat in f[1].lower()
+                    break
+        print(f"delbreak: {args.sample} prep label -> "
+              f"{'sWGA (relaxed dup threshold)' if is_swga else 'not sWGA'}", file=sys.stderr)
 
     del_genes = {}
     with open(args.call_regions, newline="") as fh:
@@ -228,8 +312,9 @@ def main(argv: list[str] | None = None) -> int:
                 del_genes[r["gene"]] = (r["chrom"], int(r["gene_start"]), int(r["gene_end"]))
 
     cols = ["sample", "gene", "deletion_present", "deletion_type", "chr13_del_ratio",
-            "chr11_dup_ratio", "chr5_dup_ratio", "n_discordant_chr5", "tare1_reads",
-            "subtelomere_covered", "breakpoint_region"]
+            "chr11_dup_ratio", "chr5_dup_ratio", "chr11_covered_frac", "chr5_covered_frac",
+            "n_discordant_chr5", "tare1_reads",
+            "subtelomere_covered", "call_status", "breakpoint_region"]
     with open(args.out, "w") as fo:
         fo.write("\t".join(cols) + "\n")
         for gene, (chrom, gs, ge) in del_genes.items():
@@ -241,6 +326,10 @@ def main(argv: list[str] | None = None) -> int:
                 chr5_dup_window=_parse_region(args.chr5_dup_window),
                 paralog_chr13=_parse_region(args.paralog_chr13),
                 chr5_partner=args.chr5_partner, del_frac=args.del_frac, dup_frac=args.dup_frac,
+                min_covered_frac=args.min_covered_frac,
+                is_swga=is_swga, dup_frac_swga=args.dup_frac_swga,
+                baseline_offset_far=args.baseline_offset_far,
+                baseline_offset_near=args.baseline_offset_near,
             )
             fo.write("\t".join(str(getattr(r, c)) for c in cols) + "\n")
     print(f"delbreak: {args.sample} classified {len(del_genes)} hrp loci -> {args.out}", file=sys.stderr)

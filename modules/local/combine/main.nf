@@ -33,11 +33,28 @@ process COLLATE_TSV {
     // Build the file in ONE pass, redirecting the whole loop's stdout, so nothing is re-truncated
     // (the process shell runs with `noclobber`, which makes a second `>` onto an existing file
     // fail). The single redirect creates ${raw} even when every part is empty.
+    //
+    // The header comes from the first non-empty part, so parts that DISAGREE on columns would be
+    // concatenated into a silently misaligned table (a column added to a per-sample writer between
+    // two runs whose outputs then get mixed, e.g. `-resume` over a changed module). Compare each
+    // part's header against the first and fail loudly instead: a hard error here is cheap, a
+    // misaligned cohort TSV is not. Errors go to stderr so they never land in the output file.
     """
     hdr=0
+    first=""
     for f in parts/*; do
         [ -s "\$f" ] || continue
-        if [ "\$hdr" = 0 ]; then head -n1 "\$f"; hdr=1; fi
+        h=\$(head -n1 "\$f")
+        if [ "\$hdr" = 0 ]; then
+            first="\$h"
+            printf '%s\\n' "\$h"
+            hdr=1
+        elif [ "\$h" != "\$first" ]; then
+            echo "ERROR: ${name} header mismatch in \$f" >&2
+            echo "  expected: \$first" >&2
+            echo "  found:    \$h" >&2
+            exit 1
+        fi
         tail -n +2 "\$f"
     done > ${raw}
     ${gz ? "gzip -f ${raw}" : ''}

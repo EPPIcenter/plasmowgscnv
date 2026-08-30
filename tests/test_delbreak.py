@@ -34,3 +34,33 @@ def test_integrate_deletion_needs_breakpoint():
 def test_confirmed_types():
     assert "Telomere healing" in _CONFIRMED_DEL_TYPES
     assert "Chromosome 5 recombination" in _CONFIRMED_DEL_TYPES
+
+
+def test_amplified_ratio_rejects_a_mostly_dropped_out_window():
+    """The 13-11++ false-positive mode: a window that has largely dropped out must not be
+    scored as a duplication just because its few surviving bins sit near baseline.
+
+    Reproduces the global-cohort failure -- 14 samples called "Chromosome 11 recombination"
+    whose chr11 window measured 0.38x whole but whose survivors medianed above dup_frac.
+    """
+    from pf_cnv.delbreak import ratio_from_bins
+
+    baseline = 100.0
+    # 2 of 10 bins survive, both at ~1.7x baseline: old behaviour returned 1.7 -> a call
+    gappy = [0.0] * 8 + [170.0, 175.0]
+    ratio, covered = ratio_from_bins(gappy, baseline)
+    assert covered == 0.2
+    assert ratio == 0.0, "a 20%-covered window must not yield a duplication ratio"
+
+    # a real duplication with some sWGA dropout still scores -- the correction it was written for
+    real = [0.0, 0.0, 195.0, 200.0, 205.0, 198.0, 202.0, 210.0, 190.0, 200.0]
+    ratio, covered = ratio_from_bins(real, baseline)
+    assert covered == 0.8
+    assert ratio > 1.5, "an 80%-covered 2x window must still be called"
+
+
+def test_amplified_ratio_covered_frac_is_reported_even_when_rejected():
+    from pf_cnv.delbreak import ratio_from_bins
+
+    ratio, covered = ratio_from_bins([0.0] * 9 + [300.0], 100.0)
+    assert ratio == 0.0 and covered == 0.1

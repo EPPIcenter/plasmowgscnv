@@ -6,6 +6,7 @@ from pf_cnv.hetblock import (
     find_block,
     find_blocks,
     strand_bias_verdict,
+    summarize,
     write_block_bed,
     write_summary_tsv,
 )
@@ -103,7 +104,8 @@ def test_bed_name_covers_gene_false_and_na(tmp_path):
 
 def test_subthreshold_bed_also_carries_covers_gene(tmp_path):
     main, sub = tmp_path / "b.bed", tmp_path / "s.bed"
-    write_block_bed(_result(present=False, reason="few_sites", n_block_sites=3), main, sub)
+    # nothing qualified -> blocks empty -> the near-miss goes to the sub-threshold track
+    write_block_bed(_result(present=False, reason="few_sites", n_block_sites=3, blocks=[]), main, sub)
     assert main.read_text() == ""
     assert sub.read_text().strip().split("\t")[3] == \
         "S1|CRT|subthreshold:few_sites|nsites3|covers_gene=TRUE"
@@ -135,9 +137,11 @@ def test_bed_writes_one_row_per_qualifying_block(tmp_path):
     lines = main.read_text().strip().split("\n")
     assert len(lines) == 2
     names = [ln.split("\t")[3] for ln in lines]
-    # coordinate order, per-row nsites, and per-row covers_gene
+    # coordinate order, per-row nsites, per-row covers_gene -- and the distal block is labelled
+    # off_gene: it cleared every threshold but never reaches the CRT body, so it is reported
+    # without counting as evidence about CRT
     assert names[0] == "S1|CRT|present|nsites23|covers_gene=TRUE"
-    assert names[1] == "S1|CRT|present|nsites36|covers_gene=FALSE"
+    assert names[1] == "S1|CRT|off_gene|nsites36|covers_gene=FALSE"
     # BED coords are 0-based half-open off the 1-based block bounds
     assert lines[0].split("\t")[1:3] == ["401882", "414302"]
     assert sub.read_text() == ""
@@ -170,3 +174,57 @@ def test_summary_blocks_column_empty_when_none(tmp_path):
     hdr, row = out.read_text().rstrip("\n").split("\n")
     cols = dict(zip(hdr.split("\t"), row.split("\t")))
     assert cols["n_blocks"] == "0" and cols["blocks"] == ""
+
+
+# --------------------------------------------------------------------------- #
+# `present` is about THE GENE, not the (mostly non-gene) call window
+# --------------------------------------------------------------------------- #
+def _sites(*spans):
+    """het records at 200 bp spacing across each (start, end)."""
+    out = []
+    for a, b in spans:
+        out += [(p, 0.5, 3.0) for p in range(a, b + 1, 200)]
+    return out
+
+
+def test_present_requires_a_block_at_the_gene():
+    # one qualifying block, 10 kb wide, sitting well away from the CRT body
+    r = summarize(_sites((430000, 440000)), n_candidate=60, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert len(r.blocks) == 1          # still found and still reported
+    assert r.present is False          # but it says nothing about CRT
+    assert r.reason == "off_gene"
+
+
+def test_present_true_when_a_block_reaches_the_gene():
+    r = summarize(_sites((401000, 412000)), n_candidate=60, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert r.present is True and r.reason == ""
+
+
+def test_off_gene_block_alongside_a_gene_block_still_present():
+    r = summarize(_sites((401000, 412000), (430000, 440000)),
+                  n_candidate=120, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert len(r.blocks) == 2 and r.present is True
+
+
+def test_flank_lets_a_near_miss_count():
+    # ends 1 kb short of the gene: inside the default 2 kb flank
+    r = summarize(_sites((396000, 402000)), n_candidate=40, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert r.present is True
+    r0 = summarize(_sites((396000, 402000)), n_candidate=40, n_artifact=0, n_blacklist=0,
+                   sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                   gene_start=403222, gene_end=406317, present_gene_flank=0)
+    assert r0.present is False
+
+
+def test_no_gene_bounds_falls_back_to_window_wide_presence():
+    r = summarize(_sites((430000, 440000)), n_candidate=60, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800)
+    assert r.present is True and r.reason == ""

@@ -7,11 +7,13 @@ include { FACEAWAY_EVIDENCE } from './subworkflows/local/faceaway/main.nf'
 include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
+include { COVSCAN_WF } from './subworkflows/local/covscan/main.nf'
 include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
-include { GENOTYPE; INTEGRATE; DELBREAK } from './modules/local/integrate/main.nf'
+include { GENOTYPE; INTEGRATE; DELBREAK; DELBREAK_COHORT } from './modules/local/integrate/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
@@ -80,11 +82,24 @@ workflow {
     def run_naivecov = params.run_naivecov.toString().toBoolean()
     def run_fws      = params.run_fws.toString().toBoolean()
     def run_delly    = params.run_delly.toString().toBoolean()
+    def run_covscan  = params.run_covscan.toString().toBoolean()
 
-    // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV.
+    // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV, and (below) an
+    // in-run cohorting for covscan/delbreak so `--run_cluster true` cohorts in a single pass
+    // rather than only writing a manifest for a later one.
+    def ch_cluster_manifest = null
     if (run_cluster) {
         COVERAGE_CLUSTER_WF(ch_bams, params.regions_class_fnp)
+        ch_cluster_manifest = COVERAGE_CLUSTER_WF.out.manifest
     }
+
+    // Cohorting for the per-group nulls, in precedence order: an explicitly supplied manifest,
+    // else this run's de-novo clustering, else a sentinel meaning "one group". Nulls MUST be
+    // per prep -- pooling the 5-prep global cohort made prep membership the dominant signal and
+    // covscan fired on it (26-48% FP per locus; under 1% once split).
+    def ch_cohorting = params.cohort_manifest_fnp
+        ? channel.value(file(params.cohort_manifest_fnp, checkIfExists: true))
+        : (ch_cluster_manifest ?: channel.value(file("${projectDir}/etc/NO_MANIFEST.txt")))
 
     // Fws -> monoclonality (only with trusted sites). gCNV works on any COI; hetblock does not,
     // so Fws gates hetblock. Default per-sample monoclonality is 'unknown' when Fws is not run.
@@ -108,8 +123,41 @@ workflow {
 
     // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
     if (run_integrate) {
-        DELBREAK(ch_bams, file(params.call_regions_fnp))
+        def no_prep = file("${projectDir}/etc/NO_PREP.txt")
+        DELBREAK(ch_bams, file(params.call_regions_fnp),
+                 params.delbreak_prep_manifest_fnp
+                     ? file(params.delbreak_prep_manifest_fnp, checkIfExists: true) : no_prep)
         ch_delbreak = DELBREAK.out.delbreak.collect()
+        // Fold the per-sample files into one cohort TSV and PUBLISH it. The per-sample outputs are
+        // otherwise integrate-only and never leave work/, which makes the deletion evidence the one
+        // line that cannot be replayed from a published results dir (every other line -- gCNV
+        // segments + dCR, faceaway, naivecov, hetblock sites, amplicon scores -- already is).
+        COLLATE_DELBREAK('delbreak.tsv', ch_delbreak)
+
+        // Re-score the chr11 mechanism against a same-prep reference. The per-sample step compares
+        // a duplication window to a local baseline, which is threshold-fragile across libraries of
+        // different depth: HB3-02 (a known hrp3 deletion) scored 1.445 against a 1.5 cut and was
+        // left indeterminate. Only promotes indeterminates, so it is safe to run unconditionally;
+        // with no manifest, or fewer than 3 scorable intact samples in a group, it passes through.
+        if (params.run_delbreak_cohort.toString().toBoolean()) {
+            DELBREAK_COHORT(ch_delbreak, ch_cohorting)
+            ch_delbreak = DELBREAK_COHORT.out.delbreak
+        }
+    }
+
+    // Coverage-scan evidence line. Independent of gCNV: it builds its own null from the coverage
+    // alone, so it needs no trained model and no CNV-negative sample list. Runs its own 500 bp
+    // mosdepth pass rather than sharing the clustering windows (different resolution needs).
+    def ch_prep = channel.value(file("${projectDir}/etc/NO_PREP.txt"))
+    if (run_covscan) {
+        COVSCAN_WF(ch_bams, params.regions_class_fnp,
+                   file(params.covscan_control_bed_fnp, checkIfExists: true),
+                   file(params.call_regions_fnp, checkIfExists: true),
+                   ch_cohorting)
+        // covscan classifies coverage UNIFORMITY from shape (lag-1 autocorrelation), so the label
+        // that gates Delly is derived, not supplied. It names a phenotype, not a protocol. An explicit --delbreak_prep_manifest_fnp still
+        // takes precedence for delbreak.
+        ch_prep = COVSCAN_WF.out.covclass
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
@@ -138,7 +186,7 @@ workflow {
     // translocations. Not wired into integrate -- it publishes its own delly/ report, and each
     // per-sample summary carries an sWGA-artifact flag the user can filter on.
     if (run_delly && params.genome_fnp) {
-        DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp)
+        DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp, ch_prep)
     } else if (run_delly) {
         log.warn "DELLY_SV skipped: --genome_fnp not provided"
     }

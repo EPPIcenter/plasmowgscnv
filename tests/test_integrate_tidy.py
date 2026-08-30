@@ -221,3 +221,30 @@ def test_naivecov_evidence_call_requires_matching_direction():
     assert "naive_dcr_block" in row["call_source"]
     line = next(e for e in evidence_rows(row) if e["line"] == "naive_dcr_block")
     assert line["call"] == 1
+
+
+def test_present_is_reporting_only_off_gene_block_still_counts():
+    """`present` is gene-narrow for reporting; integrate must still credit a block that sits inside
+    the called amplicon but downstream of the gene (the real 8078137476 CRT shape)."""
+    genes = ["CRT"]
+    gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
+                         "cov_start": "398869", "cov_end": "441600"}}   # the 42 kb CRT amplicon
+    het = {("S", "CRT"): {"present": False, "monoclonal": "True", "median_vaf": "0.49",
+                          "block_start": "424982", "block_end": "436560",
+                          "blocks": [(424982, 436560)]}}                # off-gene, inside the amplicon
+    row = next(r for r in integrate(gt, het, {}, {}, {}, genes, 0.025, 40))
+    assert row["het_colocated"] == "True"
+    assert "baf_het" in row["call_source"]
+
+
+def test_subthreshold_near_miss_does_not_count_as_qualifying():
+    """A pre-`blocks` summary row with present=False must not have its primary near-miss interval
+    treated as a qualifying block."""
+    genes = ["CRT"]
+    gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
+                         "cov_start": "400000", "cov_end": "410000"}}
+    het = {("S", "CRT"): {"present": False, "monoclonal": "True", "median_vaf": "0.31",
+                          "block_start": "403000", "block_end": "403900"}}   # 900 bp near-miss
+    row = next(r for r in integrate(gt, het, {}, {}, {}, genes, 0.025, 40))
+    assert row["het_colocated"] == "False"
+    assert "baf_het" not in row["call_source"]

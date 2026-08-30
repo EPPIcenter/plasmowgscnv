@@ -1,0 +1,1120 @@
+"""Sliding-window coverage CNV scan -- a cheap, model-free evidence line.
+
+Where gCNV fits a cohort read-depth model, this just asks: over a run of small fixed
+windows, is a sample's coverage displaced from the cohort's well-behaved samples? On
+IMMERSE Uganda that recovers the CRT duplication breakpoints to +/-2 kb (z>=4 spanning
+400,600-443,100 against a truth of 398,898-441,000) in ~0.1 s per contig, which makes
+it usable as a genome-wide scan rather than only a targeted test.
+
+Method (mirrors the MicrohaplotypeCNV coverage axis):
+  1. mosdepth mean depth over fixed windows -> per-sample median-normalise -> log2.
+  2. Per-sample QC: MAD across windows. Noisy samples (sWGA over-amplification) inflate
+     the null for every window at once, so they are excluded from the REFERENCE set --
+     they are still called, they just do not define the null.
+  3. Reference-null: control-region windows pruned to those that are stable IN THIS
+     COHORT, then averaged per sample to give a normalising baseline.
+  4. Sliding mean of the control-subtracted log2 over `tiles` windows, then z against
+     the reference median/MAD per window position.
+  5. Call runs of >= `min_run` consecutive windows past +/-`z_call`.
+
+Why runs and not windows: at a single locus of ~10-20 windows the one-vs-two-copy
+separation is only ~2-5 null SDs, so a bare |z|>=4 cut fires on tail noise (35 samples
+at K13, 37 at GCH1). A real segmental event is coherent across consecutive windows;
+noise is not. The run-length requirement, not the threshold, is what buys specificity.
+
+The reference set is derived from the coverage alone -- no gCNV, no CNV-negative sample
+list. At 13% CRT-duplication prevalence carriers do not move a median or a MAD, so
+excluding noisy samples matters far more than excluding carriers (sens 88% vs 60%).
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import gzip
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from pf_cnv.cluster import build_matrix, normalise
+
+
+def _open(fn):
+    fn = str(fn)
+    return gzip.open(fn, "rt") if fn.endswith(".gz") else open(fn)
+
+
+def read_bed(fn) -> dict[str, list[tuple[int, int]]]:
+    """BED -> {chrom: [(start, end), ...]}, comment lines skipped."""
+    out: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
+    with _open(fn) as fh:
+        for line in fh:
+            if line.startswith(("#", "track", "browser")) or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            out[f[0]].append((int(f[1]), int(f[2])))
+    for c in out:
+        out[c].sort()
+    return dict(out)
+
+
+def mad(x: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Median absolute deviation, the spread used throughout (robust to carriers)."""
+    m = np.median(x, axis=axis, keepdims=True)
+    return np.median(np.abs(x - m), axis=axis)
+
+
+def window_index(windows: list[tuple]) -> dict[str, list[tuple[int, int, int]]]:
+    """{chrom: [(start, end, column), ...]} in coordinate order."""
+    by: dict[str, list[tuple[int, int, int]]] = collections.defaultdict(list)
+    for j, (c, s, e) in enumerate(windows):
+        by[c].append((s, e, j))
+    for c in by:
+        by[c].sort()
+    return dict(by)
+
+
+def overlapping_columns(by_chrom, bed) -> list[int]:
+    """Columns of every window overlapping any interval in `bed`."""
+    cols: set[int] = set()
+    for chrom, spans in bed.items():
+        wins = by_chrom.get(chrom)
+        if not wins:
+            continue
+        starts = [w[0] for w in wins]
+        for a, b in spans:
+            i = max(np.searchsorted(starts, a) - 2, 0)
+            for s, e, j in wins[i:]:
+                if s >= b:
+                    break
+                if e > a:
+                    cols.add(j)
+    return sorted(cols)
+
+
+def classify_sample_qc(disp, max_disp: float, marginal_disp: float, outlier_z: float):
+    """Per-sample noise tier within ONE group: pass / marginal / noisy.
+
+    Mirrors genotype.py's coverage_qc, but computed from covscan's own dispersion so it needs no
+    gCNV. It earns its place: on IMMERSE Uganda the covscan false positives at CRT were 79%
+    hyperamplified against a 32% baseline, and excluding the noisiest ~30% took PPV from 57% to
+    76% while RAISING recall among the samples kept (86% -> 91%) -- the excluded positives were
+    ones that could not be called anyway. It also moved CRT from rank 46 to rank 2 in unsupervised
+    discovery.
+
+    ABSOLUTE threshold first, outlier rule second. A purely relative rule would call most of a
+    uniformly-noisy cohort "pass" (Uganda's median dispersion is itself high) and would exclude a
+    third of a clean cohort for no reason. The outlier arm then catches a sample far worse than its
+    own group even when it sits under the absolute bar.
+    """
+    med = float(np.median(disp))
+    spread = float(mad(disp))
+    z = (disp - med) / spread if spread > 0 else np.zeros_like(disp)
+    out = np.where(
+        (disp > max_disp) | (z > outlier_z), "noisy",
+        np.where(disp > marginal_disp, "marginal", "pass"),
+    )
+    return out.astype(object), z
+
+
+def classify_null_quality(n_ref: int, full: int, provisional: int) -> str:
+    """How much the group's null can be trusted: full / provisional / unusable.
+
+    From the subsample sweep on the global cohort, holding everything else fixed and varying only
+    cohort size: at 6 reference samples FP was 0.55 and every sample got a K13 call; at 22, 0.145;
+    at 62, 0.093; at 255+, 0.036. Recall barely moved (0.77-1.00) above n=50, so what a bigger
+    reference buys is specificity. Below ~25 the method is not degraded, it is meaningless.
+    """
+    if n_ref >= full:
+        return "full"
+    if n_ref >= provisional:
+        return "provisional"
+    return "unusable"
+
+
+def sample_dispersion(lr: np.ndarray, cols=None) -> np.ndarray:
+    """Per-sample spread about the CENTROID OF ITS OWN GROUP, over control windows.
+
+    Measured against the whole cohort this statistic reports library prep, not noise:
+    on the 5-prep global cohort prep membership explained 45% of its variance (53% when
+    restricted to control windows), which made the clean global cohort score noisier
+    (0.503) than the noisy sWGA one (0.357). Computed within a prep group instead, prep
+    explains 1-2%, the ordering inverts to the correct one (global 0.249 vs Uganda 0.335),
+    and agreement with gCNV median dCR rises from 0.68 to 0.77.
+
+    Callers must therefore pass one group at a time.
+    """
+    x = lr if cols is None else lr[:, cols]
+    return np.median(np.abs(x - np.median(x, axis=0)), axis=1)
+
+
+def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n: int):
+    """Boolean mask of samples clean enough to define the null, within one group.
+
+    Absolute threshold first so the same setting means the same thing across cohorts;
+    if that leaves too few (a uniformly noisy group), fall back to the cleanest
+    `min_frac`, floored at `min_n`.
+    """
+    n = len(disp)
+    ref = disp <= max_disp
+    # Fallback size when the absolute threshold admits too few. `min_n` is a floor only where the
+    # cohort can actually supply it -- taking min(min_n, n) instead made `want` == n on any cohort
+    # smaller than min_n, so the fallback selected EVERY sample and the null was built from the
+    # whole cohort, carriers and noisiest libraries included. On a 24-sample sWGA set that put all
+    # 24 in the reference set and nothing could deviate from it -- all three known CRT positives
+    # scored z=0.00. Below min_n the fraction governs and the caller is warned.
+    want = max(int(round(n * min_frac)), 1)
+    if min_n <= n:
+        want = max(want, min_n)
+    if ref.sum() < want:
+        ref = disp <= np.sort(disp)[want - 1]
+    return ref
+
+
+def stable_control_columns(lr, ref, cols, max_disp: float) -> list[int]:
+    """Keep control windows that are actually well behaved in THIS cohort."""
+    if not cols:
+        return []
+    d = mad(lr[ref][:, cols])
+    return [c for c, v in zip(cols, d) if v <= max_disp]
+
+
+def subtelomeric_integrity(lr, windows, base, terminal_bp: int = 70000) -> np.ndarray:
+    """Per-sample median log2 coverage over the terminal `terminal_bp` of core on each contig.
+
+    Separates a real subtelomeric deletion from a sample that has simply lost coverage at every
+    chromosome end. On the 602-sample global cohort, 14 samples called as hrp3 deletions sat at
+    -1.48 here against -0.31 for intact samples, while the two with a genuine 13-11++ (confirmed
+    by chr11 duplication) sat at -0.24 -- i.e. normal. Validated on lab strains: PfHB3, HB3-02,
+    HB3-UCSF and PfSD01 are all true hrp3 deletions and all score normally (-0.01 to -0.38).
+
+    The median ACROSS contigs is the point: a real event touches one or two chromosome ends, a
+    degraded library touches all of them, so the median moves only for the latter. Prep shifts it
+    (sWGA -0.49 vs WGS -0.26 on matched pairs), so judge it per group, not against a fixed cut.
+    """
+    by = window_index(windows)
+    per_contig = []
+    for _chrom, wins in by.items():
+        last = max(w[1] for w in wins)
+        cols = [w[2] for w in wins if w[1] > last - terminal_bp]
+        if cols:
+            per_contig.append(lr[:, cols].mean(axis=1) - base)
+    if not per_contig:
+        return np.zeros(lr.shape[0])
+    return np.median(np.vstack(per_contig), axis=0)
+
+
+def lag1_autocorr(lr: np.ndarray) -> np.ndarray:
+    """Per-sample lag-1 autocorrelation of the log2 coverage profile -- an sWGA detector.
+
+    Selective WGA primes at fixed motifs, so its coverage rises and falls in waves spanning many
+    windows and adjacent windows track each other; ordinary WGS coverage is closer to independent
+    between windows. On 7 matched pairs (same DNA, both preps) the separation is complete: sWGA
+    0.883-0.916 against 0.563-0.725 for the very same samples prepped as WGS.
+
+    It is a SHAPE statistic, so depth does not drive it: correlation with median depth across 94
+    samples is +0.069, and the extremes run the wrong way for a confound (82x sWGA libraries score
+    0.88-0.90 while 607-950x WGS libraries score 0.64-0.69).
+
+    Cross-checked against cohorts of known composition: IMMERSE Uganda (all sWGA) has every cluster
+    above 0.85; the global set (mixed) splits 3 clusters at 0.85-0.92 from 2 at 0.58-0.72.
+    """
+    a = lr[:, :-1]
+    b = lr[:, 1:]
+    am = a.mean(axis=1, keepdims=True)
+    bm = b.mean(axis=1, keepdims=True)
+    num = ((a - am) * (b - bm)).sum(axis=1)
+    den = np.sqrt(((a - am) ** 2).sum(axis=1) * ((b - bm) ** 2).sum(axis=1))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(den > 0, num / den, np.nan)
+
+
+def classify_coverage(median_autocorr: float, hi: float, lo: float) -> str:
+    """swga_like / uniform / unknown for ONE group.
+
+    Deliberately named for the PHENOTYPE, not the protocol. What is measured is how uniform the
+    coverage is; sWGA is the usual cause of a non-uniform profile but hybrid capture, a degraded
+    library or heavy duplication can look the same. Everything downstream keys on the phenotype
+    anyway -- uneven coverage is what swamps Delly's intra-chromosomal calls and flattens the
+    chr11 duplication ratio, whatever produced it.
+
+    Classified per GROUP rather than per sample: prep is a property of the batch, a group median is
+    robust to individual outliers, and the cohorting already exists. The band between `lo` and `hi`
+    is deliberate -- the observed gap runs 0.721 to 0.846, and a group landing inside it should be
+    reported as unknown rather than forced to a side.
+    """
+    if np.isnan(median_autocorr):
+        return "unknown"
+    if median_autocorr >= hi:
+        return "swga_like"
+    if median_autocorr <= lo:
+        return "uniform"
+    return "unknown"
+
+
+def svd_denoise(lr, ref, fit_cols, k: int):
+    """Remove the top-k shared sample-level components. Ported from MicrohaplotypeCNV::svd_denoise.
+
+    The components are fitted on CONTROL columns only and then projected out of every column, so a
+    recurrent CNV can never define a component and then be subtracted as one. That distinction is
+    the whole game: gCNV's learnable bias factors are fitted on all intervals, and at n=374 they
+    absorbed the recurrent CRT amplicon and erased it -- the failure this session spent a long time
+    diagnosing. Fitting on controls is structurally immune to that.
+
+    Computed from the Gram matrix (samples x samples) rather than a full SVD of samples x 41k
+    windows: with samples << windows the left singular vectors are the eigenvectors of X Xt, which
+    is a few hundred squared and effectively free. Keeps covscan's speed advantage over gCNV.
+    """
+    if k <= 0 or not fit_cols:
+        return lr
+    X = lr[:, fit_cols]
+    X = np.nan_to_num(X - np.median(X[ref], axis=0), nan=0.0, posinf=0.0, neginf=0.0)
+    g = X @ X.T
+    w, v = np.linalg.eigh(g)                      # ascending
+    kk = int(min(k, (w > 1e-9).sum()))
+    if kk <= 0:
+        return lr
+    U = v[:, -kk:]                                # orthonormal sample-space basis
+    R0 = np.nan_to_num(lr, nan=0.0, posinf=0.0, neginf=0.0)
+    return lr - U @ (U.T @ R0)
+
+
+def depth_null(values, depth, ref_mask, n_bin: int = 15, min_bin: int = 20):
+    """Depth-stratified null: interpolate centre and spread across log10-depth bins.
+
+    Ported from MicrohaplotypeCNV::depth_null. One null for a whole group is simultaneously too
+    strict for deep samples and too lenient for shallow ones, because the spread of a coverage
+    ratio narrows as depth rises. IMMERSE Uganda spans 57-464x and the global set 89-161x per
+    group, so a single centre/spread is being asked to describe both ends of a 8x depth range.
+
+    Falls back to a FLAT null when there are too few reference samples to say how the width varies
+    with depth -- the honest answer rather than a fitted curve through noise. Bins are quantiles of
+    log10 depth, each needing `min_bin` samples, and the result is linearly interpolated with
+    constant extrapolation beyond the outermost bin centres.
+    """
+    v = np.asarray(values, dtype=float)
+    d = np.asarray(depth, dtype=float)
+    ok = ref_mask & np.isfinite(v) & np.isfinite(d) & (d > 0)
+    if not ok.any():
+        raise ValueError("no reference sample has a finite value and depth")
+    ld = np.log10(d[ok])
+    rv = v[ok]
+
+    def flat():
+        m0, s0 = float(np.median(rv)), float(mad(rv))
+        return (lambda x: np.full(np.shape(x), m0),
+                lambda x: np.full(np.shape(x), s0), 1)
+
+    nb = max(1, min(int(n_bin), len(rv) // min_bin))
+    if nb < 2:
+        return flat()
+    edges = np.quantile(ld, np.linspace(0, 1, nb + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    idx = np.digitize(ld, edges[1:-1], right=True)
+    rows = []
+    for b in range(nb):
+        m = idx == b
+        if m.sum() < min_bin:
+            continue
+        rows.append((float(np.median(ld[m])), float(np.median(rv[m])), float(mad(rv[m]))))
+    # ties in depth can collapse the quantile breaks; interpolation needs two points
+    if len(rows) < 2:
+        return flat()
+    rows.sort()
+    xs = np.array([r[0] for r in rows])
+    med = np.array([r[1] for r in rows])
+    sd = np.array([r[2] for r in rows])
+    return (lambda x: np.interp(np.log10(np.clip(x, 1e-9, None)), xs, med),
+            lambda x: np.interp(np.log10(np.clip(x, 1e-9, None)), xs, sd),
+            len(rows))
+
+
+def z_for_locus(dup_sep: float, z_call: float, min_headroom: float = 1.5) -> float:
+    """Threshold for one locus, in null-SD units. Ported from MicrohaplotypeCNV::z_for_locus.
+
+    A true duplication sits `dup_sep` null-SDs above the null, so `z_call < dup_sep` is a hard
+    coherence constraint -- a threshold above the two-copy level cannot be met by a real event.
+    Use the default where there is headroom to spare, otherwise fall back to the midpoint
+    `dup_sep/2`, the maximum-likelihood boundary at that locus under equal priors.
+
+    This is what we reached for independently when a fixed z=6 gave PPV 93% on the clean global
+    cohort but only 67% on noisy Uganda: the threshold has to follow the separation the locus
+    actually has, not be set once for every cohort.
+    """
+    return z_call if z_call <= dup_sep - min_headroom else dup_sep / 2.0
+
+
+def call_two_sided(z, z_dup, z_call: float, z_below_dup: float = 2.0):
+    """dup / no_dup / ambiguous. Ported from MicrohaplotypeCNV's two-sided rule.
+
+    The two regions are NOT complementary -- they are disjoint only when dup_sep >= 5. Evaluating
+    them in order and taking the first match silently resolves every overlap toward "duplication",
+    which is what a binary call does. Anything satisfying neither is reported as ambiguous and
+    belongs in no numerator or denominator.
+    """
+    is_dup = (z >= z_call) & (z_dup > -z_below_dup)
+    is_neg = (z < z_call) & (z_dup <= -z_below_dup)
+    return np.where(is_dup, "dup", np.where(is_neg, "no_dup", "ambiguous"))
+
+
+def sliding_mean(x: np.ndarray, k: int) -> np.ndarray:
+    """Mean over every run of k consecutive columns (step 1)."""
+    if k <= 1:
+        return x
+    cs = np.cumsum(np.hstack([np.zeros((x.shape[0], 1)), x]), axis=1)
+    return (cs[:, k:] - cs[:, :-k]) / k
+
+
+def call_runs(z_row: np.ndarray, z_call: float, w_start, w_end, min_span: int):
+    """Yield (start_idx, end_idx_inclusive, direction, peak_z) for runs past +/-z_call.
+
+    The run requirement is a genomic SPAN, not a window count. Windows slide one tile at
+    a time, so neighbours share all but one tile of their data and are almost perfectly
+    correlated -- "10 consecutive windows above threshold" is nearly free and called
+    102k segments on 374 samples. Requiring the run to cover `min_span` bp instead means
+    it has to persist across genuinely new sequence.
+    """
+    for sign, name in ((1, "dup"), (-1, "del")):
+        hit = (z_row * sign) >= z_call
+        i = 0
+        n = len(hit)
+        while i < n:
+            if not hit[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < n and hit[j + 1]:
+                j += 1
+            if w_end[j] - w_start[i] >= min_span:
+                seg = z_row[i : j + 1]
+                yield i, j, name, float(seg.max() if sign > 0 else seg.min())
+            i = j + 1
+
+
+def scan(lr, windows, base, ref, disp, tiles, z_call, min_span):
+    """Per-contig sliding scan. Returns (segments, per-locus scorer).
+
+    segments: list of (sample_idx, chrom, start, end, direction, peak_z, n_windows)
+    """
+    by = window_index(windows)
+    ref_disp = float(np.median(disp[ref]))
+    scale = np.maximum(disp / ref_disp, 1.0) if ref_disp > 0 else np.ones_like(disp)
+    segments = []
+    zprofile = {}
+    for chrom, wins in by.items():
+        cols = [w[2] for w in wins]
+        if len(cols) < tiles:
+            continue
+        starts = np.array([w[0] for w in wins])
+        ends = np.array([w[1] for w in wins])
+        m = lr[:, cols] - base[:, None]
+        a = sliding_mean(m, tiles)
+        w_start = starts[: a.shape[1]]
+        w_end = ends[tiles - 1 : tiles - 1 + a.shape[1]]
+        # CENTRE from every sample, SPREAD from the reference samples only. Taking both
+        # from the reference set makes the null a portrait of whichever library prep is
+        # cleanest -- on IMMERSE the 94 cleanest are mostly one ID series, so every sample
+        # of the other series scored as variant wherever the two series differ, producing
+        # "CNVs" called in 380/374 samples. The cohort median is robust at CNV prevalences
+        # well below 50%; the reference MAD keeps noisy samples from inflating the spread.
+        centre = np.median(a, axis=0)
+        spread = mad(a[ref])
+        spread = np.where(spread <= 0, np.nan, spread)
+        # Quality-matched null (cf. MicrohaplotypeCNV depth_null): one global spread is
+        # simultaneously too tight for noisy samples and too loose for clean ones. A single
+        # clean-sample spread made every noisy sample exceed it genome-wide -- 176 segments
+        # per sample, with hotspots called in essentially every sample. Widen each sample's
+        # null in proportion to its own genome-wide dispersion.
+        z = (a - centre) / (spread[None, :] * scale[:, None])
+        zprofile[chrom] = (w_start, w_end, z)
+        for si in range(z.shape[0]):
+            row = np.nan_to_num(z[si], nan=0.0)
+            for i, j, direction, peak in call_runs(row, z_call, w_start, w_end, min_span):
+                segments.append((si, chrom, int(w_start[i]), int(w_end[j]),
+                                 direction, peak, j - i + 1))
+    return segments, zprofile
+
+
+def score_loci(segments, call_regions, n_samples):
+    """Per (sample, named region) call = does a called SEGMENT overlap the region.
+
+    Scoring a locus by a summary statistic over its whole call window does not work:
+    CRT's call window is 78.8 kb around a 42 kb event, so a median over the window is
+    diluted by the flanks (16% recall) while a peak over it is extreme for nearly every
+    sample (called dup AND del on 256/374). The segment caller already answers the right
+    question -- is there a coherent run here -- so the locus table just reads it off.
+    """
+    out = []
+    for name, chrom, a, b in call_regions:
+        best = {}
+        for si, sc, s0, e0, direction, peak, n in segments:
+            if sc != chrom or e0 <= a or s0 >= b:
+                continue
+            prev = best.get(si)
+            if prev is None or abs(peak) > abs(prev[1]):
+                ov = min(e0, b) - max(s0, a)
+                best[si] = (direction, peak, s0, e0, ov, n)
+        for si in range(n_samples):
+            hit = best.get(si)
+            if hit is None:
+                out.append((si, name, chrom, a, b, "no_call", 0.0, 0, 0, 0, 0))
+            else:
+                direction, peak, s0, e0, ov, n = hit
+                out.append((si, name, chrom, a, b, direction, peak, s0, e0, ov, n))
+    return out
+
+
+def read_manifest(fn, samples):
+    """cohort_manifest.tsv (sample<TAB>cohort) -> label per sample, 'all' when absent."""
+    if not fn:
+        return np.array(["all"] * len(samples))
+    lab = {}
+    with _open(fn) as fh:
+        hdr = fh.readline().rstrip("\n").split("\t")
+        ix = {k: i for i, k in enumerate(hdr)}
+        sc, cc = ix.get("sample", 0), ix.get("cohort", 1)
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > max(sc, cc):
+                lab[f[sc]] = f[cc]
+    return np.array([lab.get(s, "unassigned") for s in samples])
+
+
+def read_footprints(fn):
+    """breakpoints_tandem.tsv -> [(id, gene, chrom, start, end)] for rows with use=1.
+
+    The FOOTPRINT is first_breakpoint_start..second_breakpoint_end -- the span the event actually
+    duplicates. Scoring must aggregate over exactly this, because signal-to-noise scales with how
+    much of the real event you average: on the Uganda CRT dup the 42 kb footprint gives sep 6.34
+    and 86% recall, the 78.8 kb call window 2.58 and 24%, the 3 kb gene body 3.41 and 42%, and the
+    footprint padded by 20 kb 4.33 and 56%. Padding a mean is strictly harmful.
+    """
+    out = []
+    with _open(fn) as fh:
+        hdr = fh.readline().rstrip("\n").split("\t")
+        ix = {k: i for i, k in enumerate(hdr)}
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < len(hdr):
+                continue
+            if f[ix["use"]].strip() != "1":
+                continue
+            try:
+                a = int(f[ix["first_breakpoint_start"]])
+                b = int(f[ix["second_breakpoint_end"]])
+            except ValueError:
+                continue
+            out.append((f[ix["breakpoint_id"]], f[ix["target_gene"]], f[ix["chrom"]], a, b))
+    return out
+
+
+def aggregate_z(lr, by, base, ref, chrom, start, end, depth=None, weights=None,
+                depth_bins: int = 15, weight_cap: float = 2.0):
+    """Per-sample z of the mean log2 over [start,end), against the reference samples.
+
+    This is the sharp statistic. The sliding-window segment caller answers "is there a coherent
+    run here", which at a KNOWN locus is the weaker question -- a single 10 kb window has sep 2-5
+    where the whole-footprint mean has 6.3, and scoring loci by segment overlap cost 44 points of
+    recall (42% vs 86%) on identical inputs.
+
+    Two refinements ported from MicrohaplotypeCNV:
+
+    * `weights` -- combine windows by INFORMATION rather than flat-averaging them. A window with
+      little coverage carries a noisier estimate and should not count equally; weighting by depth
+      is the coverage analogue of their multi-probe combination. Matters most where a footprint has
+      few windows or uneven coverage across it, which is exactly where covscan is weakest
+      (hrp2/hrp3 have 3 core windows apiece).
+    * `depth` -- a DEPTH-STRATIFIED null (see depth_null). A single centre/spread per group is too
+      strict for deep samples and too lenient for shallow ones; these cohorts span 57-464x.
+
+    Both are optional so the un-refined behaviour stays reachable and comparable.
+    """
+    cols = [j for (s, e, j) in by.get(chrom, []) if e > start and s < end]
+    if not cols:
+        return None, 0, float("nan")
+    sub = lr[:, cols]
+    if weights is not None:
+        w = np.asarray(weights, dtype=float)[cols]
+        w = np.where(np.isfinite(w) & (w > 0), w, 0.0)
+        # CAP the weight. Weighting by raw depth lets the deepest windows dominate, and on an
+        # sWGA-like sample the deepest windows ARE the amplification peaks -- unweighted-by-cap
+        # depth weighting cost 7 points of recall on IMMERSE Uganda. Capping keeps the intended
+        # effect (a thinly-covered window should count for less) without letting a spike take over.
+        if weight_cap and w.any():
+            w = np.minimum(w, weight_cap * float(np.median(w[w > 0])))
+        v = (sub * w).sum(axis=1) / w.sum() if w.sum() > 0 else sub.mean(axis=1)
+    else:
+        v = sub.mean(axis=1)
+    v = v - base
+    if depth is not None:
+        med_f, sd_f, _nb = depth_null(v, depth, ref, n_bin=depth_bins)
+        centre = med_f(depth)
+        spread = sd_f(depth)
+        spread = np.where(np.isfinite(spread) & (spread > 0), spread, np.nan)
+        raw = float(np.nanmedian(spread))
+        return (v - centre) / spread, len(cols), raw
+    centre = np.median(v[ref])
+    spread = float(mad(v[ref]))
+    if spread <= 0:
+        return None, len(cols), float("nan")
+    return (v - centre) / spread, len(cols), spread
+
+
+def discover_footprints(segments, n_samples, direction="dup", bin_bp=1000,
+                        min_frac=0.05, join_bins=2, bounds_tol=10000, min_cluster=2):
+    """Cohort-level recurrence -> candidate footprints, WITHOUT knowing breakpoints up front.
+
+    Per-sample segment bounds are a poor footprint on their own: only ~half of carriers produce a
+    segment at all, and bounds sit ~half a window inside the truth (a window straddling a
+    breakpoint averages duplicated with non-duplicated sequence, so z falls before the edge).
+    Pooling fixes both.
+
+    A locus is NOT assumed to carry one event. MDR1 and plasmepsin routinely carry several distinct
+    breakpoints within a single cohort, and collapsing them to one consensus would smear the bounds
+    across their union and describe an event no sample actually has. So each recurrence run is
+    split into bound-clusters first (carriers whose segments start and end within `bounds_tol` of
+    each other) and a consensus emitted PER CLUSTER. CRT, which is near-homogeneous, simply yields
+    one cluster.
+
+    Consensus bounds come from the median of the cluster's members rather than their extremes,
+    which is robust to the one carrier whose segment ran long.
+    """
+    segs = [s for s in segments if s[4] == direction]
+    cov = collections.Counter()
+    for _si, chrom, a, b, _d, _pk, _n in segs:
+        for x in range(a // bin_bp, (b // bin_bp) + 1):
+            cov[(chrom, x)] += 1
+    floor = max(2, int(round(min_frac * n_samples)))
+    by_chrom = collections.defaultdict(list)
+    for (chrom, x), c in cov.items():
+        if c >= floor:
+            by_chrom[chrom].append((x, c))
+
+    regions = []
+    for chrom, v in by_chrom.items():
+        v.sort()
+        run = []
+        for x, c in v:
+            if run and x - run[-1][0] <= join_bins:
+                run.append((x, c))
+            else:
+                if run:
+                    regions.append((chrom, run[0][0] * bin_bp, (run[-1][0] + 1) * bin_bp,
+                                    max(c for _x, c in run)))
+                run = [(x, c)]
+        if run:
+            regions.append((chrom, run[0][0] * bin_bp, (run[-1][0] + 1) * bin_bp,
+                            max(c for _x, c in run)))
+
+    out = []
+    for chrom, ra, rb, peak in regions:
+        members = [(a, b) for _si, c, a, b, _d, _pk, _n in segs
+                   if c == chrom and b > ra and a < rb]
+        for cl in _cluster_bounds(members, bounds_tol):
+            if len(cl) < min_cluster:
+                continue
+            a = int(np.median([x[0] for x in cl]))
+            b = int(np.median([x[1] for x in cl]))
+            if b > a:
+                out.append((chrom, a, b, peak, len(cl)))
+    return out
+
+
+def _cluster_bounds(members, tol):
+    """Group segments whose start AND end agree within `tol` -- one group per distinct breakpoint."""
+    clusters = []
+    for a, b in sorted(members):
+        for cl in clusters:
+            ca = np.median([x[0] for x in cl])
+            cb = np.median([x[1] for x in cl])
+            if abs(a - ca) <= tol and abs(b - cb) <= tol:
+                cl.append((a, b))
+                break
+        else:
+            clusters.append([(a, b)])
+    return clusters
+
+
+def separation_score(z, z_call):
+    """How cleanly a candidate splits a subgroup off, with NO truth labels.
+
+    A real recurrent CNV is bimodal -- a subset well above threshold, everyone else tight at 0.
+    A recurrent artifact gives a continuum. Score = (median of the called subgroup) / (spread of
+    the rest), which is large only when both halves of that description hold.
+    """
+    hi = z >= z_call
+    if hi.sum() == 0 or hi.sum() == len(z):
+        return 0.0, int(hi.sum())
+    rest = z[~hi]
+    spread = mad(rest)
+    if spread <= 0:
+        spread = 1e-6
+    return float((np.median(z[hi]) - np.median(rest)) / spread), int(hi.sum())
+
+
+def classify_novelty(chrom, a, b, known, tol):
+    """known | novel_boundary | novel_locus for a discovered footprint.
+
+    The point of discovery is not to re-find what we already listed: a candidate that overlaps a
+    known footprint but bounds differently is the interesting case -- that is how a new breakpoint
+    at an already-known locus announces itself, which is exactly how the Uganda CRT event differed
+    from the catalogued ones.
+    """
+    best = None
+    for fid, gene, kc, ka, kb in known:
+        if kc != chrom or kb <= a or ka >= b:
+            continue
+        err = max(abs(ka - a), abs(kb - b))
+        if best is None or err < best[0]:
+            best = (err, fid, gene)
+    if best is None:
+        return "novel_locus", "", ""
+    err, fid, gene = best
+    return ("known" if err <= tol else "novel_boundary"), fid, gene
+
+
+def read_call_regions(fn):
+    """call_regions.tsv -> [(gene, chrom, call_start, call_end)]."""
+    out = []
+    with _open(fn) as fh:
+        hdr = fh.readline().rstrip("\n").split("\t")
+        ix = {k: i for i, k in enumerate(hdr)}
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if not f or not f[0]:
+                continue
+            out.append((f[ix["gene"]], f[ix["chrom"]],
+                        int(f[ix["call_start"]]), int(f[ix["call_end"]])))
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--regions", nargs="+", required=True,
+                   help="mosdepth *.regions.bed.gz over the covscan windows (dir, glob, or files)")
+    p.add_argument("--control-bed", required=True,
+                   help="control regions (assets/covscan_control_regions.bed or your own)")
+    p.add_argument("--call-regions", help="call_regions.tsv (kept for compatibility)")
+    p.add_argument("--footprints",
+                   help="breakpoints_tandem.tsv -- event spans to score by aggregate. Scoring a "
+                        "locus by its call window or gene body instead costs 40-60 points of "
+                        "recall; the footprint is what the event actually duplicates.")
+    p.add_argument("--discover", action="store_true",
+                   help="also derive recurrent footprints from the cohort itself and rank them by "
+                        "how cleanly they split a subgroup off, so a NEW breakpoint at a known "
+                        "locus (or a wholly new locus) surfaces without being catalogued first")
+    p.add_argument("--discover-bin", type=int, default=1000)
+    p.add_argument("--discover-bounds-tol", type=int, default=10000,
+                   help="bp within which two carriers' segment bounds count as the SAME breakpoint. "
+                        "A locus can carry several distinct events in one cohort (MDR1, plasmepsin); "
+                        "merging them would describe a span no sample actually has.")
+    p.add_argument("--discover-min-frac", type=float, default=0.05,
+                   help="a bin must carry a segment in this fraction of samples to seed a candidate")
+    p.add_argument("--novel-tol", type=int, default=15000,
+                   help="bp a discovered bound may differ from a catalogued one and still count as "
+                        "the same event; beyond it the candidate is flagged novel_boundary")
+    p.add_argument("--tiles", type=int, default=20, help="windows per sliding window")
+    p.add_argument("--z-call", type=float, default=4.0, help="|z| threshold")
+    p.add_argument("--min-span", type=int, default=20000,
+                   help="bp a supra-threshold run must cover to be called (>= ~2x the "
+                        "sliding-window width; window count is not a useful unit because "
+                        "step-1 windows are near-perfectly correlated)")
+    p.add_argument("--ref-max-disp", type=float, default=0.22,
+                   help="per-sample dispersion above which a sample cannot define the null")
+    p.add_argument("--ref-min-frac", type=float, default=0.25)
+    p.add_argument("--ref-min-n", type=int, default=50)
+    p.add_argument("--fine-tiles", type=int, default=8,
+                   help="windows per sliding window for the targeted call-region pass")
+    p.add_argument("--fine-min-span", type=int, default=6000)
+    p.add_argument("--fine-pad", type=int, default=20000,
+                   help="bp of padding around each call region for the fine pass")
+    p.add_argument("--cohort-manifest",
+                   help="cohort_manifest.tsv (sample<TAB>cohort) from pf_cnv.cluster. Nulls are "
+                        "built per group; without it the whole cohort is one group, which is "
+                        "only safe when every sample shares a library prep.")
+    p.add_argument("--min-group-n", type=int, default=20,
+                   help="groups smaller than this are pooled together")
+    p.add_argument("--control-max-disp", type=float, default=0.25,
+                   help="drop control windows noisier than this IN THIS COHORT")
+    # Per-sample noise gate. Absolute first so it means the same thing across cohorts and a clean
+    # cohort loses nobody; the outlier arm catches a sample far worse than its own group.
+    # Ported from MicrohaplotypeCNV. Both default ON: a single null per group is too strict for
+    # deep samples and too lenient for shallow ones, and flat-averaging windows ignores that a
+    # thinly-covered window carries a noisier estimate.
+    p.add_argument("--no-depth-null", dest="depth_null", action="store_false",
+                   help="use one centre/spread per group instead of a depth-stratified null")
+    # OFF by default on the evidence: weighting cost 4 points of recall on Uganda (91% -> 87%)
+    # for ~1 point of FP, capped or not. In a hyperamplified sample the deepest windows ARE the
+    # amplification peaks, so depth weighting weights the artifact. Revisit on a cohort with real
+    # depth heterogeneity -- Uganda's windows are uniformly well covered (median 170x).
+    p.add_argument("--depth-weight", dest="depth_weight", action="store_true",
+                   help="weight footprint windows by depth instead of averaging flat")
+    p.add_argument("--depth-weight-cap", type=float, default=2.0,
+                   help="cap each window's weight at this multiple of the footprint's median "
+                        "window depth; 0 disables the cap (raw depth weighting)")
+    p.add_argument("--svd-mode", choices=("auto", "always", "never"), default="auto",
+                   help="auto = denoise only groups whose coverage_class is 'uniform'. The effect "
+                        "flips sign with coverage evenness: +11 points of recall on clean groups, "
+                        "FP 8%%->38%% on an sWGA cohort.")
+    p.add_argument("--svd-k", type=int, default=5,
+                   help="remove this many shared sample-level components, fitted on CONTROL "
+                        "windows only so a recurrent CNV cannot define a component and then be "
+                        "subtracted as one. 0 = off.")
+    p.add_argument("--depth-bins", type=int, default=15,
+                   help="log10-depth quantile bins for the null (falls back to flat if too few "
+                        "reference samples per bin)")
+    # OFF by default: the empirical level is the median z of samples above z_call, which on a
+    # clean cohort is contaminated by the very false positives the ambiguous zone excludes -- it
+    # dragged global PPV from 100% to 64%. The theoretical level is self-consistent and gave the
+    # best operating point measured anywhere (72% recall, 0.0% FP, PPV 100%).
+    p.add_argument("--empirical-dup-level", dest="empirical_dup_level", action="store_true",
+                   help="set the dup level from the median z of elevated samples rather than "
+                        "dup_l2r / null spread")
+    p.add_argument("--dup-level-min-n", type=int, default=10,
+                   help="elevated samples needed before the empirical dup level is trusted")
+    p.add_argument("--dup-l2r", type=float, default=0.9,
+                   help="expected log2 ratio of the event, used for dup_sep and hence the per-locus "
+                        "threshold. 0.9 is a 1->2 copy change; raise it where amplifications are "
+                        "commonly multi-copy (MDR1 positives sit nearer 3 copies).")
+    p.add_argument("--z-below-dup", type=float, default=2.0,
+                   help="a sample is a confident NEGATIVE only if it also sits this far below the "
+                        "two-copy level; between the two bands it is reported ambiguous")
+    p.add_argument("--min-headroom", type=float, default=1.5,
+                   help="headroom below dup_sep required before z_call is used as-is; otherwise "
+                        "the locus threshold falls back to dup_sep/2")
+    p.add_argument("--qc-max-disp", type=float, default=0.45,
+                   help="dispersion above this = 'noisy' (its calls are flagged, never deleted)")
+    p.add_argument("--qc-marginal-disp", type=float, default=0.35)
+    p.add_argument("--qc-outlier-z", type=float, default=4.0,
+                   help="also 'noisy' if this many MADs above the group's own median dispersion")
+    # Group null quality, from the subsample sweep (FP 0.55 at 6 reference samples, 0.09 at 62,
+    # 0.036 at 255+; recall flat above n=50, so what a bigger reference buys is specificity).
+    p.add_argument("--null-full-n", type=int, default=100,
+                   help="reference samples needed before a group's calls carry full weight")
+    p.add_argument("--null-provisional-n", type=int, default=25,
+                   help="below this the group's null is not meaningful and calls are 'unusable'")
+    p.add_argument("--swga-autocorr-hi", type=float, default=0.80,
+                   help="group median lag-1 autocorrelation at or above this = sWGA")
+    p.add_argument("--swga-autocorr-lo", type=float, default=0.75,
+                   help="at or below this = not sWGA; between the two = unknown")
+    p.add_argument("--subtelo-terminal-bp", type=int, default=70000,
+                   help="bp at each contig's core terminus used for the integrity metric")
+    p.add_argument("--subtelo-z-degraded", type=float, default=3.0,
+                   help="subtelo_z at or below -this flags the sample's subtelomeres as degraded")
+    p.add_argument("--min-callable-frac", type=float, default=0.9)
+    p.add_argument("--min-window-depth", type=float, default=1.0)
+    p.add_argument("--out-prefix", default="covscan")
+    p.add_argument("--emit-windows", action="store_true",
+                   help="also write the full per-sample z track (large)")
+    args = p.parse_args(argv)
+
+    files: list[str] = []
+    for r in args.regions:
+        pth = Path(r)
+        if pth.is_dir():
+            files += [str(x) for x in sorted(pth.glob("*.regions.bed.gz"))]
+        elif any(ch in r for ch in "*?["):
+            files += [str(x) for x in sorted(Path().glob(r))]
+        else:
+            files.append(r)
+    if not files:
+        p.error("no region files found")
+
+    samples, windows, matrix = build_matrix(files, args.min_callable_frac, args.min_window_depth)
+    lr = normalise(matrix)
+    # kept from the raw counts: per-sample depth drives the depth-stratified null, per-window mean
+    # depth weights the footprint aggregate by information rather than averaging windows flat
+    sample_depth = np.median(matrix, axis=1)
+    window_depth = matrix.mean(axis=0)
+    print(f"covscan: {len(samples)} samples x {len(windows)} windows", file=sys.stderr)
+
+    by = window_index(windows)
+    ctrl_all = overlapping_columns(by, read_bed(args.control_bed))
+    if not ctrl_all:
+        print("covscan: no control windows overlap the window set -- check --control-bed",
+              file=sys.stderr)
+        return 1
+
+    # Everything below is computed WITHIN a prep group. Coverage bias is a property of the
+    # library prep, so a cohort mixing preps (the global set mixes WGA and sWGA) has no
+    # single meaningful null -- pooling made prep membership the dominant signal and the
+    # scan fired on it. Groups come from the clustering manifest; absent one, a single group.
+    groups = read_manifest(args.cohort_manifest, samples)
+    sizes = collections.Counter(groups)
+    small = {g for g, n in sizes.items() if n < args.min_group_n}
+    if small:
+        print(f"covscan: pooling {len(small)} group(s) below --min-group-n "
+              f"({', '.join(sorted(small))})", file=sys.stderr)
+        groups = np.array(["pooled" if g in small else g for g in groups])
+
+    disp = np.zeros(len(samples))
+    sample_qc = np.array(["unknown"] * len(samples), dtype=object)
+    disp_z = np.zeros(len(samples))
+    null_quality = np.array(["unknown"] * len(samples), dtype=object)
+    n_ref_of = np.zeros(len(samples), dtype=int)
+    autocorr = lag1_autocorr(lr)
+    covclass = np.array(["unknown"] * len(samples), dtype=object)
+    subtelo = np.zeros(len(samples))
+    subtelo_z = np.zeros(len(samples))
+    ref = np.zeros(len(samples), dtype=bool)
+    segments = []
+    fine_segments = []
+    # per-group (row indices, control baseline, reference mask) -- the footprint aggregate and the
+    # discovery pass both re-score spans against the SAME per-group null the scan used
+    group_state = {}
+    wrote_windows = False
+
+    # columns for the fine pass: call regions plus a pad, so a run has room to develop
+    fine_cols, fine_windows = [], []
+    if args.call_regions:
+        creg = read_call_regions(args.call_regions)
+        pad = args.fine_pad
+        fbed = collections.defaultdict(list)
+        for _n, chrom, a, b in creg:
+            fbed[chrom].append((max(a - pad, 0), b + pad))
+        fine_cols = overlapping_columns(by, dict(fbed))
+        fine_windows = [windows[c] for c in fine_cols]
+        print(f"covscan: fine pass over {len(fine_cols)} windows "
+              f"({len(creg)} call regions +/-{pad} bp)", file=sys.stderr)
+    for g in sorted(set(groups)):
+        gi = np.where(groups == g)[0]
+        if len(gi) < 3:
+            print(f"covscan: group {g} has {len(gi)} sample(s) -- skipped", file=sys.stderr)
+            continue
+        sub = lr[gi]
+        d = sample_dispersion(sub, ctrl_all)
+        r = reference_samples(d, args.ref_max_disp, args.ref_min_frac, args.ref_min_n)
+        if len(gi) < args.ref_min_n:
+            print(f"covscan: WARNING group {g} has {len(gi)} samples (< --ref-min-n "
+                  f"{args.ref_min_n}); its null rests on {int(r.sum())} reference sample(s) and "
+                  f"calls in this group should be treated as provisional", file=sys.stderr)
+        disp[gi] = d
+        ref[gi] = r
+        q, zq = classify_sample_qc(d, args.qc_max_disp, args.qc_marginal_disp, args.qc_outlier_z)
+        sample_qc[gi] = q
+        disp_z[gi] = zq
+        nq = classify_null_quality(int(r.sum()), args.null_full_n, args.null_provisional_n)
+        null_quality[gi] = nq
+        n_ref_of[gi] = int(r.sum())
+        print(f"covscan: group {g}: null_quality={nq} (reference={int(r.sum())}); "
+              f"sample QC pass={int((q=='pass').sum())} marginal={int((q=='marginal').sum())} "
+              f"noisy={int((q=='noisy').sum())}", file=sys.stderr)
+        ctrl = stable_control_columns(sub, r, ctrl_all, args.control_max_disp)
+        if not ctrl:
+            print(f"covscan: group {g}: no control windows survived "
+                  f"--control-max-disp -- skipped", file=sys.stderr)
+            continue
+        print(f"covscan: group {g}: n={len(gi)} reference={int(r.sum())} "
+              f"control_windows={len(ctrl)}/{len(ctrl_all)}", file=sys.stderr)
+        # ORDER MATTERS, and follows MicrohaplotypeCNV: centre on the control baseline FIRST,
+        # then denoise, then score. Denoising before centring double-corrects -- once the
+        # components fitted on the control windows are removed, the control aggregate is ~0 by
+        # construction, so subtracting it again injects noise (that mistake took CRT FP from
+        # 8% to 24% on Uganda). `corr` is the baseline-corrected, optionally denoised matrix;
+        # everything downstream scores against it with a zero baseline.
+        base = sub[:, ctrl].mean(axis=1)
+        corr = sub - base[:, None]
+        # SVD is gated on the group's COVERAGE CLASS, because its effect flips sign with it: on
+        # clean groups removing shared components lifted CRT recall 68% -> 79% at unchanged 0% FP,
+        # while on the all-sWGA cohort it took FP from 8% to 38%. The mechanism is that denoising
+        # tightens the reference spread; where the removed components are shared prep structure
+        # that is legitimate, but where they are per-sample sWGA spikes the target regions keep
+        # noise the null has shed and every z inflates.
+        gp = classify_coverage(float(np.nanmedian(autocorr[gi])),
+                               args.swga_autocorr_hi, args.swga_autocorr_lo)
+        covclass[gi] = gp
+        use_svd = args.svd_k > 0 and (
+            args.svd_mode == "always" or (args.svd_mode == "auto" and gp == "uniform"))
+        if use_svd:
+            corr = svd_denoise(corr, r, ctrl, args.svd_k)
+        zero = np.zeros(len(gi))
+        group_state[g] = (gi, corr, zero, r)
+        st = subtelomeric_integrity(sub, windows, base, args.subtelo_terminal_bp)
+        subtelo[gi] = st
+        print(f"covscan: group {g}: median lag-1 autocorr "
+              f"{np.nanmedian(autocorr[gi]):.3f} -> coverage_class {gp}"
+              f"{'; SVD applied' if use_svd else ''}", file=sys.stderr)
+        st_c, st_s = np.median(st[r]), mad(st[r])
+        subtelo_z[gi] = (st - st_c) / st_s if st_s > 0 else 0.0
+
+        # PASS 1 -- coarse genome-wide discovery. Wide windows make the null tight and the
+        # run requirement expensive, which is where specificity lives (global FP <1%).
+        segs, zprof = scan(corr, windows, zero, r, d, args.tiles, args.z_call, args.min_span)
+        for si, chrom, a, b, direction, peak, n in segs:
+            segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
+
+        # PASS 2 -- fine targeted rescan over the call regions only. One window size cannot
+        # serve both: at tiles=20 CRT recall is 68% and GCH1 3%, at tiles=8 they are 86% and
+        # 24%, but the fine setting costs genome-wide specificity. Restricting the fine pass
+        # to known loci buys the recall without paying for it everywhere.
+        if fine_cols:
+            segs_f, _ = scan(corr[:, fine_cols], fine_windows, zero, r, d,
+                             args.fine_tiles, args.z_call, args.fine_min_span)
+            for si, chrom, a, b, direction, peak, n in segs_f:
+                fine_segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
+        if args.emit_windows:
+            mode = "wt" if not wrote_windows else "at"
+            with gzip.open(f"{args.out_prefix}_windows.tsv.gz", mode) as fo:
+                if not wrote_windows:
+                    fo.write("sample\tcohort\tchrom\tstart\tend\tz\n")
+                    wrote_windows = True
+                for chrom, (ws, we, z) in zprof.items():
+                    for si in range(z.shape[0]):
+                        for k in range(z.shape[1]):
+                            if not np.isnan(z[si, k]):
+                                fo.write(f"{samples[gi[si]]}\t{g}\t{chrom}\t{ws[k]}"
+                                         f"\t{we[k]}\t{z[si, k]:.3f}\n")
+
+    with open(f"{args.out_prefix}_segments.bed", "w") as fo:
+        for si, chrom, a, b, direction, peak, n in sorted(
+            segments, key=lambda r: (samples[r[0]], r[1], r[2])
+        ):
+            fo.write(f"{chrom}\t{a}\t{b}\t{samples[si]}|{direction}|z={peak:.1f}|n={n}\t"
+                     f"{min(int(abs(peak) * 100), 1000)}\t+\n")
+
+    with open(f"{args.out_prefix}_samples.tsv", "w") as fo:
+        fo.write("sample\tcohort\tdispersion\tdispersion_z\tis_reference\tcovscan_qc"
+                 "\tn_reference\tnull_quality\tlag1_autocorr\tcoverage_class"
+                 "\tsubtelo_integrity\tsubtelo_z"
+                 "\tsubtelo_degraded\tn_dup_segments\tn_del_segments\n")
+        nd = collections.Counter((s[0], s[4]) for s in segments)
+        for i, s in enumerate(samples):
+            # flagged, never dropped: a degraded subtelomere makes hrp-locus calls untrustworthy
+            # but says nothing about the rest of the genome
+            degraded = int(subtelo_z[i] <= -args.subtelo_z_degraded)
+            fo.write(f"{s}\t{groups[i]}\t{disp[i]:.4f}\t{disp_z[i]:.2f}\t{int(ref[i])}\t"
+                     f"{sample_qc[i]}\t{n_ref_of[i]}\t{null_quality[i]}\t"
+                     f"{autocorr[i]:.4f}\t{covclass[i]}\t{subtelo[i]:.4f}\t"
+                     f"{subtelo_z[i]:.2f}\t{degraded}\t"
+                     f"{nd.get((i, 'dup'), 0)}\t{nd.get((i, 'del'), 0)}\n")
+
+    # Emitted in exactly the shape pf_cnv.delbreak --prep-manifest expects, so the label can be
+    # produced automatically instead of supplied by hand ("swga_like" still matches the default
+    # --swga-prep-pattern substring). An explicitly supplied manifest still wins downstream.
+    with open(f"{args.out_prefix}_coverage_class.tsv", "w") as fo:
+        fo.write("sample\tcoverage_class\n")
+        for i, s in enumerate(samples):
+            fo.write(f"{s}\t{covclass[i]}\n")
+
+    # ---- per-locus scoring by FOOTPRINT AGGREGATE (not segment overlap) --------------------
+    idx_of = {s: i for i, s in enumerate(samples)}
+    known = read_footprints(args.footprints) if args.footprints else []
+    if known:
+        wi = window_index(windows)
+        rows = []
+        for g, (gi, corr, zero, r) in group_state.items():
+            for fid, gene, chrom, a, b in known:
+                z, nw, raw_sd = aggregate_z(corr, wi, zero, r, chrom, a, b,
+                                    depth=sample_depth[gi] if args.depth_null else None,
+                                    weights=window_depth if args.depth_weight else None,
+                                    depth_bins=args.depth_bins,
+                                    weight_cap=args.depth_weight_cap)
+                if z is None:
+                    continue
+                for k, si in enumerate(gi):
+                    rows.append((samples[si], g, gene, fid, chrom, a, b, nw, float(z[k]), raw_sd))
+        # One row per (sample, gene): that sample's BEST-scoring catalogued footprint. Chosen per
+        # sample, not per cohort, because a locus can carry several distinct breakpoints within one
+        # cohort (MDR1 and plasmepsin routinely do; CRT is the homogeneous exception) -- so the
+        # winning span has to be a per-sample question, mirroring how amplicon.py ranks candidates.
+        best = {}
+        for r_ in rows:
+            key = (r_[0], r_[2])
+            if key not in best or abs(r_[8]) > abs(best[key][8]):
+                best[key] = r_
+        # dup_sep per footprint, and from it the threshold this locus can actually support.
+        # A fixed z does not transfer: z=6 gave PPV 93% on the clean global cohort and 67% on
+        # noisy Uganda, because separation differs. dup_l2r is EXPLICIT rather than assumed --
+        # hardcoding a 2-copy change is what made my dup_sep 5x wrong on MDR1, where the real
+        # amplifications sit near 3 copies.
+        # dup_sep = expected duplication signal / null spread, both in log2 units. dup_l2r is an
+        # EXPLICIT parameter, not an assumption baked in: hardcoding a 1->2 copy change (0.9) is
+        # what made my dup_sep 5x wrong on MDR1, whose amplifications commonly sit near 3 copies.
+        sep_of, zcall_of = {}, {}
+        for fid in {r_[3] for r_ in rows}:
+            zs_ = np.array([r_[8] for r_ in rows if r_[3] == fid], dtype=float)
+            sds = [r_[9] for r_ in rows if r_[3] == fid and np.isfinite(r_[9])]
+            raw = float(np.median(sds)) if sds else float("nan")
+            theo = args.dup_l2r / raw if raw and np.isfinite(raw) and raw > 0 else float("inf")
+            # EMPIRICAL dup level: where the elevated samples actually sit, not where a clean
+            # 1->2 copy change says they should. The theoretical level (dup_l2r / null spread)
+            # reaches 17-42 on a cohort with a tight null, while real carriers sit at z 6-10 --
+            # attenuated by subclonality, mixed infection and a footprint wider than the event --
+            # so the two-sided rule filed 127-160 true carriers as ambiguous. Needs enough
+            # elevated samples to mean anything; below that, fall back to the theoretical level.
+            hi = zs_[np.isfinite(zs_) & (zs_ >= args.z_call)]
+            emp = float(np.median(hi)) if len(hi) >= args.dup_level_min_n else float("nan")
+            ds = emp if (args.empirical_dup_level and np.isfinite(emp)) else theo
+            sep_of[fid] = ds
+            zcall_of[fid] = z_for_locus(ds, args.z_call, args.min_headroom)
+        with open(f"{args.out_prefix}_loci.tsv", "w") as fo:
+            fo.write("sample\tcohort\tgene\tfootprint_id\tchrom\tstart\tend\tn_windows"
+                     "\tz\tdup_sep\tz_used\tcall\tcovscan_qc\tnull_quality\tn_reference\n")
+            for (s, gene), r_ in sorted(best.items()):
+                fid = r_[3]
+                zc = zcall_of.get(fid, args.z_call)
+                z = r_[8]
+                # two-sided: a confident negative must ALSO sit below the two-copy level, or the
+                # sample is ambiguous. Taking the first matching branch instead silently resolves
+                # every overlap toward "duplication".
+                z_dup = z - sep_of.get(fid, args.z_call)
+                if z >= zc and z_dup > -args.z_below_dup:
+                    call = "dup"
+                elif z <= -zc and (-z) - sep_of.get(fid, args.z_call) > -args.z_below_dup:
+                    call = "del"
+                elif abs(z) < zc and (abs(z) - sep_of.get(fid, args.z_call)) <= -args.z_below_dup:
+                    call = "no_call"
+                else:
+                    call = "ambiguous"
+                si_ = idx_of[s]
+                fo.write(f"{s}\t{r_[1]}\t{gene}\t{fid}\t{r_[4]}\t{r_[5]}\t{r_[6]}\t"
+                         f"{r_[7]}\t{z:.2f}\t{sep_of.get(fid, float('nan')):.2f}\t{zc:.2f}\t"
+                         f"{call}\t{sample_qc[si_]}\t{null_quality[si_]}\t{n_ref_of[si_]}\n")
+
+    # ---- unsupervised discovery ------------------------------------------------------------
+    if args.discover:
+        wi = window_index(windows)
+        disc = []
+        for direction in ("dup", "del"):
+            for chrom, a, b, peak, ncl in discover_footprints(
+                segments, len(samples), direction=direction,
+                bin_bp=args.discover_bin, min_frac=args.discover_min_frac,
+                bounds_tol=args.discover_bounds_tol
+            ):
+                zs = np.full(len(samples), np.nan)
+                nw = 0
+                for g, (gi, corr, zero, r) in group_state.items():
+                    z, nw, _sd = aggregate_z(corr, wi, zero, r, chrom, a, b,
+                                        depth=sample_depth[gi] if args.depth_null else None,
+                                        weights=window_depth if args.depth_weight else None,
+                                        depth_bins=args.depth_bins,
+                                        weight_cap=args.depth_weight_cap)
+                    if z is not None:
+                        zs[gi] = z
+                ok = ~np.isnan(zs)
+                if not ok.any():
+                    continue
+                signed = zs if direction == "dup" else -zs
+                sep, ncar = separation_score(signed[ok], args.z_call)
+                cls, fid, gene = classify_novelty(chrom, a, b, known, args.novel_tol)
+                disc.append((chrom, a, b, direction, peak, ncl, ncar, sep, cls, fid, gene, nw))
+        disc.sort(key=lambda r_: -r_[7])
+        with open(f"{args.out_prefix}_discovered.tsv", "w") as fo:
+            fo.write("chrom\tstart\tend\tdirection\tpeak_recurrence\tn_in_cluster"
+                     "\tn_carriers\tseparation\tnovelty\tnearest_footprint\tgene"
+                     "\tn_windows\n")
+            for d in disc:
+                fo.write("\t".join(f"{x:.2f}" if isinstance(x, float) else str(x)
+                                    for x in d) + "\n")
+        nn = sum(1 for d in disc if d[8] != "known")
+        print(f"covscan: {len(disc)} recurrent footprints discovered "
+              f"({nn} not matching a catalogued span)", file=sys.stderr)
+
+    print(f"covscan: {len(segments)} segments over "
+          f"{len({s[0] for s in segments})} samples", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

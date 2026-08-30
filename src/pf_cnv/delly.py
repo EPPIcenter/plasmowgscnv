@@ -273,6 +273,49 @@ def collate(args: argparse.Namespace) -> int:
         summ_rows.extend(rows)
     summ_rows.sort(key=lambda r: r[0] if r else "")
 
+    # ---- prep-aware trust scope -------------------------------------------------------------
+    # Delly's signal differs fundamentally by library prep. On sWGA (phi29) the discordant/split
+    # signal is swamped by inverted chimeras -- intra-chromosomal DUP/INV are dominated by
+    # artefact -- while inter-chromosomal BND survive, because a single local chimera cannot
+    # produce one. So on sWGA only translocations are trustworthy; on regular WGA the full
+    # trusted-event set is.
+    #
+    # Two INDEPENDENT sWGA detectors feed this: the prep label (covscan's coverage-shape
+    # autocorrelation) and this line's own INV-flood flag. They are derived from different data,
+    # so their agreement is informative -- a disagreement is recorded rather than silently
+    # resolved, since a floody NON-sWGA library trips the INV flag legitimately.
+    cov_of: dict[str, str] = {}
+    if getattr(args, "prep_manifest", None):
+        with open(args.prep_manifest) as fh:
+            first = fh.readline().rstrip("\n").split("\t")
+            if len(first) >= 2 and first[0] != "sample":
+                cov_of[first[0]] = first[1]
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 2:
+                    cov_of[f[0]] = f[1]
+    if summ_header:
+        i_s = summ_header.index("sample")
+        i_f = summ_header.index("swga_artifact_flag")
+        for r in summ_rows:
+            cov = cov_of.get(r[i_s], "unknown")
+            flagged = r[i_f] == "1"
+            # keyed on the coverage PHENOTYPE, not an asserted protocol: an uneven library is
+            # untrustworthy for intra-chromosomal SV whether sWGA, hybrid capture or degradation
+            # produced it
+            uneven = cov == "swga_like"
+            # the flag alone also restricts scope: a degraded library is untrustworthy whatever
+            # its prep, which is why the flag was built to catch low-quality non-sWGA too
+            scope = "translocations_only" if (uneven or flagged) else "all_sv_types"
+            if cov == "unknown":
+                agree = "no_coverage_label"
+            elif uneven == flagged:
+                agree = "agree"
+            else:
+                agree = "disagree_uneven_flag_clean" if uneven else "disagree_uniform_flag_flood"
+            r.extend([cov, scope, agree])
+        summ_header = summ_header + ["coverage_class", "trusted_scope", "detector_agreement"]
+
     # ---- cross-sample recurrence over trusted BND/INV breakends (pon-style) ----
     # A breakend locus that recurs across many samples is a shared chimera / collapsed-paralog
     # mapping artifact, not an independent per-sample translocation. Bin each breakend to
@@ -324,6 +367,13 @@ def collate(args: argparse.Namespace) -> int:
                 fh.write(f"{svtype}\t{chrom}\t{binid * pad}\t{(binid + 1) * pad}\t{len(s)}\t{frac:.3f}\n")
 
     n_flagged = sum(1 for r in summ_rows if summ_header and r[summ_header.index("swga_artifact_flag")] == "1")
+    if summ_header and "trusted_scope" in summ_header:
+        i_sc = summ_header.index("trusted_scope")
+        i_ag = summ_header.index("detector_agreement")
+        n_tx = sum(1 for r in summ_rows if r[i_sc] == "translocations_only")
+        n_dis = sum(1 for r in summ_rows if r[i_ag].startswith("disagree"))
+        print(f"delly collate: {n_tx}/{len(summ_rows)} samples restricted to translocations only"
+              f"; {n_dis} prep/INV-flag disagreement(s)", file=sys.stderr)
     print(
         f"delly collate: {len(summ_rows)} samples ({n_flagged} flagged sWGA-artifact), "
         f"{len(recurrent_loci)} recurrent breakend loci "
@@ -370,6 +420,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="bin breakends to this many bp when testing recurrence")
     c.add_argument("--max-recurrence-frac", type=float, default=0.5, dest="max_recurrence_frac",
                    help="locus recurring in >= this frac of samples is a shared artifact")
+    c.add_argument("--prep-manifest", dest="prep_manifest",
+                   help="OPTIONAL sample<TAB>class TSV (e.g. covscan_coverage_class.tsv). Sets "
+                        "trusted_scope: swga_like samples are restricted to translocations, because "
+                        "phi29 chimeras swamp intra-chromosomal DUP/INV but cannot produce an "
+                        "inter-chromosomal BND. Without it every sample is scoped by this line's "
+                        "own INV-flood flag alone.")
     c.add_argument("--out-summary", required=True, dest="out_summary")
     c.add_argument("--out-recurrent", required=True, dest="out_recurrent")
     c.set_defaults(func=collate)

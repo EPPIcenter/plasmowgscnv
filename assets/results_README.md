@@ -57,6 +57,7 @@ cannot be merged.
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
+| `delbreak/` | hrp2/hrp3 deletion breakpoints | `delbreak.tsv` (one row per sample × gene: `deletion_present`, `deletion_type`, `breakpoint_region`) — integrate's deletion line, published so a results dir can be re-integrated without the BAMs |
 | `delbreak/` | hrp2/hrp3 deletions | folded into `integrate/` (mechanism-driven, not published standalone) |
 | `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv`; `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
 | `blocks/` | — | one BED6 track per line on a common coordinate system: `gcnv/gcnv_blocks.bed`, `het/het_blocks.bed`, `naivecov/naivecov_blocks.bed`, `delly/delly_blocks.bed` (intersect/plot together). See the score note below. |
@@ -68,7 +69,7 @@ labelled in the `name` column (column 4) so its meaning is always explicit:
 | track | score = | name carries |
 |---|---|---|
 | `blocks/gcnv/gcnv_blocks.bed` | segment quality score (QS) | `sample\|CN<n>\|<dup\|del>\|QS<raw>` |
-| `blocks/het/het_blocks.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>\|covers_gene=<TRUE\|FALSE\|NA>` — **present blocks only** (see note); **one row per qualifying block**, so a sample with two divergence blocks separated by a stretch of identical sequence contributes two rows (`nsites`/`covers_gene` differ per row). `covers_gene` is the naivecov rule: dup = block encompasses the gene body, del = block overlaps it, `NA` = no block or no gene bounds. Note a het block's edges are its first and last divergent SNP, so containment needs divergent sites on *both* flanks of the gene — `FALSE` here does not mean the duplication misses the gene. |
+| `blocks/het/het_blocks.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>\|covers_gene=<TRUE\|FALSE\|NA>` — **one row per qualifying block**, so a sample with two divergence blocks separated by a stretch of identical sequence contributes two rows (`nsites`/`covers_gene` differ per row). The status field is `present` when the block reaches the gene body (± `het_present_gene_flank`) and `off_gene` when it cleared every threshold but sits elsewhere in the wide call window — `grep '|present|'` is the gene-level set. `covers_gene` is the naivecov rule: dup = block encompasses the gene body, del = block overlaps it, `NA` = no block or no gene bounds. Note a het block's edges are its first and last divergent SNP, so containment needs divergent sites on *both* flanks of the gene — `FALSE` here does not mean the duplication misses the gene. |
 | `blocks/naivecov/naivecov_blocks.bed` | number of windows in the block | `sample\|gene\|<call>\|<tier>\|nwin<N>` |
 | `blocks/delly/delly_blocks.bed` | supporting reads (PE + SR) | `sample\|<DEL\|DUP>\|PE<n>\|SR<n>` |
 

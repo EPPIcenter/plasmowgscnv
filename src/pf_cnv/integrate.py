@@ -142,8 +142,13 @@ def load_hetblock(spec) -> dict[tuple[str, str], dict]:
                     # them all, or a gene-proximal block hides behind a denser one further along the
                     # window. Falls back to the primary block for summaries written before the
                     # column existed.
+                    # `blocks` = every QUALIFYING block. For summaries written before the column
+                    # existed, fall back to the primary interval ONLY when present -- back then
+                    # `present` was exactly "a qualifying block exists in the window", so this keeps
+                    # the meaning uniform (and a sub-threshold near-miss must not read as qualifying).
                     "blocks": _parse_blocks(r.get("blocks", ""))
-                                or _iv_or_empty(r.get("block_start", ""), r.get("block_end", "")),
+                                or (_iv_or_empty(r.get("block_start", ""), r.get("block_end", ""))
+                                    if r.get("present", "") == "True" else []),
                 }
     return out
 
@@ -203,6 +208,7 @@ def load_delbreak(spec) -> dict[tuple[str, str], dict]:
                 out[(r["sample"], r["gene"])] = {
                     "deletion_present": r.get("deletion_present", "") == "True",
                     "deletion_type": r.get("deletion_type", ""),
+                    "call_status": r.get("call_status", ""),
                     "breakpoint_region": r.get("breakpoint_region", ""),
                 }
     return out
@@ -294,12 +300,31 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             coverage_method = gt.get("call_source", "") if gt else ""
 
             het = hetblock.get((s, gene))
+            # Resolve the QUALIFYING divergence blocks once -- they answer both "is there
+            # interpretable divergence here" and "does it co-locate with the coverage call".
+            # Fall back to the primary interval for a het dict without `blocks` (a summary written
+            # before the column existed, or a caller building the dict by hand), but only when
+            # present: back then `present` was exactly "a qualifying block exists in the window",
+            # and a sub-threshold near-miss must not read as qualifying.
+            het_block_ivs: list[tuple[int, int]] = []
+            if het:
+                het_block_ivs = list(het.get("blocks") or [])
+                if not het_block_ivs and het.get("present"):
+                    het_block_ivs = _iv_or_empty(het.get("block_start", ""), het.get("block_end", ""))
+
             if het is None:
                 het_val = None
             elif het["monoclonal"] == "False":
                 het_val = None  # polyclonal -> het not interpretable
             else:
-                het_val = het["present"]
+                # deliberately NOT the summary's `present`, which is a gene-narrow REPORTING flag (a
+                # block must reach the gene body). What makes het count as evidence is co-location
+                # with the coverage interval, tested below. The two differ for a tandem amplicon that
+                # ENCOMPASSES the gene: the CRT amplicon is 42 kb, so a divergence block can sit
+                # inside it, downstream of the 3.1 kb gene, and still prove the copies are divergent.
+                # Gating on `present` drops exactly those (e.g. 8078137476 CRT, block 424982-436560
+                # inside the 398898-441000 amplicon).
+                het_val = bool(het_block_ivs)
 
             fa_key = (s, FACEAWAY_TARGET.get(gene))
             fa = faceaway.get(fa_key)
@@ -316,14 +341,9 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # does not count (this is what suppresses the old het-only-in-window false positives).
             # All lines share the gene's chrom, so overlap is a pure interval test.
             #
-            # EVERY qualifying block is tested, not just the primary one: a sample can carry two
-            # blocks separated by a stretch where the copies are identical, and the denser one is not
-            # necessarily the one sitting under the coverage call. Falls back to the primary interval
-            # so a het dict without `blocks` (a summary written before the column existed, or a caller
-            # building the dict by hand) still co-locates.
-            het_block_ivs = list(het.get("blocks") or []) if het else []
-            if het and not het_block_ivs:
-                het_block_ivs = _iv_or_empty(het.get("block_start", ""), het.get("block_end", ""))
+            # EVERY qualifying block is tested (het_block_ivs, resolved above), not just the primary
+            # one: a sample can carry two blocks separated by a stretch where the copies are
+            # identical, and the denser one is not necessarily the one under the coverage call.
             cov_ivs = []
             if cov == 1 and gt:
                 gc = (_as_int(gt.get("cov_start")), _as_int(gt.get("cov_end")))
@@ -354,16 +374,24 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 # (overlaps the gene body) -- same "must hit the gene, not just be in the window" rule
                 # as the dup path. A confirmed breakpoint still governs the final call.
                 nc_supports = bool(nc and nc["call"] == "del" and nc["covers_gene"])
+                # A depleted window that delbreak could not attach a mechanism to is UNCALLABLE,
+                # not negative. sWGA preserves the depletion but destroys both mechanism signals
+                # (matched strain pairs: chr11 1.737 -> 0.82, TARE1 163 -> 0), so a whole sWGA
+                # cohort would otherwise come back as confident hrp-intact.
+                db_indeterminate = bool(db and str(db.get("call_status", "")).startswith("indeterminate"))
                 if db_confirmed:
                     cls, final, conf = deletion_type, "deletion", "high"
                 elif db_coverage or cov == 1 or nc_supports:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
+                elif db_indeterminate:
+                    cls, final, conf = "deletion_indeterminate", "no_call", "low"
                 else:
                     cls, final, conf = "no_deletion", "no_call", "moderate"
                 sources = []
                 if cov == 1:            sources.append("gcnv_hmm_segment")
                 if db_coverage:         sources.append("delbreak_coverage_pattern")
                 if db_confirmed:        sources.append("delbreak_breakpoint")
+                if db_indeterminate:    sources.append("delbreak_indeterminate")
                 if nc_supports:         sources.append("naive_dcr_block")
             else:
                 # het enters the truth table ONLY when co-localized with coverage (see above).

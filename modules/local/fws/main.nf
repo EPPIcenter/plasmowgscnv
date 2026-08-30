@@ -95,7 +95,11 @@ process FWS_MPILEUP_TILE {
     input:
     tuple val(gid), val(sids), path(bams), path(bais)
     tuple path(ref), path(fai)
-    each shard
+    // `each path(shard)` -- NOT a bare `each shard`. The bare form treats the item as a VALUE, so
+    // ${shard} renders the producing task's absolute host path; under Docker that path is not
+    // mounted in this task's container and mpileup dies with "Could not parse the regions"
+    // (exit 255). The path() qualifier stages the file, so it is referenced by basename.
+    each path(shard)
 
     output:
     path "${shard.baseName}.g${gid}.ad.tsv", emit: tile

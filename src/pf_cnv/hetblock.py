@@ -417,6 +417,9 @@ def analyze(
     min_block_len: int = 1000,
     min_block_sites: int = 5,
     min_fold_enrich: float = 2.0,
+    gene_start: int | None = None,
+    gene_end: int | None = None,
+    present_gene_flank: int = 2000,
 ) -> tuple[HetResult, list[HetSite]]:
     region = f"{chrom}:{start}-{end}"
     # symmetric het window about 0.5: vaf_low sets the whole window [vaf_low, 1 - vaf_low]
@@ -433,7 +436,44 @@ def analyze(
     n_artifact = sum(1 for h in classified if h.status == "artifact")
     n_blacklist = sum(1 for h in classified if h.status == "blacklist")
 
-    het_pos = [h.site.pos for h in het]
+    return summarize(
+        [(h.site.pos, h.site.vaf, h.verdict.sb_phred) for h in het],
+        n_candidate=len(classified), n_artifact=n_artifact, n_blacklist=n_blacklist,
+        sample=sample, chrom=chrom, start=start, end=end,
+        max_gap=max_gap, min_block_len=min_block_len, min_block_sites=min_block_sites,
+        min_fold_enrich=min_fold_enrich,
+        gene_start=gene_start, gene_end=gene_end, present_gene_flank=present_gene_flank,
+    ), classified
+
+
+def summarize(
+    het: "list[tuple[int, float, float]]",
+    *,
+    n_candidate: int,
+    n_artifact: int,
+    n_blacklist: int,
+    sample: str,
+    chrom: str,
+    start: int,
+    end: int,
+    max_gap: int = 4000,
+    min_block_len: int = 1000,
+    min_block_sites: int = 5,
+    min_fold_enrich: float = 2.0,
+    gene_start: int | None = None,
+    gene_end: int | None = None,
+    present_gene_flank: int = 2000,
+) -> HetResult:
+    """Turn surviving het sites into a HetResult: find every qualifying divergence block, pick the
+    primary, and decide `present`.
+
+    ``het`` is the status=="het" survivors as (pos, vaf, sb_phred) -- deliberately NOT HetSite, so
+    this can be driven either by ``analyze`` (fresh from a BAM) or from a published
+    ``het_sites.tsv`` without a pileup. Keeping it in one place is what stops the two paths drifting;
+    see bin/backfill_from_results.py.
+    """
+    het = sorted(het)
+    het_pos = [p for p, _, _ in het]
     window_len = end - start + 1
 
     def _score(run: tuple[int, int, int]):
@@ -449,7 +489,21 @@ def analyze(
 
     runs = find_blocks(het_pos, max_gap)
     qualifying = [r for r in runs if _score(r)[2]]
-    present = bool(qualifying)
+
+    # `present` answers "are the copies divergent AT THIS GENE", so a qualifying block has to reach
+    # the gene body (+/- present_gene_flank). It is NOT "a qualifying block exists somewhere in the
+    # call window": these windows are mostly not gene -- plasmepsin2 is 1.4 kb of an 84 kb window
+    # (1.6%), MDR1 4.3 kb of 213 kb -- so window-wide presence lets divergence anywhere set the flag
+    # (on the published cohorts that read 3 -> 63 plasmepsin2 samples, every one of them off-gene).
+    # The off-gene blocks are still REPORTED -- they are real, and a novel duplication elsewhere in
+    # the window is worth seeing -- just not as evidence about this gene; see write_block_bed.
+    # With no gene bounds supplied, fall back to window-wide presence.
+    if gene_start is None or gene_end is None:
+        near_gene = list(qualifying)
+    else:
+        lo, hi = gene_start - present_gene_flank, gene_end + present_gene_flank
+        near_gene = [(bs, be, n) for bs, be, n in qualifying if bs <= hi and be >= lo]
+    present = bool(near_gene)
 
     # PRIMARY block -> the summary's single-interval columns. Prefer the qualifying run with the most
     # sites; with none qualifying, fall back to the overall best run so `reason` explains the real
@@ -466,17 +520,19 @@ def analyze(
     if block:
         block_start, block_end, n_block_sites = block
         block_len, fold, _ = _score(block)
-        in_sites = [h for h in het if block_start <= h.site.pos <= block_end]
-        median_vaf = median(h.site.vaf for h in in_sites) if in_sites else None
+        in_sites = [(p, v, sb) for p, v, sb in het if block_start <= p <= block_end]
+        median_vaf = median(v for _, v, _ in in_sites) if in_sites else None
         # median strand-bias of the block, reported as a diagnostic: a real divergent-copy block is
         # strand-balanced (low Phred); a collapsed-paralog/mismapping block carries residual bias.
         # (No gate: once the artifact blacklist masks the repeat/paralog loci, gating on median SB
         # is redundant and can clip a genuine block to a few high-SB survivors.)
-        median_sb = median(h.verdict.sb_phred for h in in_sites) if in_sites else None
+        median_sb = median(sb for _, _, sb in in_sites) if in_sites else None
 
     # why not present (for the BED name + summary); polyclonal is layered on later in main()
     if present:
         reason = ""
+    elif qualifying:
+        reason = "off_gene"          # blocks cleared every threshold, none reaches the gene body
     elif not block:
         reason = "no_block"
     elif block_len < min_block_len:
@@ -486,9 +542,9 @@ def analyze(
     else:
         reason = "low_fold_enrich"
 
-    result = HetResult(
+    return HetResult(
         sample, chrom, start, end,
-        n_candidate=len(classified), n_het=len(het),
+        n_candidate=n_candidate, n_het=len(het),
         n_artifact=n_artifact, n_blacklist=n_blacklist,
         block_start=block_start, block_end=block_end, block_len=block_len,
         n_block_sites=n_block_sites,
@@ -498,8 +554,9 @@ def analyze(
         present=present,
         reason=reason,
         blocks=sorted(qualifying),
+        gene_start=gene_start,
+        gene_end=gene_end,
     )
-    return result, classified
 
 
 # --------------------------------------------------------------------------- #
@@ -570,12 +627,15 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         fo.write("\t".join(fmt(c) for c in cols) + "\n")
 
 
-def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | None = None) -> None:
+def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | None = None,
+                    present_gene_flank: int = 2000) -> None:
     """Write the divergence block as BED6, routed by outcome so the MAIN track holds only the calls
     that matter (present, interpretable) and the caller doesn't have to filter afterwards:
 
-      * EVERY qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each
-      * block found but sub-threshold (few_sites / short_block / low_fold_enrich), non-polyclonal
+      * EVERY qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each,
+        status ``present`` when the block reaches the gene body (+/- flank) and ``off_gene`` when it
+        cleared the thresholds but sits elsewhere in the wide call window
+      * NO block qualified (few_sites / short_block / low_fold_enrich), non-polyclonal
                                                    -> ``sub_fn``  (blocks/het_subthreshold/), if given
       * POLYCLONAL sample                          -> EXCLUDED from both (het VAF is not interpretable
                                                       when ~0.5-VAF sites are mixed strains, not copies)
@@ -607,11 +667,24 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
         name = f"{result.sample}|{result.gene}|{status}|nsites{n}|covers_gene={cg}"
         return f"{result.chrom}\t{bs - 1}\t{be}\t{name}\t{n}\t+\n"
 
+    # Every qualifying block goes to the MAIN track, labelled by whether it counts toward `present`:
+    #   present   -- cleared the thresholds AND reaches the gene body (+/- flank)
+    #   off_gene  -- cleared the thresholds but sits elsewhere in the call window
+    # so `grep '|present|'` is the gene-level set and the off-gene blocks stay visible (a novel
+    # duplication elsewhere in a 213 kb window is worth seeing, just not as evidence about the gene).
+    def _near_gene(bs: int, be: int) -> bool:
+        if result.gene_start is None or result.gene_end is None:
+            return True
+        return (bs <= result.gene_end + present_gene_flank
+                and be >= result.gene_start - present_gene_flank)
+
     main_lines = ""
-    if result.present and not polyclonal:
-        main_lines = "".join(_row(bs, be, n, "present") for bs, be, n in result.blocks)
+    if result.blocks and not polyclonal:
+        main_lines = "".join(
+            _row(bs, be, n, "present" if _near_gene(bs, be) else "off_gene")
+            for bs, be, n in result.blocks)
     sub_line = ""
-    if has_block and not result.present and not polyclonal:
+    if has_block and not result.blocks and not polyclonal:
         sub_line = _row(result.block_start, result.block_end, result.n_block_sites,
                         f"subthreshold:{result.reason or 'subthreshold'}")
 
@@ -657,12 +730,25 @@ def main(argv: list[str] | None = None) -> int:
                         "Falls back to the gene_start column of --call-regions when --gene is given.")
     p.add_argument("--gene-end", type=int,
                    help="gene body end (1-based inclusive); see --gene-start")
+    p.add_argument("--present-gene-flank", type=int, default=2000,
+                   help="a qualifying block counts toward `present` only if it reaches the gene body "
+                        "+/- this many bp; blocks further out are still reported, tagged off_gene")
     p.add_argument("--require-monoclonal", action="store_true",
                    help="force present=False when --monoclonal False (do not call het duplications "
                         "in polyclonal samples)")
     args = p.parse_args(argv)
 
     chrom, start, end = _resolve_region(args)
+    if (args.gene_start is None) != (args.gene_end is None):
+        raise SystemExit("--gene-start and --gene-end must be given together")
+    gene_start, gene_end = args.gene_start, args.gene_end
+    # --call-regions already carries the gene body -- use it when the bounds weren't passed explicitly
+    if gene_start is None and args.call_regions and args.gene:
+        with open(args.call_regions, newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                if row["gene"] == args.gene:
+                    gene_start, gene_end = int(row["gene_start"]), int(row["gene_end"])
+                    break
     result, classified = analyze(
         args.bam, args.ref, chrom, start, end, args.sample,
         trusted_sites=args.trusted_sites,
@@ -674,20 +760,12 @@ def main(argv: list[str] | None = None) -> int:
         sb_phred_hard=args.sb_phred_hard,
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
         min_fold_enrich=args.min_fold_enrich,
+        gene_start=gene_start, gene_end=gene_end,
+        present_gene_flank=args.present_gene_flank,
     )
     result.gene = args.gene_label or (args.gene or "")
     result.monoclonal = args.monoclonal
     result.fws = args.fws
-    if (args.gene_start is None) != (args.gene_end is None):
-        raise SystemExit("--gene-start and --gene-end must be given together")
-    result.gene_start, result.gene_end = args.gene_start, args.gene_end
-    # --call-regions already carries the gene body -- use it when the bounds weren't passed explicitly
-    if result.gene_start is None and args.call_regions and args.gene:
-        with open(args.call_regions, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
-                if row["gene"] == args.gene:
-                    result.gene_start, result.gene_end = int(row["gene_start"]), int(row["gene_end"])
-                    break
     if args.monoclonal == "False":
         # polyclonal: ~0.5-VAF sites are mixed strains, not duplicated copies -> not interpretable.
         # Record the reason and (if requested) drop present; the BED writer excludes it either way.
@@ -698,7 +776,8 @@ def main(argv: list[str] | None = None) -> int:
     write_sites_tsv(args.sample, classified, f"{args.out_prefix}.het_sites.tsv")
     write_summary_tsv(result, f"{args.out_prefix}.het_summary.tsv")
     write_block_bed(result, f"{args.out_prefix}.het_block.bed",
-                    f"{args.out_prefix}.het_block.subthreshold.bed")
+                    f"{args.out_prefix}.het_block.subthreshold.bed",
+                    present_gene_flank=args.present_gene_flank)
 
     mode = "trusted" if args.trusted_sites else "de-novo"
     print(

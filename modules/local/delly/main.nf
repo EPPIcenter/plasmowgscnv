@@ -168,15 +168,24 @@ process DELLY_COLLATE {
     input:
     path summaries, stageAs: 'summary_*.tsv'
     path events,    stageAs: 'events_*.tsv'
+    path prep_manifest
 
     output:
     path 'delly_summary.tsv',   emit: summary
     path 'delly_recurrent.tsv', emit: recurrent
 
     script:
+    // OPTIONAL coverage-uniformity label (covscan_coverage_class.tsv). Delly's signal degrades on
+    // an uneven library: the inverted-chimera flood swamps intra-chromosomal DUP/INV, while
+    // inter-chromosomal BND survive because a single local chimera cannot produce one. So
+    // swga_like samples are scoped to translocations only. sWGA is the usual cause of that
+    // phenotype but not the only one, which is why the label names the coverage, not the protocol.
+    // Without a label each sample is scoped by this line's own INV-flood flag alone.
+    def prep = prep_manifest.name != 'NO_PREP.txt' ? "--prep-manifest ${prep_manifest}" : ''
     def extra_args = task.ext.args ? task.ext.args : ''
     """
     python -m pf_cnv.delly collate \\
+        ${prep} \\
         --summaries ${summaries} \\
         --events ${events} \\
         --out-summary delly_summary.tsv \\
