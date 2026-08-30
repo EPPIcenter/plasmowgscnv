@@ -149,15 +149,20 @@ workflow {
     // alone, so it needs no trained model and no CNV-negative sample list. Runs its own 500 bp
     // mosdepth pass rather than sharing the clustering windows (different resolution needs).
     def ch_prep = channel.value(file("${projectDir}/etc/NO_PREP.txt"))
+    // covscan's per-locus table feeds integrate as two evidence lines (a footprint aggregate and
+    // an unsupervised segment), gated on covscan's OWN QC tier -- see load_covscan.
+    def ch_covscan_loci = channel.value(file("${projectDir}/etc/NO_CS.txt"))
     if (run_covscan) {
         COVSCAN_WF(ch_bams, params.regions_class_fnp,
                    file(params.covscan_control_bed_fnp, checkIfExists: true),
                    file(params.call_regions_fnp, checkIfExists: true),
-                   ch_cohorting)
+                   file(params.breakpoints_tandem_fnp, checkIfExists: true),
+                   ch_cohorting, params.genome_fnp)
         // covscan classifies coverage UNIFORMITY from shape (lag-1 autocorrelation), so the label
         // that gates Delly is derived, not supplied. It names a phenotype, not a protocol. An explicit --delbreak_prep_manifest_fnp still
         // takes precedence for delbreak.
         ch_prep = COVSCAN_WF.out.covclass
+        ch_covscan_loci = COVSCAN_WF.out.loci
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
@@ -219,6 +224,7 @@ workflow {
                 ch_naivecov,
                 ch_delbreak,
                 GENOTYPE.out.amplicon.collect().ifEmpty(no_amp),
+                ch_covscan_loci,
                 file(params.call_regions_fnp),
             )
         }

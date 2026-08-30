@@ -1,0 +1,129 @@
+"""covscan's contribution to integrate: two lines, a self-reported QC gate, and blocking.
+
+covscan mirrors gCNV's shape -- a QC tier, a targeted footprint score (cf. dcr_amplicon_elevation)
+and an unsupervised segment (cf. gcnv_hmm_segment) -- but unlike every other line it self-reports
+whether it should be believed, which the Uganda CRT work showed is not optional.
+"""
+
+from pf_cnv.integrate import covscan_usable, evidence_rows, integrate
+
+GENES = ["MDR1"]
+
+
+def _cs(**kw):
+    base = {"call": "dup", "z": "8.0", "cn_est": "2.4", "footprint_id": "PfMDR1_dup_5",
+            "segment_call": "dup", "segment_z": "7.1", "segment_start": "950000",
+            "segment_end": "970000", "covscan_qc": "pass", "null_quality": "full"}
+    base.update(kw)
+    return {("S", "MDR1"): base}
+
+
+def _row(covscan, gt=None, fa=None):
+    return next(iter(integrate(gt or {}, {}, fa or {}, {}, {}, GENES, 0.025, 40,
+                               covscan=covscan)))
+
+
+# gCNV segment + everted pairs -> ("dup_identical_copies", amplification, HIGH), so the
+# unconfirmed-by-covscan downgrade has somewhere to fall from. A coverage-only gCNV dup is
+# already "low" and cannot demonstrate a downgrade.
+_GT_HIGH = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
+                            "call_source": "segment", "coverage_qc": "pass"}}
+_FA_HIGH = {("S", "MDR1"): {"call": 1, "proportion": 0.08, "breakpoint_id": "bp1"}}
+
+
+def test_covscan_usable_requires_both_tiers():
+    assert covscan_usable({"covscan_qc": "pass", "null_quality": "full"})
+    assert covscan_usable({"covscan_qc": "marginal", "null_quality": "full"})
+    assert not covscan_usable({"covscan_qc": "noisy", "null_quality": "full"})
+    assert not covscan_usable({"covscan_qc": "pass", "null_quality": "provisional"})
+    assert not covscan_usable(None)
+
+
+def test_both_covscan_lines_become_distinct_source_tokens():
+    gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
+                          "call_source": "segment", "coverage_qc": "pass"}}
+    r = _row(_cs(), gt)
+    assert "covscan_footprint_elevation" in r["call_source"]
+    assert "covscan_segment" in r["call_source"]
+    # itemized, so each token is its own supporting line
+    assert r["n_supporting_lines"] == len(r["call_source"].split("+"))
+
+
+def test_noisy_sample_abstains_rather_than_disagreeing():
+    """A sample covscan cannot speak about must report NA, not 0 -- silence is not dissent."""
+    gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
+                          "call_source": "segment", "coverage_qc": "pass"}}
+    r = _row(_cs(covscan_qc="noisy"), gt)
+    assert "covscan" not in r["call_source"]
+    ev = {e["line"]: e["call"] for e in evidence_rows(r)}
+    assert ev["covscan_footprint_elevation"] == "NA"
+    assert ev["covscan_segment"] == "NA"
+
+
+def test_ambiguous_blocks_both_lines():
+    """`ambiguous` is covscan unable to separate dup from neutral -- it must not read as a
+    confident negative, and it must not let the segment line speak for it either."""
+    gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
+                          "call_source": "segment", "coverage_qc": "pass"}}
+    r = _row(_cs(call="ambiguous"), gt)
+    assert "covscan" not in r["call_source"]
+    ev = {e["line"]: e["call"] for e in evidence_rows(r)}
+    assert ev["covscan_footprint_elevation"] == "NA"
+    assert ev["covscan_segment"] == "NA"
+
+
+def test_a_covscan_verdict_pointing_the_other_way_is_a_zero_not_a_token():
+    gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
+                          "call_source": "segment", "coverage_qc": "pass"}}
+    r = _row(_cs(call="no_call", segment_call="none"), gt)
+    assert "covscan" not in r["call_source"]
+    ev = {e["line"]: e["call"] for e in evidence_rows(r)}
+    assert ev["covscan_footprint_elevation"] == 0
+    assert ev["covscan_segment"] == 0
+
+
+def test_unconfirmed_by_covscan_downgrades_a_gcnv_dup():
+    """gCNV dup that covscan declines to second: 8 true / 6 false on Uganda's pass tier."""
+    confirmed = _row(_cs(), _GT_HIGH, _FA_HIGH)
+    unconfirmed = _row(_cs(call="no_call", segment_call="none"), _GT_HIGH, _FA_HIGH)
+    order = ["low", "moderate", "high"]
+    assert confirmed["confidence"] == "high"
+    assert order.index(unconfirmed["confidence"]) < order.index(confirmed["confidence"])
+    # it downgrades, it does not overturn -- covscan trails gCNV on recall
+    assert unconfirmed["final_call"].startswith("amplification")
+
+
+def test_noisy_sample_does_not_trigger_the_downgrade():
+    """Abstention must not be punished the way disagreement is."""
+    silent = _row(_cs(call="no_call", segment_call="none", covscan_qc="noisy"),
+                  _GT_HIGH, _FA_HIGH)
+    confirmed = _row(_cs(), _GT_HIGH, _FA_HIGH)
+    assert silent["confidence"] == confirmed["confidence"] == "high"
+
+
+def test_ambiguous_does_not_trigger_the_downgrade_either():
+    blocked = _row(_cs(call="ambiguous", segment_call="none"), _GT_HIGH, _FA_HIGH)
+    assert blocked["confidence"] == "high"
+
+
+def test_covscan_standalone_calls_tentatively_when_gcnv_has_no_data():
+    r = _row(_cs())
+    assert r["concordance_class"] == "covscan_only"
+    assert r["final_call"] == "amplification_tentative"
+    assert r["confidence"] == "moderate"          # both lines agree
+    one = _row(_cs(segment_call="none"))
+    assert one["final_call"] == "amplification_tentative"
+    assert one["confidence"] == "low"             # only the footprint line
+
+
+def test_covscan_standalone_stays_silent_when_inadmissible():
+    assert _row(_cs(covscan_qc="noisy"))["final_call"] == "no_call"
+    assert _row(_cs(null_quality="provisional"))["final_call"] == "no_call"
+
+
+def test_no_footprint_region_still_carries_the_segment_line():
+    """K13/hrp2/hrp3 have no catalogued footprint; the segment line must still reach evidence."""
+    r = _row(_cs(call="no_footprint", z="", cn_est="", footprint_id=""))
+    lines = {e["line"] for e in evidence_rows(r)}
+    assert "covscan_segment" in lines
+    assert "covscan_footprint_elevation" not in lines   # abstains, no row at all

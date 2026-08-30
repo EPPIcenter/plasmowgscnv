@@ -68,13 +68,16 @@ process COVSCAN {
     path regions, stageAs: 'cov/*'
     path control_bed
     path call_regions
+    path footprints
     path cohort_manifest
+    tuple path(ref), path(fai)
 
     output:
     path 'covscan_segments.bed',  emit: segments
     path 'covscan_loci.tsv',      emit: loci
     path 'covscan_samples.tsv',   emit: samples
     path 'covscan_coverage_class.tsv', emit: covclass
+    path 'covscan_discovered.tsv', emit: discovered, optional: true
 
     script:
     // Nulls are built per prep group. Coverage bias is a property of the library prep, so a cohort
@@ -82,10 +85,26 @@ process COVSCAN {
     // membership the dominant signal and the scan fired on it (26-48% FP per locus, 171 segments
     // per sample). Split by group that fell to under 1% and 3 segments per sample.
     def manifest = cohort_manifest.name != 'NO_MANIFEST.txt' ? "--cohort-manifest ${cohort_manifest}" : ''
+    // GC correction is per-sample and runs before grouping -- see gc_correct() for why that is
+    // not the ordering mistake SVD made (the trend differs BETWEEN samples in a group, so the
+    // shared baseline cannot take it off).
+    // --footprints is REQUIRED, not optional: without it covscan skips per-locus scoring entirely
+    // and never writes covscan_loci.tsv, which this process declares as an output.
+    def disc = params.covscan_discover ? '--discover' : ''
+    def dsc = " --discover-dedupe-frac ${params.covscan_discover_dedupe_frac}" +
+              " --discover-min-concordance ${params.covscan_discover_min_concordance}" +
+              (params.covscan_discover_tiles ? " --discover-tiles ${params.covscan_discover_tiles}" : '') +
+              (params.covscan_discover_min_span ? " --discover-min-span ${params.covscan_discover_min_span}" : '')
+    def gc = params.covscan_gc_correct && ref.name != 'NO_GENOME.txt'
+        ? "--gc-fasta ${ref} --gc-bins ${params.covscan_gc_bins} " +
+          "--gc-min-bin ${params.covscan_gc_min_bin}" +
+          (params.covscan_gc_fit_controls ? ' --gc-fit-controls' : '')
+        : ''
     """
-    python -m pf_cnv.covscan --regions cov \\
+    python -m pf_cnv.covscan --regions cov ${disc} \\
         --control-bed ${control_bed} \\
         --call-regions ${call_regions} \\
+        --footprints ${footprints} \\
         ${manifest} \\
         --tiles ${params.covscan_tiles} --min-span ${params.covscan_min_span} \\
         --fine-tiles ${params.covscan_fine_tiles} --fine-min-span ${params.covscan_fine_min_span} \\
@@ -100,6 +119,13 @@ process COVSCAN {
         --swga-autocorr-lo ${params.covscan_swga_autocorr_lo} \\
         --subtelo-terminal-bp ${params.covscan_subtelo_terminal_bp} \\
         --subtelo-z-degraded ${params.covscan_subtelo_z_degraded} \\
+        --ploidy ${params.covscan_ploidy} \\
+        --max-window-gap ${params.covscan_max_window_gap} \\
+        --segment-gene-tol ${params.covscan_segment_gene_tol} \\
+        --segment-del-reach ${params.covscan_segment_del_reach} \\
+        --segment-del-gap-z ${params.covscan_segment_del_gap_z} \\
+        ${params.covscan_median_callable ? '--median-callable' : '--no-median-callable'} \\
+        ${gc} ${dsc} \\
         --out-prefix covscan
     """
 }

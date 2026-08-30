@@ -137,6 +137,7 @@ process INTEGRATE {
     path naivecov_summary
     path delbreaks, stageAs: 'db/*'
     path amplicons, stageAs: 'amp/*'
+    path covscan_loci
     path call_regions
 
     output:
@@ -151,8 +152,9 @@ process INTEGRATE {
     def nc_arg  = naivecov_summary.name != 'NO_NC.txt' ? "--naivecov ${naivecov_summary}" : ''
     def db_arg  = delbreaks.name != 'NO_DB.txt' ? '--delbreak db' : ''
     def amp_arg = amplicons.name != 'NO_AMP.txt' ? '--amplicon amp' : ''
+    def cs_arg  = covscan_loci.name != 'NO_CS.txt' ? "--covscan ${covscan_loci}" : ''
     """
-    python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} \\
+    python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} ${cs_arg} \\
         --call-regions ${call_regions} \\
         --faceaway-proportion-threshold ${params.faceaway_proportion_threshold} \\
         --faceaway-min-reads ${params.faceaway_min_reads} \\

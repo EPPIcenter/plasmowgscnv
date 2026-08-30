@@ -59,6 +59,7 @@ def build_matrix(
     region_files: list[str | Path],
     min_callable_frac: float = 0.9,
     min_window_depth: float = 1.0,
+    use_median: bool = False,
 ) -> tuple[list[str], list[tuple], np.ndarray]:
     """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth.
 
@@ -92,8 +93,18 @@ def build_matrix(
     # keep windows callable (depth >= min) in >= min_callable_frac of samples
     mat = mat[:, keep_cols]
     windows = [grid[i] for i in keep_cols]
-    callable_frac = (mat >= min_window_depth).mean(axis=0)
-    keep = callable_frac >= min_callable_frac
+    if use_median:
+        # SELECTION ON OUTCOME. The fraction rule asks "is this window covered in >=90% of
+        # samples", which a real deletion polymorphism fails BY BEING REAL: every carrier reads
+        # zero there. On the hrp benchmark cohort that silently deleted every chr13 window past
+        # 2.807 Mb -- callable fraction 78-88%, just under the bar -- so hrp3 (2,840,727) had no
+        # windows and covscan returned `none` for all 1,617 samples, looking like a clean negative
+        # rather than a blind spot. The median is robust to carriers up to 50% prevalence while
+        # still dropping genuinely unmappable windows, whose median is ~0.
+        keep = np.median(mat, axis=0) >= min_window_depth
+    else:
+        callable_frac = (mat >= min_window_depth).mean(axis=0)
+        keep = callable_frac >= min_callable_frac
     windows = [w for w, k in zip(windows, keep) if k]
     mat = mat[:, keep]
     return samples, windows, mat

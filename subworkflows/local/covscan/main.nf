@@ -12,18 +12,29 @@ workflow COVSCAN_WF {
     regions_class_fnp // path
     control_bed       // path
     call_regions      // path
+    footprints        // path -- breakpoints_tandem.tsv; REQUIRED for the per-locus table
     cohort_manifest   // path (NO_MANIFEST.txt sentinel when not supplied)
+    genome_fnp        // path or null -- reference FASTA for GC correction
 
     main:
     // no .first(): every input is a value channel, so the output already is one (and .first()
     // on a value channel warns)
     ch_windows = COVSCAN_WINDOWS(file(regions_class_fnp, checkIfExists: true)).windows
     ch_regions = COVSCAN_MOSDEPTH(ch_bams, ch_windows).regions
-    COVSCAN(ch_regions.collect(), control_bed, call_regions, cohort_manifest)
+    // GC correction needs the reference; without one covscan runs unchanged, so a missing
+    // --genome_fnp degrades the feature rather than the pipeline.
+    ch_ref = genome_fnp
+        ? Channel.value([file(genome_fnp, checkIfExists: true),
+                         file("${genome_fnp}.fai", checkIfExists: true)])
+        : Channel.value([file("${projectDir}/etc/NO_GENOME.txt"),
+                         file("${projectDir}/etc/NO_GENOME.txt.fai")])
+    COVSCAN(ch_regions.collect(), control_bed, call_regions, footprints,
+            cohort_manifest, ch_ref)
 
     emit:
     segments = COVSCAN.out.segments
     loci     = COVSCAN.out.loci
     samples  = COVSCAN.out.samples
     covclass = COVSCAN.out.covclass
+    discovered = COVSCAN.out.discovered
 }

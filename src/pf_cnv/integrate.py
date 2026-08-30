@@ -200,6 +200,46 @@ def load_naivecov(spec) -> dict[tuple[str, str], dict]:
     return out
 
 
+def load_covscan(spec) -> dict[tuple[str, str], dict]:
+    """covscan_loci.tsv -> {(sample, gene): fields}.
+
+    covscan contributes the same THREE things gCNV does, computed model-free: a per-sample QC
+    tier, a targeted score over a catalogued footprint (the analogue of dcr_amplicon_elevation),
+    and an unsupervised segment call (the analogue of gcnv_hmm_segment). The file is keyed on
+    call-region genes, so this joins directly on (sample, gene) with no name mapping.
+    """
+    out = {}
+    for fn in _glob(spec, "covscan_loci.tsv*"):
+        with _open(fn) as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                out[(r["sample"], r["gene"])] = {
+                    "call": r.get("call", ""),               # dup/del/no_call/ambiguous/no_footprint
+                    "z": r.get("z", ""),
+                    "cn_est": r.get("cn_est", ""),
+                    "footprint_id": r.get("footprint_id", ""),
+                    "segment_call": r.get("segment_call", ""),   # dup/del/none
+                    "segment_z": r.get("segment_z", ""),
+                    "segment_start": r.get("segment_start", ""),
+                    "segment_end": r.get("segment_end", ""),
+                    "covscan_qc": r.get("covscan_qc", ""),       # pass/marginal/noisy
+                    "null_quality": r.get("null_quality", ""),   # full/provisional/unusable
+                }
+    return out
+
+
+def covscan_usable(cs: dict | None) -> bool:
+    """Is this sample's covscan evidence admissible at all?
+
+    Unlike every other line integrate consumes, covscan self-reports its own reliability, and the
+    Uganda CRT work says honouring it is not optional: ungated, covscan sits at 67% PPV with every
+    one of its 17 false positives outside the pass tier; gated it is 91-100%. A noisy sample or a
+    provisional null means covscan ABSTAINS -- which is different from covscan disagreeing.
+    """
+    if not cs:
+        return False
+    return cs.get("covscan_qc") in ("pass", "marginal") and cs.get("null_quality") == "full"
+
+
 def load_delbreak(spec) -> dict[tuple[str, str], dict]:
     out = {}
     for fn in _glob(spec, "*.delbreak.tsv"):
@@ -279,10 +319,11 @@ def _iv_overlap(a, b, flank=0):
 
 
 def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
-              het_cov_overlap_flank=2000):
+              het_cov_overlap_flank=2000, covscan=None):
+    covscan = covscan or {}
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
                      | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
-                     | {s for (s, g) in delbreak})
+                     | {s for (s, g) in delbreak} | {s for (s, g) in covscan})
     rows = []
     for s in samples:
         for gene in genes:
@@ -298,6 +339,20 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # "segment" / "amplicon" / "segment+amplicon" / "". Kept distinct from the row-level
             # call_source below, which itemizes EVERY contributing line (see the sources list).
             coverage_method = gt.get("call_source", "") if gt else ""
+
+            cs = covscan.get((s, gene))
+            cs_ok = covscan_usable(cs)
+            # Two INDEPENDENT covscan lines, mirroring gCNV's pair: the footprint aggregate is the
+            # targeted score (cf. dcr_amplicon_elevation) and the segment is the unsupervised run
+            # (cf. gcnv_hmm_segment). Each supports only when it points the same way as the locus.
+            cs_fp = cs["call"] if cs else ""
+            cs_seg = cs["segment_call"] if cs else ""
+            # `ambiguous` BLOCKS rather than abstains: it is covscan saying it cannot separate a
+            # duplication from neutral here, which is weaker than no_call and must not be allowed
+            # to read as a confident negative downstream.
+            cs_blocked = cs_fp == "ambiguous"
+            cs_fp_supports = bool(cs_ok and not cs_blocked and cs_fp == call_type)
+            cs_seg_supports = bool(cs_ok and not cs_blocked and cs_seg == call_type)
 
             het = hetblock.get((s, gene))
             # Resolve the QUALIFYING divergence blocks once -- they answer both "is there
@@ -393,6 +448,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if db_confirmed:        sources.append("delbreak_breakpoint")
                 if db_indeterminate:    sources.append("delbreak_indeterminate")
                 if nc_supports:         sources.append("naive_dcr_block")
+                if cs_fp_supports:      sources.append("covscan_footprint_elevation")
+                if cs_seg_supports:     sources.append("covscan_segment")
             else:
                 # het enters the truth table ONLY when co-localized with coverage (see above).
                 cls, final, conf = concordance(cov, het_colocated, fa_call, call_type)
@@ -410,15 +467,43 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if het_colocated:       sources.append("baf_het")
                 if fa_call == 1:        sources.append("everted_pairs")
                 if nc_supports:         sources.append("naive_dcr_block")
+                if cs_fp_supports:      sources.append("covscan_footprint_elevation")
+                if cs_seg_supports:     sources.append("covscan_segment")
 
             n_lines = len(sources)
             call_source = "+".join(sources)
+
+            # covscan STANDALONE. When gCNV has no data for this sample at all, concordance()
+            # falls through to no_call at HIGH confidence -- which is wrong if covscan supported
+            # the locus on lines gCNV never got to run. Only fires when the primary coverage line
+            # is absent entirely (not when gCNV ran and said 0): on QC-pass Uganda samples covscan
+            # produced ZERO calls gCNV did not also make, so covscan out-voting a present gCNV is
+            # uncharacterised and stays a token rather than a decision. Standalone, covscan is
+            # genuinely strong -- MDR1 96%/0.5%/PPV 96, plasmepsin 100%/0.2%/PPV 98 on the
+            # 1,872-sample control cohort -- but "tentative" is the honest label for a call no
+            # second line has seen.
+            if gt is None and call_type == "dup" and (cs_fp_supports or cs_seg_supports):
+                cls = "covscan_only"
+                final = "amplification_tentative"
+                conf = "moderate" if (cs_fp_supports and cs_seg_supports) else "low"
 
             # Coverage-QC downgrade: on a HYPERAMPLIFIED sample (scattered sWGA over-amplification
             # the bias model can't remove), a coverage-supported dup is suspect -- a spurious spike
             # can masquerade as an amplicon -- so knock confidence down one notch. Deletions (dCR~0)
             # are unaffected by upward amplification, so this touches dup calls only.
             if call_type == "dup" and coverage_qc == "hyperamplified" and cov == 1:
+                conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
+
+            # Unconfirmed-by-covscan downgrade. On IMMERSE Uganda's QC-pass samples covscan called
+            # 12 CRT dups and every one was true, while a gCNV dup that covscan did NOT second was
+            # 8 true against 6 false -- PPV 100% vs 57%. So covscan's silence on a sample it is
+            # entitled to speak about is real negative evidence. It DOWNGRADES rather than
+            # overturns: covscan trails gCNV on recall (60% vs 100% on that tier), so most of the
+            # unconfirmed calls are still real. Requires an admissible sample, an unblocked
+            # verdict, and an actual dup call from covscan on neither of its two lines.
+            if (call_type == "dup" and final.startswith("amplification")
+                    and cs_ok and not cs_blocked
+                    and cs_fp in ("no_call", "del") and cs_seg in ("none", "del")):
                 conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
 
             # The final_call column is kept SIMPLE: {amplification, amplification_tentative,
@@ -431,6 +516,15 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             amplification_type = amplicon_top_structure if final.startswith("amplification") else ""
 
             rows.append({
+                "covscan_call": cs_fp,
+                "covscan_z": cs["z"] if cs else "",
+                "covscan_cn_est": cs["cn_est"] if cs else "",
+                "covscan_footprint_id": cs["footprint_id"] if cs else "",
+                "covscan_segment_call": cs_seg,
+                "covscan_segment_z": cs["segment_z"] if cs else "",
+                "covscan_qc": cs["covscan_qc"] if cs else "",
+                "covscan_null_quality": cs["null_quality"] if cs else "",
+                "covscan_usable": "True" if cs_ok else "False",
                 "sample": s, "gene": gene, "call_type": call_type,
                 "coverage_gt": cov,
                 "region_dcr": region_dcr,
@@ -468,7 +562,12 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
 # --- tidy output tables (replaces the old single wide integrated_calls.tsv) ---
 CALLS_COLS = ["sample", "gene", "call_type", "final_call", "confidence", "concordance_class",
               "n_supporting_lines", "copy_estimate", "amplification_type", "call_source",
-              "coverage_qc", "sample_median_dcr"]
+              "coverage_qc", "sample_median_dcr",
+              # covscan's independent copy estimate is kept ALONGSIDE copy_estimate rather than
+              # merged into it: they are derived from different data (footprint aggregate vs dCR)
+              # and disagreeing is informative. covscan_qc is covscan's own tier, distinct from
+              # coverage_qc, which is gCNV's.
+              "covscan_cn_est", "covscan_qc"]
 EVIDENCE_COLS = ["sample", "gene", "line", "call", "value", "detail"]
 BREAKPOINTS_COLS = ["sample", "target_gene", "breakpoint_id", "chrom", "n_reads", "proportion", "n_evidence"]
 
@@ -522,6 +621,26 @@ def evidence_rows(row: dict) -> list[dict]:
                  and row["naivecov_call"] == row["call_type"])
         add("naive_dcr_block", 1 if nc_ok else 0, row["naivecov_ratio"],
             f"{row['naivecov_call']}; covers_gene={row['naivecov_covers_gene']}; in_region={row['naivecov_in_region']}")
+    # covscan, model-free coverage. TWO lines, mirroring gCNV's pair. Both report NA when the
+    # sample is inadmissible by covscan's own QC -- an abstention, not a disagreement -- and when
+    # the footprint verdict is `ambiguous`, which is covscan saying it cannot separate dup from
+    # neutral here rather than that it saw nothing.
+    if row.get("covscan_call", "") or row.get("covscan_segment_call", ""):
+        usable = row.get("covscan_usable") == "True"
+        blocked = row.get("covscan_call") == "ambiguous"
+        if row.get("covscan_call", "") not in ("", "no_footprint"):
+            fcall = "NA" if (not usable or blocked) else (
+                1 if row["covscan_call"] == row["call_type"] else 0)
+            add("covscan_footprint_elevation", fcall, row.get("covscan_z", ""),
+                f"{row['covscan_call']}; cn~{row.get('covscan_cn_est', '')}; "
+                f"footprint={row.get('covscan_footprint_id', '')}; "
+                f"qc={row.get('covscan_qc', '')}/{row.get('covscan_null_quality', '')}")
+        if row.get("covscan_segment_call", ""):
+            scall = "NA" if (not usable or blocked) else (
+                1 if row["covscan_segment_call"] == row["call_type"] else 0)
+            add("covscan_segment", scall, row.get("covscan_segment_z", ""),
+                f"{row['covscan_segment_call']}; qc={row.get('covscan_qc', '')}"
+                f"/{row.get('covscan_null_quality', '')}")
     # delbreak deletion mechanism (del genes): coverage pattern + confirmed breakpoint, itemized to
     # match the call_source tokens.
     if row["deletion_type"] != "" or row["breakpoint_region"] != "":
@@ -568,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--faceaway", help="dir/file of *.faceaway.tsv")
     p.add_argument("--naivecov", help="naivecov_summary.tsv")
     p.add_argument("--delbreak", help="dir/file of *.delbreak.tsv (hrp2/hrp3 deletion breakpoints)")
+    p.add_argument("--covscan", help="covscan_loci.tsv (model-free coverage scan)")
     p.add_argument("--amplicon", help="dir/file of *.amplicon_scores.tsv (collected into one table)")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--faceaway-proportion-threshold", type=float, default=0.025)
@@ -587,9 +707,11 @@ def main(argv: list[str] | None = None) -> int:
     fa = load_faceaway(args.faceaway, args.faceaway_proportion_threshold, args.faceaway_min_reads) if args.faceaway else {}
     nc = load_naivecov(args.naivecov) if args.naivecov else {}
     db = load_delbreak(args.delbreak) if args.delbreak else {}
+    cs = load_covscan(args.covscan) if args.covscan else {}
 
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
-                     args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank)
+                     args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank,
+                     covscan=cs)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
