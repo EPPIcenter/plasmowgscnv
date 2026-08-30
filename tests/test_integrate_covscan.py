@@ -127,3 +127,60 @@ def test_no_footprint_region_still_carries_the_segment_line():
     lines = {e["line"] for e in evidence_rows(r)}
     assert "covscan_segment" in lines
     assert "covscan_footprint_elevation" not in lines   # abstains, no row at all
+
+
+# --- deletions -----------------------------------------------------------------------------
+
+DEL_GENES = ["hrp3"]
+
+
+def _dcs(**kw):
+    base = {"call": "no_footprint", "z": "", "cn_est": "", "footprint_id": "",
+            "segment_call": "del", "segment_z": "-9.4", "segment_start": "2830000",
+            "segment_end": "2844785", "covscan_qc": "pass", "null_quality": "full"}
+    base.update(kw)
+    return {("S", "hrp3"): base}
+
+
+def _drow(covscan, gt=None, delbreak=None):
+    return next(iter(integrate(gt or {}, {}, {}, {}, delbreak or {}, DEL_GENES,
+                               0.025, 40, covscan=covscan)))
+
+
+def test_covscan_deletion_joins_the_coverage_clause():
+    r = _drow(_dcs())
+    assert "covscan_segment" in r["call_source"]
+    assert r["concordance_class"] == "deletion_coverage_no_breakpoint"
+    # a coverage line can never confirm a deletion on its own -- that needs a breakpoint
+    assert r["final_call"] == "no_call"
+
+
+def test_covscan_deletion_cannot_manufacture_a_call_even_when_wrong():
+    """hrp2's deletion line runs PPV 22%; every branch covscan can reach must resolve to no_call."""
+    for seg in ("del", "none"):
+        r = _drow(_dcs(segment_call=seg))
+        assert r["final_call"] == "no_call"
+
+
+def test_covscan_does_not_override_a_confirmed_breakpoint():
+    db = {("S", "hrp3"): {"deletion_present": True, "deletion_type": "Chromosome 11 recombination",
+                          "call_status": "deletion", "breakpoint_region": "bp"}}
+    silent = _drow(_dcs(segment_call="none"), delbreak=db)
+    assert silent["final_call"] == "deletion"        # delbreak confirmed it; covscan cannot refute
+    assert silent["confidence"] == "high"
+
+
+def test_a_confident_no_deletion_requires_covscan_to_have_looked():
+    looked = _drow(_dcs(segment_call="none"))
+    abstained = _drow(_dcs(segment_call="none", covscan_qc="noisy"))
+    assert looked["concordance_class"] == "no_deletion"
+    assert looked["confidence"] == "moderate"
+    assert abstained["confidence"] == "low"          # abstention weakens the negative
+
+
+def test_no_deletion_confidence_is_unchanged_when_covscan_was_not_run():
+    """A pipeline without covscan must be bit-identical here, not silently downgraded."""
+    gt = {("S", "hrp3"): {"gt": -1, "call_type": "del", "region_dcr": ""}}
+    r = next(iter(integrate(gt, {}, {}, {}, {}, DEL_GENES, 0.025, 40)))
+    assert r["concordance_class"] == "no_deletion"
+    assert r["confidence"] == "moderate"

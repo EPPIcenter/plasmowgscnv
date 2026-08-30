@@ -434,14 +434,29 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 # (matched strain pairs: chr11 1.737 -> 0.82, TARE1 163 -> 0), so a whole sWGA
                 # cohort would otherwise come back as confident hrp-intact.
                 db_indeterminate = bool(db and str(db.get("call_status", "")).startswith("indeterminate"))
+                # covscan is a COVERAGE line, so it joins the coverage clause -- it never confirms a
+                # deletion by itself, because confirming one means placing a breakpoint and that is
+                # delbreak's job. Deliberately safe against covscan's uneven per-locus reliability:
+                # on the hrp benchmark its deletion line runs PPV 80% at hrp3 but only 22% at hrp2
+                # (subtelomere-adjacent coverage noise), and because every branch it can reach
+                # resolves to `no_call`, hrp2's error rate cannot manufacture a deletion call.
+                cs_del = bool(cs_seg_supports or cs_fp_supports)
                 if db_confirmed:
                     cls, final, conf = deletion_type, "deletion", "high"
-                elif db_coverage or cov == 1 or nc_supports:
+                elif db_coverage or cov == 1 or nc_supports or cs_del:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
                 elif db_indeterminate:
                     cls, final, conf = "deletion_indeterminate", "no_call", "low"
                 else:
                     cls, final, conf = "no_deletion", "no_call", "moderate"
+                # A confident "no deletion here" needs covscan to have actually looked. Where it
+                # abstained (noisy sample, provisional null) the negative is weaker than the
+                # moderate that gCNV alone would claim -- and at hrp2 only 26% of true deletions
+                # are even admissible to covscan, so abstention is common exactly where it matters.
+                # `cs is not None` guards a run WITHOUT covscan: there every row would look like an
+                # abstention and every no_deletion would silently drop a notch.
+                if cls == "no_deletion" and cs is not None and not cs_ok:
+                    conf = "low"
                 sources = []
                 if cov == 1:            sources.append("gcnv_hmm_segment")
                 if db_coverage:         sources.append("delbreak_coverage_pattern")

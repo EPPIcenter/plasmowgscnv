@@ -342,3 +342,18 @@ def test_read_call_regions_carries_gene_bounds():
     # must key on the gene body, not the window
     assert got[0][3] - got[0][2] == 500000
     assert got[0][5] - got[0][4] == 2181
+
+
+def test_window_rows_step_emits_overlapping_windows():
+    from pf_cnv.exclude import window_rows
+    rows = [("c1", 0, 2000, "Core")]
+    tiled = window_rows(rows, 500, 250)
+    assert [(r[1], r[2]) for r in tiled] == [(0, 500), (500, 1000), (1000, 1500), (1500, 2000)]
+    stepped = window_rows(rows, 500, 250, step=250)
+    assert [(r[1], r[2]) for r in stepped][:4] == [(0, 500), (250, 750), (500, 1000), (750, 1250)]
+    # every window is still full-width, and the interval is not overrun
+    assert all(b - a == 500 or b == 2000 for a, b in [(r[1], r[2]) for r in stepped])
+    assert max(r[2] for r in stepped) == 2000
+    # a short trailing piece is still dropped by min_tile
+    assert window_rows([("c1", 0, 600, "Core")], 500, 250, step=250) == [
+        ("c1", 0, 500, "Core"), ("c1", 250, 600, "Core")]

@@ -29,6 +29,7 @@ process COVSCAN_WINDOWS {
     """
     python -m pf_cnv.exclude --regions ${regions_class} --mode core \\
         --contigs ${contigs} --window ${params.covscan_window_size} \\
+        ${params.covscan_window_step ? "--step ${params.covscan_window_step}" : ''} \\
         --min-tile ${params.covscan_min_tile} --out covscan_windows.bed
     """
 }

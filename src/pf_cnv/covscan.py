@@ -469,6 +469,29 @@ def sliding_mean(x: np.ndarray, k: int) -> np.ndarray:
     return (cs[:, k:] - cs[:, :-k]) / k
 
 
+def sliding_median(x: np.ndarray, k: int, chunk: int = 128) -> np.ndarray:
+    """Median over every run of k consecutive columns (step 1). Same shape as sliding_mean.
+
+    A boxcar MEAN blurs a step by construction: a window straddling a breakpoint averages event
+    with non-event sequence, so the called bound sits inside the truth and the run dies early.
+    CNVs are step changes, so an edge-preserving smoother is the better match -- a median does not
+    move off the plateau until more than half the window has crossed the boundary. It is also
+    robust to a single spiking window, which on sWGA libraries is the dominant noise.
+
+    Chunked over samples: the strided view is n_samples x n_out x k, which is 12 GB at
+    1872 x 41k x 20, so it is built a slice at a time.
+    """
+    if k <= 1:
+        return x
+    n_out = x.shape[1] - k + 1
+    out = np.empty((x.shape[0], n_out), dtype=float)
+    for i in range(0, x.shape[0], chunk):
+        sl = x[i:i + chunk]
+        sw = np.lib.stride_tricks.sliding_window_view(sl, k, axis=1)
+        out[i:i + chunk] = np.median(sw, axis=2)
+    return out
+
+
 def call_runs(z_row: np.ndarray, z_call: float, w_start, w_end, min_span: int):
     """Yield (start_idx, end_idx_inclusive, direction, peak_z) for runs past +/-z_call.
 
@@ -518,7 +541,8 @@ def contiguous_blocks(wins, max_gap: int):
     return blocks
 
 
-def scan(lr, windows, base, ref, disp, tiles, z_call, min_span, max_gap: int = 1000):
+def scan(lr, windows, base, ref, disp, tiles, z_call, min_span, max_gap: int = 1000,
+         smoother: str = "mean"):
     """Per-contig sliding scan, block by contiguous block. Returns (segments, per-locus scorer).
 
     segments: list of (sample_idx, chrom, start, end, direction, peak_z, n_windows)
@@ -537,7 +561,7 @@ def scan(lr, windows, base, ref, disp, tiles, z_call, min_span, max_gap: int = 1
             starts = np.array([w[0] for w in wins])
             ends = np.array([w[1] for w in wins])
             m = lr[:, cols] - base[:, None]
-            a = sliding_mean(m, tiles)
+            a = sliding_median(m, tiles) if smoother == "median" else sliding_mean(m, tiles)
             w_start = starts[: a.shape[1]]
             w_end = ends[tiles - 1 : tiles - 1 + a.shape[1]]
             # CENTRE from every sample, SPREAD from the reference samples only. Taking both
@@ -894,6 +918,10 @@ def main(argv: list[str] | None = None) -> int:
                         "evidence (the rest is unmeasurable and the deletion runs to the "
                         "telomere), whereas one sitting beyond the gene is not (a deletion "
                         "starting past the gene leaves it intact).")
+    p.add_argument("--smoother", choices=("mean", "median"), default="mean",
+                   help="how consecutive windows are combined in the sliding scan. A mean blurs "
+                        "step edges; a median preserves them and shrugs off a single spiking "
+                        "window (the dominant sWGA noise). Costs runtime.")
     p.add_argument("--segment-del-gap-z", type=float, default=3.0,
                    help="a deletion segment stopping short of the gene is admitted only if the "
                         "runway it would cross (segment end THROUGH the gene) is itself depleted "
@@ -1202,14 +1230,16 @@ def main(argv: list[str] | None = None) -> int:
 
         # PASS 1 -- coarse genome-wide discovery. Wide windows make the null tight and the
         # run requirement expensive, which is where specificity lives (global FP <1%).
-        segs, zprof = scan(corr, windows, zero, r, d, args.tiles, args.z_call, args.min_span, args.max_window_gap)
+        segs, zprof = scan(corr, windows, zero, r, d, args.tiles, args.z_call, args.min_span, args.max_window_gap,
+                                args.smoother)
         for si, chrom, a, b, direction, peak, n in segs:
             segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
 
         # Discovery gets its own genome-wide scan when asked for one, rather than reusing the
         # segments the coarse pass emits -- see --discover-tiles. Only run when it would differ.
         if args.discover and (disc_tiles != args.tiles or disc_span != args.min_span):
-            dsegs, _ = scan(corr, windows, zero, r, d, disc_tiles, args.z_call, disc_span, args.max_window_gap)
+            dsegs, _ = scan(corr, windows, zero, r, d, disc_tiles, args.z_call, disc_span, args.max_window_gap,
+                                    args.smoother)
             for si, chrom, a, b, direction, peak, n in dsegs:
                 disc_segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
 
@@ -1220,7 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
         if fine_cols:
             segs_f, _ = scan(corr[:, fine_cols], fine_windows, zero, r, d,
                              args.fine_tiles, args.z_call, args.fine_min_span,
-                             args.max_window_gap)
+                             args.max_window_gap, args.smoother)
             for si, chrom, a, b, direction, peak, n in segs_f:
                 fine_segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
         if args.emit_windows:
