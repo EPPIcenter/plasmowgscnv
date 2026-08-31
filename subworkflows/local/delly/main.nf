@@ -3,6 +3,7 @@ include { COLLATE_TSV as COLLATE_DELLY_SVS   } from '../../../modules/local/comb
 include { COLLATE_TSV as COLLATE_DELLY_TRANS } from '../../../modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELLY_EVENTS } from '../../../modules/local/combine/main.nf'
 include { COLLATE_BED as COLLATE_DELLY_BLOCKS } from '../../../modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_DELLY_STATUS } from '../../../modules/local/combine/main.nf'
 
 /*
  * Delly structural-variant evidence (OPTIONAL). A secondary, translocation-focused line that
@@ -46,6 +47,11 @@ workflow DELLY_SV {
 
     DELLY_CALL(ch_bams, ch_ref, ch_exclude)
     DELLY_SUMMARY(DELLY_CALL.out.bcf)
+
+    // One row per sample, ALWAYS -- `ok` or `no_call_timeout`. A timed-out sample emits no BCF and
+    // so never reaches DELLY_SUMMARY; this is the file that keeps it visible, so "delly made no
+    // call here" is something the user reads rather than infers from an absent row.
+    COLLATE_DELLY_STATUS('delly_status.tsv', DELLY_CALL.out.status.collect())
 
     DELLY_COLLATE(
         DELLY_SUMMARY.out.summary.map { _sid, f -> f }.collect(),

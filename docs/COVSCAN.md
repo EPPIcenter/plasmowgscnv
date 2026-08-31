@@ -50,7 +50,7 @@ Unlike every other line integrate consumes, covscan self-reports whether it shou
 |---|---|
 | `covscan_qc` | `pass` / `marginal` / `noisy` — the sample's own dispersion tier |
 | `null_quality` | `full` / `provisional` / `unusable` / `rescued` — the group's null |
-| `null_weight` | continuous, `n_reference / --null-full-n` (100), capped at 1 |
+| `null_weight` | continuous, `n_reference / covscan_null_full_n` (100), capped at 1 |
 | `null_source` | `own`, `own:no_donor`, or `rescued:<donor>:r=<corr>` |
 
 `integrate` admits covscan only at `covscan_qc ∈ {pass, marginal}` **and**
@@ -60,7 +60,7 @@ sits at 67% PPV with every one of its 17 CRT false positives outside the pass ti
 
 The gate is on the continuous weight rather than the `full` tier because the tier's bar is
 unreachable for an entire library-prep class — an sWGA group always falls back to
-`covscan_ref_min_n` (50), which sits *below* `--null-full-n` (100), so it is permanently
+`covscan_ref_min_n` (50), which sits *below* `covscan_null_full_n` (100), so it is permanently
 `provisional` however large it grows.
 
 **Each method is gated by its own tier, then unioned with gCNV** — that beats lowering covscan's z
@@ -228,10 +228,11 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
   samples — the precision and the blind spot are one design decision. A minority-clone tier was
   considered and **declined** as not worth the complexity.
 - **Discovery cannot see CRT-type events** (above).
-- **Config surface is incomplete.** Roughly 23 covscan CLI flags are not yet surfaced as Nextflow
-  params (`--null-full-n`, `--svd-mode`, `--qc-max-disp`, `--min-callable-frac`,
-  `--discover-min-frac`, …). Run the module directly to reach them; note this means the
-  `null_weight` denominator is not tunable from a Nextflow run.
+- **Config surface is complete as of 2026-08-31.** The 23 previously CLI-only flags are now
+  Nextflow params (`covscan_null_full_n`, `covscan_svd_mode`, `covscan_qc_max_disp`,
+  `covscan_min_callable_frac`, `covscan_discover_min_frac`, …), all at their Python defaults so
+  surfacing them changed no output. Only `--emit-windows` remains CLI-only: it adds an output file,
+  so it needs an output declaration rather than just a flag.
 
 ## Key parameters
 
@@ -241,7 +242,8 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
 | `covscan_z_call` | 4.0 | calling threshold |
 | `covscan_ref_max_disp` | 0.35 | reference selection — dispersion, **not** CNV status |
 | `covscan_ref_min_n` | 50 | below this a group is a rescue candidate |
-| `covscan_min_null_weight` | 0.8 | integrate's admission gate — denominator is the **CLI-only** `--null-full-n` (100), not a Nextflow param |
+| `covscan_min_null_weight` | 0.8 | integrate's admission gate |
+| `covscan_null_full_n` | 100 | denominator of `null_weight` — sits **above** `covscan_ref_min_n` (50), which is why every sWGA group reads `provisional` |
 | `covscan_min_group_n` | 20 | smaller groups are pooled |
 | `covscan_rescue_small` | `true` | small-cohort rescue |
 | `covscan_rescue_min_similarity` | 0.7 | donor centroid correlation floor — mandatory |

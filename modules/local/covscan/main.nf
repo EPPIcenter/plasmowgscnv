@@ -143,6 +143,29 @@ process COVSCAN {
         --ref-min-n ${params.covscan_ref_min_n} \\
         --control-max-disp ${params.covscan_control_max_disp} \\
         --min-group-n ${params.covscan_min_group_n} \\
+        --null-full-n ${params.covscan_null_full_n} \\
+        --null-provisional-n ${params.covscan_null_provisional_n} \\
+        --qc-max-disp ${params.covscan_qc_max_disp} \\
+        --qc-marginal-disp ${params.covscan_qc_marginal_disp} \\
+        --qc-outlier-z ${params.covscan_qc_outlier_z} \\
+        --min-callable-frac ${params.covscan_min_callable_frac} \\
+        --min-window-depth ${params.covscan_min_window_depth} \\
+        --overlap-stride ${params.covscan_overlap_stride} \\
+        ${params.covscan_depth_null ? '' : '--no-depth-null'} \\
+        --depth-bins ${params.covscan_depth_bins} \\
+        ${params.covscan_depth_weight ? '--depth-weight' : ''} \\
+        --depth-weight-cap ${params.covscan_depth_weight_cap} \\
+        ${params.covscan_empirical_dup_level ? '--empirical-dup-level' : ''} \\
+        --dup-level-min-n ${params.covscan_dup_level_min_n} \\
+        --dup-l2r ${params.covscan_dup_l2r} \\
+        --z-below-dup ${params.covscan_z_below_dup} \\
+        --min-headroom ${params.covscan_min_headroom} \\
+        --svd-mode ${params.covscan_svd_mode} \\
+        --svd-k ${params.covscan_svd_k} \\
+        --discover-bin ${params.covscan_discover_bin} \\
+        --discover-bounds-tol ${params.covscan_discover_bounds_tol} \\
+        --discover-min-frac ${params.covscan_discover_min_frac} \\
+        --novel-tol ${params.covscan_novel_tol} \\
         ${params.covscan_rescue_small ? '--rescue-small' : '--no-rescue-small'} \\
         --rescue-min-similarity ${params.covscan_rescue_min_similarity} \\
         --rescue-min-donor-ref ${params.covscan_rescue_min_donor_ref} \\

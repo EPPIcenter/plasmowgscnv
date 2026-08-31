@@ -158,7 +158,7 @@ floor `normalise()` read a complete deletion as *average* coverage, which cost h
 
 **Why the null is gated on a continuous weight, not a tier.** `null_weight = n_reference / 100`.
 The `full` tier is unreachable for an entire library-prep class: an sWGA group always falls back to
-`ref_min_n` (50), below the CLI-only `--null-full-n` (100), so it is permanently `provisional` however large it
+`ref_min_n` (50), below `null_full_n` (100), so it is permanently `provisional` however large it
 grows. On the 602-sample global cohort that put 219 samples holding 24 of 53 CRT positives out of
 scope while their groups actually held 83 and 90 references. Weight >= 0.8 took that cohort from
 42% sensitivity / PPV 52 to 81% / 70, and is a no-op on the control and hrp cohorts, whose groups

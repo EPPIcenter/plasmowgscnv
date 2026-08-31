@@ -99,25 +99,62 @@ process DELLY_CALL {
     // Native Delly BCF. The BCF->VCF.gz conversion is deferred to DELLY_SUMMARY, which runs in the
     // pf_cnv container -- the delly biocontainer ships delly ONLY (no bcftools), so converting here
     // fails under -profile docker even though it works under conda (envs/delly.yml bundles bcftools).
-    tuple val(sample_id), path("${sample_id}.delly.bcf"), emit: bcf
+    //
+    // OPTIONAL because a timed-out sample produces no BCF (see the script). It then drops out of
+    // DELLY_SUMMARY -- correctly, there is nothing to summarize -- but it is NOT lost: the status
+    // TSV below is emitted for EVERY sample and collated into delly_status.tsv, so a timeout is
+    // reported as an explicit no-call rather than a sample that silently vanishes from the report.
+    tuple val(sample_id), path("${sample_id}.delly.bcf"), emit: bcf, optional: true
+    path "${sample_id}.delly_status.tsv", emit: status
 
     script:
     def extra_args = task.ext.args ? task.ext.args : ''
     """
     export OMP_NUM_THREADS=${task.cpus}
+    # Every sample writes a status row, success or not -- this is what makes a timeout REPORTABLE.
+    printf 'sample\tdelly_status\tnote\n' > ${sample_id}.delly_status.tsv
     # Delly requires every BAM @SQ contig to be present in --genome_fnp (same rule as GATK gCNV) and
     # exits non-zero otherwise; the `-x` exclude does NOT relax that check. FAIL LOUDLY on any Delly
     # error rather than masking it as a silently-empty result -- with an actionable hint for the
     # common mixed-reference (mitochondrion rename) case. A BAM that simply has no SVs still exits 0
     # with a header-only BCF (contig lines present), handled by the normal path below.
-    if ! delly call -g ${ref} -x ${exclude} -q ${params.delly_map_qual} \\
-            -o ${sample_id}.delly.bcf ${bam} ${extra_args} 2> delly_call.err; then
+    #
+    # TIMEOUT. Delly's split-read/discordant-pair clustering is ~O(anomalous pairs), and sWGA/phi29
+    # libraries carry MILLIONS of discordant pairs: measured samples ran 3+ HOURS without finishing
+    # while even "normal" sWGA took 27-45 min. Un-bounded, one such sample jams an entire run. So it
+    # is bounded, and exceeding the bound is reported as a no-call rather than a failure -- delly is
+    # optional and standalone, and its signal on these libraries is swamped by chimeras anyway.
+    # `timeout` is coreutils on the conda path and BUSYBOX in the delly biocontainer, and the two
+    # report a timeout DIFFERENTLY: GNU exits 124, busybox exits 143 (128+SIGTERM) -- verified in
+    # quay.io/biocontainers/delly:1.2.6. Accepting only 124 would turn every containerised timeout
+    # into a hard run failure, i.e. exactly the jam this bound exists to prevent. A stray SIGTERM
+    # from elsewhere also lands on 143 and would be reported as a timeout; that trade is deliberate
+    # and safe, since both mean "delly did not finish and produced no call here".
+    TO=""
+    if command -v timeout >/dev/null 2>&1; then
+        TO="timeout ${params.delly_timeout}"
+    else
+        echo "WARN ${sample_id}: no \`timeout\` on PATH -- delly runs UNBOUNDED. A pathological sWGA sample can hang the run; install coreutils in the delly environment." >&2
+    fi
+    rc=0
+    \$TO delly call -g ${ref} -x ${exclude} -q ${params.delly_map_qual} \\
+            -o ${sample_id}.delly.bcf ${bam} ${extra_args} 2> delly_call.err || rc=\$?
+    if [ -n "\$TO" ] && { [ "\$rc" -eq 124 ] || [ "\$rc" -eq 143 ]; }; then
+        rm -f ${sample_id}.delly.bcf
+        printf '%s\tno_call_timeout\tdelly exceeded --delly_timeout (${params.delly_timeout}); no SV call was made for this sample. Raise --delly_timeout to allow it more time, or leave it excluded -- sWGA/phi29 libraries are the usual cause and their Delly signal is unreliable regardless.\n' \\
+            ${sample_id} >> ${sample_id}.delly_status.tsv
+        echo "WARN ${sample_id}: delly call exceeded ${params.delly_timeout} -- reported as no_call_timeout in delly_status.tsv. No SV call was made; raise --delly_timeout to allow more time." >&2
+        cat delly_call.err >&2
+        exit 0
+    fi
+    if [ "\$rc" -ne 0 ]; then
         cat delly_call.err >&2
         if grep -q 'NOT present in your reference' delly_call.err; then
             echo "ERROR ${sample_id}: a BAM contig is absent from the reference (${ref}). Mixed-reference cohort (mitochondrion rename)? Build a superset reference carrying both mito names with bin/build_dual_mito_ref.sh and point --genome_fnp at it -- see docs/README.md 'Mixed-reference cohorts'." >&2
         fi
         exit 1
     fi
+    printf '%s\tok\t\n' ${sample_id} >> ${sample_id}.delly_status.tsv
     cat delly_call.err >&2
     """
 }
