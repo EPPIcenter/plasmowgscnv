@@ -186,15 +186,49 @@ control 1,872 / hrp 1,617 / global 602) with a carrier-fraction spread ≤ 0.10,
 rather than annotates, and it is justified because the evidence is about the *locus*, not the
 sample.
 
-All five entries are deletions overlapping 1–6 paralogous genes:
+All three entries are deletions over **subtelomeric variant-family clusters** — var, rifin,
+stevor, PHIST, exported-protein pseudogenes — which is the ground where a coverage scan mis-maps:
 
-| locus | recurrence | carrier fraction | paralog genes |
+| locus | recurrence | carrier fraction | content |
 |---|---|---|---|
-| `Pf3D7_01_v3:544,311-575,811` | 3 of 4 | 0.04–0.10 | 5–6 |
-| `Pf3D7_03_v3:120,130-153,630` | **4 of 4** | 0.18–0.21 | 3 |
-| `Pf3D7_04_v3:147,920-193,670` | 3 of 4 | 0.06–0.10 | 5 |
-| `Pf3D7_13_v3:1,414,675-1,437,425` | 3 of 4 | 0.12–0.16 | 2 |
-| `Pf3D7_14_v3:3,131,089-3,151,089` | **4 of 4** | 0.14–0.18 | 3 |
+| `Pf3D7_01_v3:544,311-575,811` | 3 of 4 | 0.04–0.10 | exported protein family / var / rifin / stevor |
+| `Pf3D7_04_v3:147,920-193,670` | 3 of 4 | 0.06–0.10 | rifin / stevor / var pseudogenes |
+| `Pf3D7_14_v3:3,131,089-3,151,089` | **4 of 4** | 0.14–0.18 | PHISTb / FIKK14 pseudogene |
+
+### What the rule cannot decide, and why two loci are exempt by hand
+
+**Cross-cohort stability cannot separate a mapping artifact from a globally common polymorphism.**
+Both hold their frequency across populations — that *is* the test. And breakpoint spread cannot
+break the tie either. Measured across the four cohorts:
+
+| group | start_mad | end_mad | bound_concordance |
+|---|---|---|---|
+| on a call region (known real) | 2,875 | 1,750 | 0.395 |
+| blacklisted (artifacts) | **500** | **500** | 0.415 |
+| novel, not blacklisted | 6,125 | 6,000 | 0.430 |
+
+Artifacts have the *tightest* bounds, because a mis-mapping artifact sits at an exactly fixed
+reference position in every sample. So tight MAD distinguishes **one fixed breakpoint** from
+**recurrent independent events** (MDR1/GCH1/plasmepsin amplifications arise independently, hence
+loose bounds) — not artifact from real. A single ancestral deletion polymorphism is as tight as an
+artifact. `bound_concordance` separates nothing.
+
+The tie is therefore broken on **gene content, by hand**, in
+`assets/covscan_blacklist_curated_exclusions.bed`, which the builder honours so a rebuild cannot
+resurrect an exempted locus. A region that is nothing but subtelomeric variant families is
+mis-mapping ground; a region carrying named, biologically real genes stays reportable even when it
+looks artifactual. Two loci are exempt:
+
+- `Pf3D7_03_v3:120,130-153,630` — **CLAG3.1/CLAG3.2**. A multigene family, so plausibly
+  mis-mapping, but a legitimate locus; report it and let the analyst judge.
+- `Pf3D7_13_v3:1,414,675-1,437,425` — **MSRP1 / MSP7 / RH6 / RH2b**. RH2b has documented
+  copy-number variation and MSP7 is dimorphic; internal rather than subtelomeric, and only 2 of its
+  5 genes are variant-family.
+
+This matters because *P. falciparum* is CNV-rich and dimorphic: for several antigens an entire
+morphotype does not map to 3D7 at all — MSP1 is the largest such case — so apparent "coverage loss"
+there is real biology read through the wrong lens. Novel candidates cluster on exactly these loci
+(MSP1, RESA, TRAP), and they are reported rather than filtered for that reason.
 
 **Why 3 of 4 and not unanimity.** Requiring all four lets the weakest cohort veto: Uganda is 374
 all-sWGA samples at dispersion ~0.61, and it simply misses three of these regions. Demanding its

@@ -95,11 +95,18 @@ call), mirroring gCNV's own pair.
 - **Artifact blacklist.** `covscan_discovered.tsv` candidates overlapping
   `assets/covscan_artifact_blacklist.bed` are **dropped**, with the reason logged to stderr and
   available in the `artifact_blacklist` column under `--covscan_keep_blacklisted`. The blacklist
-  holds loci that recur across three independent cohorts at a stable carrier fraction — a real
-  segregating polymorphism varies by population, so a locus that does not is the reference
-  mis-mapping. On the control cohort this removes 18 of 40 candidates (all deletions, all
-  re-discoveries of 5 underlying regions) while every known locus survives. Signal strength is
-  **not** an artifact test — novel candidates often score higher than known ones — and
+  holds loci recurring in ≥3 of 4 independent cohorts at a stable carrier fraction, **restricted to
+  subtelomeric variant-family clusters** (var/rifin/stevor/PHIST). On the control cohort this
+  removes 11 of 40 candidates while every known locus survives.
+
+  The restriction is deliberate. Cross-cohort stability cannot separate a mapping artifact from a
+  globally common polymorphism — both hold their frequency — and breakpoint spread cannot either
+  (artifacts have the *tightest* bounds, since they sit at a fixed reference position). So loci
+  carrying named, biologically real genes are exempted by hand in
+  `assets/covscan_blacklist_curated_exclusions.bed`: currently CLAG3.1/3.2 and MSRP1/MSP7/RH6/RH2b.
+  *P. falciparum* is CNV-rich and dimorphic — for antigens like MSP1 an entire morphotype does not
+  map to 3D7 — so apparent coverage loss can be real biology, and those candidates are reported for
+  you to judge rather than filtered away. Signal strength is **not** an artifact test, and
   `n_paralog_genes` stays a hint, never a filter.
 - **`covscan_loci.tsv`** — one row per sample × gene. `call` is the footprint aggregate,
   `segment_call` the independent sliding-window verdict; `ambiguous` means covscan could not

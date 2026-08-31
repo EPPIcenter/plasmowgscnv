@@ -59,6 +59,13 @@ def main(argv: list[str] | None = None) -> int:
                         "varies by population; this is the stability test, and it is what "
                         "separates an artifact from a genuinely widespread variant.")
     p.add_argument("--pad", type=int, default=0, help="bp padding on each emitted interval")
+    p.add_argument("--exclude", default="assets/covscan_blacklist_curated_exclusions.bed",
+                   help="BED of loci the recurrence rule would blacklist but which must stay "
+                        "visible (col 4 = why). The rule cannot separate a mapping artifact from a "
+                        "globally common polymorphism -- both hold their frequency across "
+                        "populations -- and breakpoint spread cannot break the tie either, since "
+                        "MAD is tight for an artifact AND for a single ancestral polymorphism. "
+                        "The tie is broken on gene content, by hand, in this file.")
     p.add_argument("--call-regions", default="assets/call_regions.tsv",
                    help="REFUSE to blacklist anything overlapping a catalogued call region. This "
                         "guard is the point: a blacklist that can silence MDR1 or hrp3 is worse "
@@ -122,6 +129,27 @@ def main(argv: list[str] | None = None) -> int:
                 merged[-1][3].append(reason)
         else:
             merged.append([chrom, s, e, [reason]])
+
+    # Curated exemptions, applied before the call-region guard.
+    if args.exclude:
+        try:
+            ex = []
+            for line in open(args.exclude):
+                if line.startswith("#") or not line.strip():
+                    continue
+                f = line.rstrip("\n").split("\t")
+                ex.append((f[0], int(f[1]), int(f[2]), f[3] if len(f) > 3 else ""))
+        except FileNotFoundError:
+            ex = []
+            print(f"  note: no exclusions file at {args.exclude}", file=sys.stderr)
+        keep = []
+        for chrom, s, e, reasons in merged:
+            hit = [why for c, a, b, why in ex if c == chrom and b > s and a < e]
+            if hit:
+                print(f"  EXEMPT {chrom}:{s}-{e} -- {hit[0]}", file=sys.stderr)
+                continue
+            keep.append([chrom, s, e, reasons])
+        merged = keep
 
     # The guard. A real locus must never be silenced by this file.
     if args.call_regions:

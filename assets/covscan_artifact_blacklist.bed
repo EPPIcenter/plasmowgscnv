@@ -3,7 +3,5 @@
 # rule: recurs in >=3 cohorts within 15000 bp, carrier fraction spreading <= 0.1
 # col4 = reason: which cohorts, their carrier fractions, paralog gene overlap
 Pf3D7_01_v3	544311	575811	recurrent_3of4cohort_del;frac=ctrl:0.04,global:0.04,hrp:0.05;paralog_genes=5|recurrent_3of4cohort_del;frac=ctrl:0.08,global:0.08,hrp:0.10;paralog_genes=6
-Pf3D7_03_v3	120130	153630	recurrent_4of4cohort_del;frac=ctrl:0.20,global:0.18,hrp:0.21,uganda:0.19;paralog_genes=3|recurrent_3of4cohort_del;frac=ctrl:0.03,global:0.02,hrp:0.05;paralog_genes=1
 Pf3D7_04_v3	147920	193670	recurrent_3of4cohort_del;frac=ctrl:0.10,global:0.08,hrp:0.09;paralog_genes=5|recurrent_3of4cohort_del;frac=ctrl:0.06,global:0.06,hrp:0.08;paralog_genes=1
-Pf3D7_13_v3	1414675	1437425	recurrent_3of4cohort_del;frac=ctrl:0.16,global:0.12,hrp:0.13;paralog_genes=2
 Pf3D7_14_v3	3131089	3151089	recurrent_4of4cohort_del;frac=ctrl:0.14,global:0.15,hrp:0.15,uganda:0.18;paralog_genes=3

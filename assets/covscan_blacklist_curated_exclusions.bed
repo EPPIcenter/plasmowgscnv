@@ -1,0 +1,17 @@
+# Loci the recurrence rule WOULD blacklist but which must stay visible -- curated, NJH 2026-08-31.
+#
+# The rule behind bin/build_covscan_blacklist.py cannot separate a mapping artifact from a globally
+# common polymorphism: both hold their carrier fraction across populations, which is the whole test.
+# It also cannot lean on breakpoint spread -- start/end MAD is TIGHT for artifacts (a fixed
+# reference position) AND for a single ancestral polymorphism, and only loose for recurrent
+# independent events like the MDR1/GCH1 amplifications.
+#
+# So the tie is broken on gene content, by hand. A region that is nothing but subtelomeric
+# var/rifin/stevor/PHIST is mis-mapping ground and gets blacklisted. A region carrying named,
+# biologically real genes stays reportable even when it looks artifactual, because P. falciparum is
+# CNV-rich and dimorphic: for several antigens an entire morphotype does not map to 3D7 at all, so
+# apparent "coverage loss" there is real biology read through the wrong lens.
+#
+# col4 = why this locus is exempt
+Pf3D7_03_v3	120130	153630	CLAG3.1/CLAG3.2 -- multigene family so plausibly mis-mapping, but a legitimate locus; report it and let the analyst judge
+Pf3D7_13_v3	1414675	1437425	MSRP1/MSP7/RH6/RH2b -- RH2b has documented copy-number variation and MSP7 is dimorphic; internal, not subtelomeric; only 2 of 5 genes variant-family
