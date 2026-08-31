@@ -110,22 +110,34 @@ def build_matrix(
     return samples, windows, mat
 
 
-def normalise(mat: np.ndarray, inplace: bool = False) -> np.ndarray:
+def normalise(mat: np.ndarray, inplace: bool = False,
+              min_ratio: float | None = None) -> np.ndarray:
     """Per-sample median-normalise then log2 -> bias shape, global depth removed.
 
     `inplace=True` reuses the caller's array instead of building `rel` and `logrel` as separate
     copies. At 1,872 samples x 41.5k windows each copy is 0.62 GB, so the copying version peaks
     near 1.9 GB before the distance step has even started -- which is most of a 3 GB reservation.
     Only pass it where the input is a throwaway (the CLI owns its matrix; cluster_explore does not).
+
+    `min_ratio` FLOORS the depth ratio instead of discarding non-positive values. Without it a
+    window at zero depth becomes NaN and is then imputed with the COLUMN MEAN -- so a complete
+    homozygous deletion, the strongest signal there is, comes out reading as perfectly average.
+    Verified: hrp3-deleted samples have raw depth 0.000 across the gene, and landed within 0.2
+    log2 of the column mean. The "(rare)" in the imputation comment was the wrong assumption --
+    zero depth is not an edge case in a haploid genome, it is what a deletion looks like.
+    Left OFF by default so clustering output stays byte-identical; covscan opts in.
     """
     med = np.median(mat, axis=1, keepdims=True)
     med[med == 0] = 1.0
     rel = mat if inplace else mat / med
     if inplace:
         rel /= med
-    rel[rel <= 0] = np.nan
+    if min_ratio is not None:
+        np.maximum(rel, min_ratio, out=rel)
+    else:
+        rel[rel <= 0] = np.nan
     logrel = np.log2(rel, out=rel) if inplace else np.log2(rel)
-    # impute any residual nan with the column mean (rare)
+    # impute any residual nan with the column mean (with min_ratio set there should be none)
     col_mean = np.nanmean(logrel, axis=0)
     idx = np.where(np.isnan(logrel))
     logrel[idx] = np.take(col_mean, idx[1])

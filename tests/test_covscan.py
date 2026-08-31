@@ -357,3 +357,23 @@ def test_window_rows_step_emits_overlapping_windows():
     # a short trailing piece is still dropped by min_tile
     assert window_rows([("c1", 0, 600, "Core")], 500, 250, step=250) == [
         ("c1", 0, 500, "Core"), ("c1", 250, 600, "Core")]
+
+
+def test_zero_depth_is_a_deletion_not_an_average():
+    """A homozygous deletion must not be imputed to the column mean.
+
+    `normalise` mapped depth <= 0 to NaN and then filled it with the COLUMN MEAN, so the strongest
+    signal in the data came out reading as perfectly average -- verified on real hrp3-deleted
+    samples, whose raw depth is 0.000 across the gene and which landed within 0.2 log2 of the mean.
+    """
+    from pf_cnv.cluster import normalise
+    mat = np.full((5, 6), 50.0)
+    mat[0, 2] = 0.0                      # one sample, one window, fully deleted
+    imputed = normalise(mat.copy())
+    floored = normalise(mat.copy(), min_ratio=0.05)
+    col_mean = np.nanmean(imputed[1:, 2])
+    assert abs(imputed[0, 2] - col_mean) < 1e-9      # the bug: indistinguishable from average
+    assert floored[0, 2] == pytest.approx(np.log2(0.05))
+    assert floored[0, 2] < -4                        # and now unmistakably a deletion
+    # untouched samples are identical either way
+    assert np.allclose(imputed[1:], floored[1:])

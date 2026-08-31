@@ -918,6 +918,13 @@ def main(argv: list[str] | None = None) -> int:
                         "evidence (the rest is unmeasurable and the deletion runs to the "
                         "telomere), whereas one sitting beyond the gene is not (a deletion "
                         "starting past the gene leaves it intact).")
+    p.add_argument("--zero-floor-ratio", type=float, default=0.05,
+                   help="floor the depth/median ratio here instead of discarding non-positive "
+                        "values. Without it a zero-depth window -- a complete deletion, the "
+                        "strongest signal there is -- becomes NaN and is imputed with the COLUMN "
+                        "MEAN, i.e. read as average. 0.01 puts a fully deleted window at log2 "
+                        "-6.6, comparable in magnitude to a duplication's +1. Set 0 to restore "
+                        "the old NaN-and-impute behaviour.")
     p.add_argument("--smoother", choices=("mean", "median"), default="mean",
                    help="how consecutive windows are combined in the sliding scan. A mean blurs "
                         "step edges; a median preserves them and shrugs off a single spiking "
@@ -1088,7 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
 
     samples, windows, matrix = build_matrix(files, args.min_callable_frac,
                                             args.min_window_depth, args.median_callable)
-    lr = normalise(matrix)
+    lr = normalise(matrix, min_ratio=args.zero_floor_ratio or None)
     # kept from the raw counts: per-sample depth drives the depth-stratified null, per-window mean
     # depth weights the footprint aggregate by information rather than averaging windows flat
     sample_depth = np.median(matrix, axis=1)

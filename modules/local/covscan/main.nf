@@ -122,6 +122,7 @@ process COVSCAN {
         --subtelo-z-degraded ${params.covscan_subtelo_z_degraded} \\
         --ploidy ${params.covscan_ploidy} \\
         --max-window-gap ${params.covscan_max_window_gap} \\
+        --zero-floor-ratio ${params.covscan_zero_floor_ratio} \\
         --segment-gene-tol ${params.covscan_segment_gene_tol} \\
         --segment-del-reach ${params.covscan_segment_del_reach} \\
         --segment-del-gap-z ${params.covscan_segment_del_gap_z} \\
