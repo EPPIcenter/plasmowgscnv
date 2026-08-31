@@ -136,6 +136,22 @@ def classify_sample_qc(disp, max_disp: float, marginal_disp: float, outlier_z: f
     return out.astype(object), z
 
 
+def null_weight(n_ref: int, full: int) -> float:
+    """How much of a full null this group actually has, as a 0-1 weight.
+
+    The tiers are a step function on the same quantity, and the step is in the wrong place: a
+    group that falls back to the `--ref-min-n` floor (50) can never reach `--null-full-n` (100),
+    so EVERY sWGA group is permanently `provisional` however large it is -- their dispersion
+    exceeds --ref-max-disp by construction, so they always fall back. On the global 602 cohort
+    that put 219 samples holding 24 of 53 CRT positives permanently out of scope, and the two
+    groups concerned sat at 83 and 90 references: not 100, but not 50 either.
+
+    A weight says that. Downstream can pick a cut, or scale confidence continuously, instead of
+    inheriting a bar that a whole library-prep class cannot clear.
+    """
+    return round(min(1.0, n_ref / float(full)) if full > 0 else 0.0, 3)
+
+
 def classify_null_quality(n_ref: int, full: int, provisional: int) -> str:
     """How much the group's null can be trusted: full / provisional / unusable.
 
@@ -989,7 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="bp a supra-threshold run must cover to be called (>= ~2x the "
                         "sliding-window width; window count is not a useful unit because "
                         "step-1 windows are near-perfectly correlated)")
-    p.add_argument("--ref-max-disp", type=float, default=0.22,
+    p.add_argument("--ref-max-disp", type=float, default=0.35,
                    help="per-sample dispersion above which a sample cannot define the null")
     p.add_argument("--ref-min-frac", type=float, default=0.25)
     p.add_argument("--ref-min-n", type=int, default=50)
@@ -1297,7 +1313,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(f"{args.out_prefix}_samples.tsv", "w") as fo:
         fo.write("sample\tcohort\tdispersion\tdispersion_z\tis_reference\tcovscan_qc"
-                 "\tn_reference\tnull_quality\tlag1_autocorr\tcoverage_class"
+                 "\tn_reference\tnull_quality\tnull_weight\tlag1_autocorr\tcoverage_class"
                  "\tsubtelo_integrity\tsubtelo_z"
                  "\tsubtelo_degraded\tn_dup_segments\tn_del_segments\n")
         nd = collections.Counter((s[0], s[4]) for s in segments)
@@ -1307,6 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
             degraded = int(subtelo_z[i] <= -args.subtelo_z_degraded)
             fo.write(f"{s}\t{groups[i]}\t{disp[i]:.4f}\t{disp_z[i]:.2f}\t{int(ref[i])}\t"
                      f"{sample_qc[i]}\t{n_ref_of[i]}\t{null_quality[i]}\t"
+                     f"{null_weight(int(n_ref_of[i]), args.null_full_n)}\t"
                      f"{autocorr[i]:.4f}\t{covclass[i]}\t{subtelo[i]:.4f}\t"
                      f"{subtelo_z[i]:.2f}\t{degraded}\t"
                      f"{nd.get((i, 'dup'), 0)}\t{nd.get((i, 'del'), 0)}\n")
@@ -1512,7 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
             fo.write("sample\tcohort\tgene\tfootprint_id\tchrom\tstart\tend\tn_windows"
                      "\tz\tcn_est\tdup_sep\tz_used\tcall"
                      "\tsegment_call\tsegment_z\tsegment_start\tsegment_end"
-                     "\tcovscan_qc\tnull_quality\tn_reference\n")
+                     "\tcovscan_qc\tnull_quality\tnull_weight\tn_reference\n")
             for (s, gene), r_ in sorted(best.items()):
                 fid = r_[3]
                 zc = zcall_of.get(fid, args.z_call)
@@ -1523,7 +1540,8 @@ def main(argv: list[str] | None = None) -> int:
                 sz = f"{sh[1]:.2f}" if sh else ""
                 ss = str(sh[2]) if sh else ""
                 se = str(sh[3]) if sh else ""
-                qcols = f"{sample_qc[si_]}\t{null_quality[si_]}\t{n_ref_of[si_]}"
+                qcols = (f"{sample_qc[si_]}\t{null_quality[si_]}\t"
+                         f"{null_weight(int(n_ref_of[si_]), args.null_full_n)}\t{n_ref_of[si_]}")
                 if not np.isfinite(z):
                     # Call region with no catalogued footprint (K13, hrp2, hrp3): the footprint
                     # line abstains -- "no_footprint", which is NOT "no_call" -- and the row
@@ -1576,6 +1594,9 @@ def main(argv: list[str] | None = None) -> int:
                 sep, ncar = separation_score(signed[ok], args.z_call)
                 cls, fid, gene = classify_novelty(chrom, a, b, known, args.novel_tol)
                 frac = ncar / max(int(ok.sum()), 1)
+                # WHICH samples carry it, not just how many -- a discovery report is only
+                # actionable if you can go and look at the carriers.
+                carriers = ";".join(samples[i] for i in np.where(ok & (signed >= args.z_call))[0])
                 mem = [s for s in src
                        if s[1] == chrom and s[4] == direction and s[3] > a and s[2] < b]
                 conc, smad, emad = bound_concordance(mem, a, b)
@@ -1584,7 +1605,8 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 disc.append((chrom, a, b, direction, peak, ncl, ncar, round(frac, 4),
                              sep, round(conc, 3), int(smad) if np.isfinite(smad) else "",
-                             int(emad) if np.isfinite(emad) else "", cls, fid, gene, nw))
+                             int(emad) if np.isfinite(emad) else "", cls, fid, gene, nw,
+                             carriers))
         # rank by separation, but a candidate carried by a large share of the cohort is far more
         # likely a mapping artifact or a region the null describes badly than a real segregating
         # event -- on Uganda the top novel candidates carried 41-111 of 374 samples while CRT
@@ -1601,7 +1623,8 @@ def main(argv: list[str] | None = None) -> int:
         with open(f"{args.out_prefix}_discovered.tsv", "w") as fo:
             fo.write("chrom\tstart\tend\tdirection\tpeak_recurrence\tn_in_cluster"
                      "\tn_carriers\tcarrier_fraction\tseparation\tbound_concordance"
-                     "\tstart_mad\tend_mad\tnovelty\tnearest_footprint\tgene\tn_windows\n")
+                     "\tstart_mad\tend_mad\tnovelty\tnearest_footprint\tgene\tn_windows"
+                     "\tcarriers\n")
             for d in disc:
                 fo.write("\t".join(f"{x:.2f}" if isinstance(x, float) else str(x)
                                     for x in d) + "\n")

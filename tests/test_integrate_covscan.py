@@ -13,7 +13,8 @@ GENES = ["MDR1"]
 def _cs(**kw):
     base = {"call": "dup", "z": "8.0", "cn_est": "2.4", "footprint_id": "PfMDR1_dup_5",
             "segment_call": "dup", "segment_z": "7.1", "segment_start": "950000",
-            "segment_end": "970000", "covscan_qc": "pass", "null_quality": "full"}
+            "segment_end": "970000", "covscan_qc": "pass", "null_quality": "full",
+            "null_weight": "1.0"}
     base.update(kw)
     return {("S", "MDR1"): base}
 
@@ -36,6 +37,7 @@ def test_covscan_usable_requires_both_tiers():
     assert covscan_usable({"covscan_qc": "marginal", "null_quality": "full"})
     assert not covscan_usable({"covscan_qc": "noisy", "null_quality": "full"})
     assert not covscan_usable({"covscan_qc": "pass", "null_quality": "provisional"})
+    assert covscan_usable({"covscan_qc": "pass", "null_weight": "0.85"})
     assert not covscan_usable(None)
 
 
@@ -118,7 +120,11 @@ def test_covscan_standalone_calls_tentatively_when_gcnv_has_no_data():
 
 def test_covscan_standalone_stays_silent_when_inadmissible():
     assert _row(_cs(covscan_qc="noisy"))["final_call"] == "no_call"
-    assert _row(_cs(null_quality="provisional"))["final_call"] == "no_call"
+    assert _row(_cs(null_weight="0.3"))["final_call"] == "no_call"
+    # the TIER alone no longer silences a group with enough reference samples -- that bar is
+    # unreachable for sWGA, which is the whole reason the gate moved to the weight
+    assert _row(_cs(null_quality="provisional", null_weight="0.9"))["final_call"] \
+        == "amplification_tentative"
 
 
 def test_no_footprint_region_still_carries_the_segment_line():
@@ -137,7 +143,8 @@ DEL_GENES = ["hrp3"]
 def _dcs(**kw):
     base = {"call": "no_footprint", "z": "", "cn_est": "", "footprint_id": "",
             "segment_call": "del", "segment_z": "-9.4", "segment_start": "2830000",
-            "segment_end": "2844785", "covscan_qc": "pass", "null_quality": "full"}
+            "segment_end": "2844785", "covscan_qc": "pass", "null_quality": "full",
+            "null_weight": "1.0"}
     base.update(kw)
     return {("S", "hrp3"): base}
 
@@ -184,3 +191,28 @@ def test_no_deletion_confidence_is_unchanged_when_covscan_was_not_run():
     r = next(iter(integrate(gt, {}, {}, {}, {}, DEL_GENES, 0.025, 40)))
     assert r["concordance_class"] == "no_deletion"
     assert r["confidence"] == "moderate"
+
+
+def test_covscan_usable_gates_on_the_continuous_null_weight():
+    """The `full` tier's bar is unreachable for sWGA: those groups always fall back to covscan's
+    --ref-min-n floor (50), which sits below --null-full-n (100), so they are permanently
+    `provisional` however large. The global cohort's two excluded groups held 83 and 90
+    reference samples -- not 100, but nowhere near 50."""
+    ok = {"covscan_qc": "pass", "null_quality": "provisional", "null_weight": "0.9"}
+    thin = {"covscan_qc": "pass", "null_quality": "provisional", "null_weight": "0.3"}
+    assert covscan_usable(ok)          # 90 references: admissible despite the tier
+    assert not covscan_usable(thin)    # 30 references: not
+    # the sample tier still gates independently
+    assert not covscan_usable({**ok, "covscan_qc": "noisy"})
+    # threshold is tunable
+    assert not covscan_usable(ok, min_null_weight=0.95)
+
+
+def test_covscan_usable_falls_back_to_the_tier_for_older_tables():
+    """covscan_loci.tsv written before null_weight existed must still work."""
+    old_full = {"covscan_qc": "pass", "null_quality": "full"}
+    old_prov = {"covscan_qc": "pass", "null_quality": "provisional"}
+    assert covscan_usable(old_full)
+    assert not covscan_usable(old_prov)
+    # a malformed weight falls back too rather than raising
+    assert covscan_usable({**old_full, "null_weight": "n/a"})

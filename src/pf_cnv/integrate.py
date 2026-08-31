@@ -223,21 +223,39 @@ def load_covscan(spec) -> dict[tuple[str, str], dict]:
                     "segment_end": r.get("segment_end", ""),
                     "covscan_qc": r.get("covscan_qc", ""),       # pass/marginal/noisy
                     "null_quality": r.get("null_quality", ""),   # full/provisional/unusable
+                    "null_weight": r.get("null_weight", ""),     # 0-1, n_reference / null_full_n
                 }
     return out
 
 
-def covscan_usable(cs: dict | None) -> bool:
+def covscan_usable(cs: dict | None, min_null_weight: float = 0.8) -> bool:
     """Is this sample's covscan evidence admissible at all?
 
     Unlike every other line integrate consumes, covscan self-reports its own reliability, and the
     Uganda CRT work says honouring it is not optional: ungated, covscan sits at 67% PPV with every
     one of its 17 false positives outside the pass tier; gated it is 91-100%. A noisy sample or a
     provisional null means covscan ABSTAINS -- which is different from covscan disagreeing.
+
+    Gated on the CONTINUOUS null_weight rather than the `full` tier. The tier's bar is unreachable
+    for a whole library-prep class: an sWGA group always falls back to covscan's --ref-min-n floor
+    (50), which sits below --null-full-n (100), so it is permanently `provisional` however large it
+    is. On the global 602 cohort that put 219 samples holding 24 of 53 CRT positives out of scope
+    while their groups actually held 83 and 90 reference samples. Switching to weight >= 0.8 took
+    that cohort from 42% sensitivity / PPV 52 to 81% / 70, and is a NO-OP on the control and hrp
+    cohorts, whose groups jump straight from ~50-69 references to 300+.
     """
     if not cs:
         return False
-    return cs.get("covscan_qc") in ("pass", "marginal") and cs.get("null_quality") == "full"
+    if cs.get("covscan_qc") not in ("pass", "marginal"):
+        return False
+    w = cs.get("null_weight", "")
+    if w != "":
+        try:
+            return float(w) >= min_null_weight
+        except ValueError:
+            pass
+    # covscan_loci.tsv written before null_weight existed
+    return cs.get("null_quality") == "full"
 
 
 def load_delbreak(spec) -> dict[tuple[str, str], dict]:
@@ -319,7 +337,7 @@ def _iv_overlap(a, b, flank=0):
 
 
 def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
-              het_cov_overlap_flank=2000, covscan=None):
+              het_cov_overlap_flank=2000, covscan=None, covscan_min_null_weight=0.8):
     covscan = covscan or {}
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
                      | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
@@ -341,7 +359,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             coverage_method = gt.get("call_source", "") if gt else ""
 
             cs = covscan.get((s, gene))
-            cs_ok = covscan_usable(cs)
+            cs_ok = covscan_usable(cs, covscan_min_null_weight)
             # Two INDEPENDENT covscan lines, mirroring gCNV's pair: the footprint aggregate is the
             # targeted score (cf. dcr_amplicon_elevation) and the segment is the unsupervised run
             # (cf. gcnv_hmm_segment). Each supports only when it points the same way as the locus.
@@ -703,6 +721,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--naivecov", help="naivecov_summary.tsv")
     p.add_argument("--delbreak", help="dir/file of *.delbreak.tsv (hrp2/hrp3 deletion breakpoints)")
     p.add_argument("--covscan", help="covscan_loci.tsv (model-free coverage scan)")
+    p.add_argument("--covscan-min-null-weight", type=float, default=0.8,
+                   help="minimum covscan null_weight (n_reference / null_full_n) for its evidence "
+                        "to be admitted. Replaces gating on the `full` tier, whose bar no sWGA "
+                        "group can reach -- see covscan_usable().")
     p.add_argument("--amplicon", help="dir/file of *.amplicon_scores.tsv (collected into one table)")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--faceaway-proportion-threshold", type=float, default=0.025)
@@ -726,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
                      args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank,
-                     covscan=cs)
+                     covscan=cs, covscan_min_null_weight=args.covscan_min_null_weight)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)

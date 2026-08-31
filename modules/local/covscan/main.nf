@@ -64,6 +64,13 @@ process COVSCAN {
     container params.container_pf_cnv
 
     publishDir "${params.outdir}/covscan", mode: params.publish_dir_mode
+    // Discovery is a cohort-level REPORT, not a per-(sample,gene) evidence line, so it does not
+    // fit integrate's join and is deliberately not consumed there. It is published alongside the
+    // calls anyway, because that is where someone reviewing results will look for "what else did
+    // we find" -- see covscan_discovered.tsv's bound_concordance / carrier_fraction columns for
+    // ranking it.
+    publishDir "${params.outdir}/integrate", mode: params.publish_dir_mode,
+               pattern: 'covscan_discovered.tsv'
 
     input:
     path regions, stageAs: 'cov/*'
