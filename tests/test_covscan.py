@@ -650,3 +650,23 @@ def test_blacklist_overlap_is_half_open():
     assert hit(500, 1000) == []                # abuts the start, no overlap
     assert hit(2000, 2500) == []               # abuts the end, no overlap
     assert hit(500, 2500) == ["artifact"]      # encloses
+
+
+def test_read_dup_l2r_optional_column(tmp_path):
+    """No dup_l2r column -> empty dict, so the global default applies and nothing changes."""
+    f = tmp_path / "cr.tsv"
+    f.write_text("gene\tchrom\tcall_start\tcall_end\tgene_start\tgene_end\n"
+                 "MDR1\tc\t1\t2\t1\t2\n")
+    assert covscan.read_dup_l2r(str(f)) == {}
+
+
+def test_read_dup_l2r_reads_and_skips_blanks(tmp_path):
+    """A blank cell means 'use the default for this locus', not 0.0 -- 0.0 would make dup_sep 0
+    and collapse the threshold to zero."""
+    f = tmp_path / "cr.tsv"
+    f.write_text("gene\tchrom\tcall_start\tcall_end\tgene_start\tgene_end\tdup_l2r\n"
+                 "MDR1\tc\t1\t2\t1\t2\t1.14\n"
+                 "CRT\tc\t1\t2\t1\t2\t\n")
+    got = covscan.read_dup_l2r(str(f))
+    assert got == {"MDR1": 1.14}
+    assert "CRT" not in got

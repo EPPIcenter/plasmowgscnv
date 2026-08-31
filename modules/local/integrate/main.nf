@@ -32,6 +32,8 @@ process GENOTYPE {
         --breakpoints-tandem ${breakpoints_tandem} ${dtd} \\
         --amplicon-ef-min ${params.amplicon_ef_min} \\
         --amplicon-ef-min-hyperamp ${params.amplicon_ef_min_hyperamp} \\
+        --qc-marginal ${params.genotype_qc_marginal} \\
+        --qc-hyperamp ${params.genotype_qc_hyperamp} \\
         --out-amplicon ${sample_id}.amplicon_scores.tsv \\
         --out ${sample_id}.gt.tsv
 

@@ -286,6 +286,34 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
 
 ---
 
+## Per-locus calling thresholds
+
+`z_for_locus()` already sets each locus's threshold from `dup_sep` — the expected event signal over
+the null spread — rather than applying one z everywhere. `dup_sep` needs the expected event size,
+`dup_l2r`, which defaults to a single global 0.9 (≈2 copies). `call_regions.tsv` may carry an
+optional **`dup_l2r` column** to override that per gene; a blank cell means "use the default".
+
+Measured on **truth-confirmed carriers**, the loci genuinely differ:
+
+| locus | cohort | n | median `cn_est` | implied `dup_l2r` |
+|---|---|---|---|---|
+| CRT | global 602 (monoclonal-selected) | 46 | 1.83 | **0.87** |
+| MDR1 | control | 188 | 2.21 | **1.14** |
+| plasmepsin2 | control | 132 | 2.67 | **1.42** |
+
+Measure this on truth-confirmed carriers **only**. Using every sample above `z_call` pools in the
+false positives of cohorts where the locus has no true carriers — those sit near `cn` 1.15 — which
+made CRT read 0.25 instead of 0.87, inverting the answer.
+
+**The column is deliberately not populated, because it would change nothing where it can be
+validated.** `z_for_locus` deviates from `z_call` only when `dup_sep` drops below
+`z_call + min_headroom` (5.5). On the control, hrp and global cohorts `dup_sep` runs **12.9–41.3**,
+so `z_used` is 4.0 for essentially every sample and any `dup_l2r` correction is inert — and the
+measured corrections push `dup_sep` *higher*, further from the boundary. It bites only on the noisy
+sWGA cohort (`dup_sep` 5.8–9.8), where thresholds do fall to 1.7–2.7 — and that cohort has no
+MDR1/plasmepsin truth to validate a change against. Populate the column only alongside a truth set
+for the cohort in question.
+
 ## Known limits
 
 - **hrp2 is not usable.** On the hrp benchmark its deletion line runs PPV ~5% at hrp2 against ~81%

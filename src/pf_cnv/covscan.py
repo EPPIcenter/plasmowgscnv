@@ -1071,6 +1071,35 @@ def classify_novelty(chrom, a, b, known, tol):
     return ("known" if err <= tol else "novel_boundary"), fid, gene
 
 
+def read_dup_l2r(fn) -> dict[str, float]:
+    """Optional per-gene `dup_l2r` column in call_regions.tsv -> {gene: l2r}.
+
+    `dup_l2r` is the expected log2 ratio of the event, and it feeds dup_sep and hence the per-locus
+    threshold. One global value is a claim that every locus amplifies by the same amount, which is
+    false: measured on TRUTH-CONFIRMED carriers, CRT sits at 0.87 (global 602, monoclonal-selected,
+    n=46) while MDR1 is 1.14 (n=188) and plasmepsin2 1.42 (n=132) -- their amplifications commonly
+    reach 2.2-2.7 copies.
+
+    Measure this on truth-confirmed carriers ONLY. Taking every sample above z_call instead pools
+    in the false positives of cohorts where the locus has no true carriers, and those sit near
+    cn 1.15: doing that made CRT read 0.25 rather than 0.87, i.e. inverted the answer.
+    """
+    out: dict[str, float] = {}
+    with _open(fn) as fh:
+        hdr = fh.readline().rstrip("\n").split("\t")
+        if "dup_l2r" not in hdr:
+            return out
+        ix = {k: i for i, k in enumerate(hdr)}
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if not f or not f[0] or ix["dup_l2r"] >= len(f):
+                continue
+            v = f[ix["dup_l2r"]].strip()
+            if v:
+                out[f[ix["gene"]]] = float(v)
+    return out
+
+
 def read_call_regions(fn):
     """call_regions.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
     out = []
@@ -1541,6 +1570,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # columns for the fine pass: call regions plus a pad, so a run has room to develop
     fine_cols, fine_windows = [], []
+    dup_l2r_of = read_dup_l2r(args.call_regions) if args.call_regions else {}
+    if dup_l2r_of:
+        print(f"covscan: per-locus dup_l2r from call_regions.tsv: "
+              f"{', '.join(f'{k}={v}' for k, v in sorted(dup_l2r_of.items()))}",
+              file=sys.stderr)
     if args.call_regions:
         creg = read_call_regions(args.call_regions)
         pad = args.fine_pad
@@ -1920,7 +1954,14 @@ def main(argv: list[str] | None = None) -> int:
             zs_ = np.array([r_[8] for r_ in rows if r_[3] == fid], dtype=float)
             sds = [r_[9] for r_ in rows if r_[3] == fid and np.isfinite(r_[9])]
             raw = float(np.median(sds)) if sds else float("nan")
-            theo = args.dup_l2r / raw if raw and np.isfinite(raw) and raw > 0 else float("inf")
+            # Per-locus dup_l2r when call_regions.tsv supplies one, else the global default.
+            # NOTE this is INERT on a cohort with a tight null: dup_sep there runs 13-41 while
+            # z_for_locus only deviates from z_call below z_call + min_headroom (5.5), so the
+            # threshold stays 4.0 whatever dup_l2r says. It bites only where separation is already
+            # marginal -- the noisy sWGA cohort, whose dup_sep is 5.8-9.8.
+            gene_of_fp = next((r_[2] for r_ in rows if r_[3] == fid), None)
+            dl2r = dup_l2r_of.get(gene_of_fp, args.dup_l2r)
+            theo = dl2r / raw if raw and np.isfinite(raw) and raw > 0 else float("inf")
             # EMPIRICAL dup level: where the elevated samples actually sit, not where a clean
             # 1->2 copy change says they should. The theoretical level (dup_l2r / null spread)
             # reaches 17-42 on a cohort with a tight null, while real carriers sit at z 6-10 --
