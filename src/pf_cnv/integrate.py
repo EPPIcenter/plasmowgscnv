@@ -224,8 +224,26 @@ def load_covscan(spec) -> dict[tuple[str, str], dict]:
                     "covscan_qc": r.get("covscan_qc", ""),       # pass/marginal/noisy
                     "null_quality": r.get("null_quality", ""),   # full/provisional/unusable
                     "null_weight": r.get("null_weight", ""),     # 0-1, n_reference / null_full_n
+                    # own | rescued:<donor>:r=0.82 -- a small group whose null was built from a
+                    # similar well-powered group's reference samples. Admissible (its weight is
+                    # capped just above the gate on purpose) but itemized, because a borrowed
+                    # null is not the group's own.
+                    "null_source": r.get("null_source", "own"),
+                    "z_own": r.get("z_own", ""),
                 }
     return out
+
+
+def covscan_rescued(cs: dict | None) -> bool:
+    """Did this sample's covscan verdict come from a BORROWED null?
+
+    Small groups fail two ways and only one is low power: reference_samples selects on dispersion,
+    not CNV status, so a 29-sample group where 21 carry the same duplication builds 70% of its
+    "reference" set from carriers. Borrowing a similar group's references fixes both (1/21 -> 12/21
+    true carriers at zero FP on the control cohort), but the evidence is no longer the group's own,
+    so it is itemized in call_source rather than silently blended in.
+    """
+    return bool(cs) and str(cs.get("null_source", "own")).startswith("rescued")
 
 
 def covscan_usable(cs: dict | None, min_null_weight: float = 0.8) -> bool:
@@ -461,10 +479,28 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 cs_del = bool(cs_seg_supports or cs_fp_supports)
                 if db_confirmed:
                     cls, final, conf = deletion_type, "deletion", "high"
+                elif db_indeterminate:
+                    # Checked BEFORE the generic coverage clause: "delbreak saw the coverage pattern
+                    # but could not assign a mechanism" is strictly more informative than "some
+                    # coverage line fired", and it is the class that carries the measured precision
+                    # (33% at hrp2, 25% at hrp3). Ordering it after meant a covscan-corroborated
+                    # indeterminate fell into deletion_coverage_no_breakpoint and lost the delbreak
+                    # information entirely.
+                    #
+                    # It is NOT the empty class the old `no_call` implied: it holds **52% of all
+                    # hrp2 true deletions** on the hrp benchmark, more than delbreak's confirmed
+                    # class does. Burying that loses half the hrp2 truth; calling it a deletion
+                    # overstates a 1-in-3. `deletion_tentative` is the honest middle and mirrors
+                    # amplification_tentative.
+                    cls, final, conf = "deletion_indeterminate", "deletion_tentative", "low"
+                    # covscan corroboration lifts it: within hrp3's indeterminates an admissible
+                    # covscan `del` runs 67% precise against the 25% baseline, and an admissible
+                    # covscan NON-del was 0/7. It reaches only 13 of 67 samples (covscan abstains on
+                    # the rest, and on ALL 36 hrp2 indeterminates), so it lifts rather than decides.
+                    if cs_del and cs_ok:
+                        conf = "moderate"
                 elif db_coverage or cov == 1 or nc_supports or cs_del:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
-                elif db_indeterminate:
-                    cls, final, conf = "deletion_indeterminate", "no_call", "low"
                 else:
                     cls, final, conf = "no_deletion", "no_call", "moderate"
                 # A confident "no deletion here" needs covscan to have actually looked. Where it
@@ -483,6 +519,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if nc_supports:         sources.append("naive_dcr_block")
                 if cs_fp_supports:      sources.append("covscan_footprint_elevation")
                 if cs_seg_supports:     sources.append("covscan_segment")
+                if (cs_fp_supports or cs_seg_supports) and covscan_rescued(cs):
+                    sources.append("covscan_rescued_null")
             else:
                 # het enters the truth table ONLY when co-localized with coverage (see above).
                 cls, final, conf = concordance(cov, het_colocated, fa_call, call_type)
@@ -502,6 +540,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if nc_supports:         sources.append("naive_dcr_block")
                 if cs_fp_supports:      sources.append("covscan_footprint_elevation")
                 if cs_seg_supports:     sources.append("covscan_segment")
+                if (cs_fp_supports or cs_seg_supports) and covscan_rescued(cs):
+                    sources.append("covscan_rescued_null")
 
             n_lines = len(sources)
             call_source = "+".join(sources)

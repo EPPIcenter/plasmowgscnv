@@ -70,13 +70,14 @@ process COVSCAN {
     // we find" -- see covscan_discovered.tsv's bound_concordance / carrier_fraction columns for
     // ranking it.
     publishDir "${params.outdir}/integrate", mode: params.publish_dir_mode,
-               pattern: 'covscan_discovered.tsv'
+               pattern: 'covscan_discovered*.tsv'
 
     input:
     path regions, stageAs: 'cov/*'
     path control_bed
     path call_regions
     path footprints
+    path paralogs
     path cohort_manifest
     tuple path(ref), path(fai)
 
@@ -85,7 +86,12 @@ process COVSCAN {
     path 'covscan_loci.tsv',      emit: loci
     path 'covscan_samples.tsv',   emit: samples
     path 'covscan_coverage_class.tsv', emit: covclass
+    path 'covscan_track.tsv.gz', emit: track, optional: true
     path 'covscan_discovered.tsv', emit: discovered, optional: true
+    // one row per (candidate, carrier) with that carrier's z and copy ratio -- discovery's carrier
+    // list is 60-70% precise and the strength separates true from false (AUC 0.79-0.92), so the
+    // cut belongs downstream in a table rather than in the scan's own thresholds
+    path 'covscan_discovered_carriers.tsv', emit: discovered_carriers, optional: true
 
     script:
     // Nulls are built per prep group. Coverage bias is a property of the library prep, so a cohort
@@ -99,7 +105,17 @@ process COVSCAN {
     // --footprints is REQUIRED, not optional: without it covscan skips per-locus scoring entirely
     // and never writes covscan_loci.tsv, which this process declares as an output.
     def disc = params.covscan_discover ? '--discover' : ''
-    def dsc = " --discover-dedupe-frac ${params.covscan_discover_dedupe_frac}" +
+    def par = paralogs.name != 'NO_PARALOGS.txt' ? "--paralog-bed ${paralogs}" : ''
+    // Default scope is the call regions +/- --fine-pad; a BED overrides it and
+    // covscan_emit_track_genome takes the whole scanned genome (expensive, see the param note).
+    def trk = params.covscan_emit_track
+        ? '--emit-track' + (params.covscan_emit_track_bed_fnp
+            ? " --emit-track-bed ${file(params.covscan_emit_track_bed_fnp, checkIfExists: true)}"
+            : (params.covscan_emit_track_genome ? ' --emit-track-genome' : ''))
+        : ''
+    def dsc = (params.covscan_discover_scales ? " --discover-scales ${params.covscan_discover_scales}" : '') +
+              " --discover-annulus-frac ${params.covscan_discover_annulus_frac}" +
+              " --discover-dedupe-frac ${params.covscan_discover_dedupe_frac}" +
               " --discover-min-concordance ${params.covscan_discover_min_concordance}" +
               (params.covscan_discover_tiles ? " --discover-tiles ${params.covscan_discover_tiles}" : '') +
               (params.covscan_discover_min_span ? " --discover-min-span ${params.covscan_discover_min_span}" : '')
@@ -109,11 +125,15 @@ process COVSCAN {
           (params.covscan_gc_fit_controls ? ' --gc-fit-controls' : '')
         : ''
     """
-    python -m pf_cnv.covscan --regions cov ${disc} \\
+    python -m pf_cnv.covscan --regions cov ${disc} ${trk} \\
         --control-bed ${control_bed} \\
         --call-regions ${call_regions} \\
-        --footprints ${footprints} \\
+        --footprints ${footprints} ${par} \\
         ${manifest} \\
+        --window-size ${params.covscan_window_size} \\
+        ${params.covscan_window_step ? "--window-step ${params.covscan_window_step}" : ''} \\
+        --smoother ${params.covscan_smoother} \\
+        ${params.covscan_discover_smoother ? "--discover-smoother ${params.covscan_discover_smoother}" : ''} \\
         --tiles ${params.covscan_tiles} --min-span ${params.covscan_min_span} \\
         --fine-tiles ${params.covscan_fine_tiles} --fine-min-span ${params.covscan_fine_min_span} \\
         --fine-pad ${params.covscan_fine_pad} \\
@@ -123,6 +143,10 @@ process COVSCAN {
         --ref-min-n ${params.covscan_ref_min_n} \\
         --control-max-disp ${params.covscan_control_max_disp} \\
         --min-group-n ${params.covscan_min_group_n} \\
+        ${params.covscan_rescue_small ? '--rescue-small' : '--no-rescue-small'} \\
+        --rescue-min-similarity ${params.covscan_rescue_min_similarity} \\
+        --rescue-min-donor-ref ${params.covscan_rescue_min_donor_ref} \\
+        --rescue-weight-cap ${params.covscan_rescue_weight_cap} \\
         --swga-autocorr-hi ${params.covscan_swga_autocorr_hi} \\
         --swga-autocorr-lo ${params.covscan_swga_autocorr_lo} \\
         --subtelo-terminal-bp ${params.covscan_subtelo_terminal_bp} \\
@@ -133,6 +157,8 @@ process COVSCAN {
         --depth-pseudocount ${params.covscan_depth_pseudocount} \\
         --segment-gene-tol ${params.covscan_segment_gene_tol} \\
         --segment-del-reach ${params.covscan_segment_del_reach} \\
+        --segment-del-depth-frac ${params.covscan_segment_del_depth_frac} \\
+        --segment-del-min-windows ${params.covscan_segment_del_min_windows} \\
         --segment-del-gap-z ${params.covscan_segment_del_gap_z} \\
         ${params.covscan_median_callable ? '--median-callable' : '--no-median-callable'} \\
         ${gc} ${dsc} \\

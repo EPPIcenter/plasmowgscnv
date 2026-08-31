@@ -216,3 +216,38 @@ def test_covscan_usable_falls_back_to_the_tier_for_older_tables():
     assert not covscan_usable(old_prov)
     # a malformed weight falls back too rather than raising
     assert covscan_usable({**old_full, "null_weight": "n/a"})
+
+
+def test_indeterminate_mechanism_is_tentative_not_silence():
+    """delbreak's `indeterminate_no_mechanism` holds 52% of all hrp2 true deletions on the hrp
+    benchmark at 33% precision (25% at hrp3). `no_call` buried half the truth; `deletion` would
+    overstate a 1-in-3. Tentative is the honest middle."""
+    db = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "",
+                          "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
+    r = _drow(_dcs(segment_call="none"), delbreak=db)
+    assert r["concordance_class"] == "deletion_indeterminate"
+    assert r["final_call"] == "deletion_tentative"
+    assert r["confidence"] == "low"
+
+
+def test_covscan_corroboration_lifts_an_indeterminate_deletion():
+    """An admissible covscan `del` runs 67% precise inside hrp3's indeterminates against a 25%
+    baseline -- enough to lift confidence, not enough to decide."""
+    db = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "",
+                          "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
+    lifted = _drow(_dcs(segment_call="del"), delbreak=db)
+    assert lifted["final_call"] == "deletion_tentative"
+    assert lifted["confidence"] == "moderate"
+    # an INADMISSIBLE covscan must not lift it -- covscan abstains on all 36 hrp2 indeterminates
+    silent = _drow(_dcs(segment_call="del", covscan_qc="noisy"), delbreak=db)
+    assert silent["confidence"] == "low"
+
+
+def test_a_confirmed_breakpoint_still_outranks_a_tentative_one():
+    db_conf = {("S", "hrp3"): {"deletion_present": True,
+                               "deletion_type": "Chromosome 11 recombination",
+                               "call_status": "deletion", "breakpoint_region": "bp"}}
+    db_ind = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "",
+                              "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
+    assert _drow(_dcs(), delbreak=db_conf)["final_call"] == "deletion"
+    assert _drow(_dcs(), delbreak=db_ind)["final_call"] == "deletion_tentative"

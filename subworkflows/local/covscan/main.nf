@@ -13,6 +13,7 @@ workflow COVSCAN_WF {
     control_bed       // path
     call_regions      // path
     footprints        // path -- breakpoints_tandem.tsv; REQUIRED for the per-locus table
+    paralogs          // path -- paralog_genes.bed (NO_PARALOGS.txt sentinel to skip)
     cohort_manifest   // path (NO_MANIFEST.txt sentinel when not supplied)
     genome_fnp        // path or null -- reference FASTA for GC correction
 
@@ -28,7 +29,7 @@ workflow COVSCAN_WF {
                          file("${genome_fnp}.fai", checkIfExists: true)])
         : Channel.value([file("${projectDir}/etc/NO_GENOME.txt"),
                          file("${projectDir}/etc/NO_GENOME.txt.fai")])
-    COVSCAN(ch_regions.collect(), control_bed, call_regions, footprints,
+    COVSCAN(ch_regions.collect(), control_bed, call_regions, footprints, paralogs,
             cohort_manifest, ch_ref)
 
     emit:
@@ -37,4 +38,6 @@ workflow COVSCAN_WF {
     samples  = COVSCAN.out.samples
     covclass = COVSCAN.out.covclass
     discovered = COVSCAN.out.discovered
+    discovered_carriers = COVSCAN.out.discovered_carriers
+    track      = COVSCAN.out.track
 }

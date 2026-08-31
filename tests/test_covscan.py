@@ -410,3 +410,216 @@ def test_zero_floor_leaves_non_zero_windows_untouched():
     # the pseudocount shifts the untouched windows too, compressing the scale toward zero
     assert pseudo[0, 1] != pytest.approx(np.log2(0.5))
     assert abs(pseudo[0, 3]) < abs(floored[0, 3])
+
+
+def test_partial_gene_deletion_is_counted_not_averaged():
+    """D10's hrp2 breakpoint sits INSIDE the gene -- a fraction rule would drop a real deletion.
+
+    Real relative depths at hrp2's three windows (500 bp windows, sample median 614.8x):
+        D10-UCSF   0.91  0.23  0.00   <- deletion removes the 3' two-thirds
+        FCR3-UCSF  0.91  1.75  1.05   <- hrp2 intact
+        HB3-UCSF   0.98  1.52  1.23   <- hrp2 intact
+    D10 depletes ONE of three windows. A "half the gene must be deleted" rule scores it 0.33 and
+    rejects it; counting windows admits it. A fraction is also resolution-dependent -- the same
+    event scores differently once windows overlap at a 250 bp step.
+    """
+    lo = np.log2(0.05)                       # a zero-depth window sits on the zero floor
+    d10 = np.array([np.log2(0.91), np.log2(0.23), lo])
+    fcr3 = np.array([np.log2(0.91), np.log2(1.75), np.log2(1.05)])
+    cols = [0, 1, 2]
+
+    n_d10, min_d10 = covscan.gene_depleted_windows(d10, cols, 0.10)
+    n_fcr3, min_fcr3 = covscan.gene_depleted_windows(fcr3, cols, 0.10)
+
+    assert n_d10 >= 1                        # admitted by the shipped default
+    assert n_d10 / len(cols) < 0.5           # ...and would have been REJECTED by a 0.5 fraction
+    assert min_d10 <= 0.10
+    assert n_fcr3 == 0 and min_fcr3 > 0.5    # an intact gene is nowhere near
+
+    # a whole-gene deletion (the hrp3 short-stoppers) depletes every window
+    whole = np.full(3, lo)
+    assert covscan.gene_depleted_windows(whole, cols, 0.10)[0] == 3
+
+
+def test_gene_depletion_rejects_the_hrp2_false_positives():
+    """The 6 hrp2 FPs the runway test could not separate: gene depth 0.30-0.78, never near zero."""
+    for depths in ([0.706, 0.401, 0.302], [0.85, 0.834, 0.657], [1.277, 1.559, 0.737],
+                   [1.531, 1.851, 0.391], [1.504, 1.95, 0.751], [1.352, 1.731, 0.779]):
+        lr = np.log2(np.array(depths))
+        n, mn = covscan.gene_depleted_windows(lr, [0, 1, 2], 0.10)
+        assert n == 0, f"{depths} should not look deleted"
+        assert mn > 0.10
+
+
+def test_gene_depletion_handles_an_empty_window_set():
+    n, mn = covscan.gene_depleted_windows(np.array([1.0]), [], 0.10)
+    assert n == 0 and np.isnan(mn)
+
+
+def test_overlapping_windows_rescale_tiles_to_hold_the_genomic_span():
+    """A sliding window of N tiles spans N*step + (window - step) bp, so overlap SHRINKS the span
+    of every --tiles setting. At step = window/2 an un-rescaled run silently covers half the
+    sequence it did before, which makes a stepped run incomparable to a flat one."""
+    def span(tiles, window, step):
+        return tiles * step + (window - step)
+
+    # flat: 20 tiles of 500 bp = 10 kb
+    assert span(20, 500, 500) == 10000
+    # same setting at a 250 bp step covers only ~5 kb -- the trap
+    assert span(20, 500, 250) == 5250
+    # doubling the tiles restores it
+    assert span(40, 500, 250) == 10250
+    # which is what the rescale factor produces
+    factor = 500 / 250
+    assert int(round(20 * factor)) == 40
+    assert int(round(8 * factor)) == 16      # fine pass
+    assert int(round(15 * factor)) == 30     # discovery pass
+
+
+def test_overlap_stride_must_be_per_block_not_global():
+    """Global index striding takes the WRONG windows once blocks restart the tiling.
+
+    Every core block starts its own tiling, so a block holding an ODD number of overlapping
+    windows throws the next block onto the offset phase. On IMMERSE Uganda `stepped[0::2]`
+    differed from the true flat set at 16,610 of 41,714 windows -- 40% of the genome taken 250 bp
+    out of phase -- which silently invalidated a whole comparison.
+    """
+    # block A has an ODD window count, so global parity flips for block B
+    blkA = [(0 + 250 * i, 500 + 250 * i, i) for i in range(5)]        # starts 0,250,500,750,1000
+    off = 100000
+    blkB = [(off + 250 * i, off + 500 + 250 * i, 5 + i) for i in range(4)]
+    wins = blkA + blkB
+
+    glob = [w for k, w in enumerate(wins) if k % 2 == 0]
+    per_block = ([w for k, w in enumerate(blkA) if k % 2 == 0]
+                 + [w for k, w in enumerate(blkB) if k % 2 == 0])
+
+    # per-block striding keeps every block ON phase: starts are multiples of 500 from block start
+    assert all((s - blkA[0][0]) % 500 == 0 for s, _e, _c in per_block[:3])
+    assert all((s - blkB[0][0]) % 500 == 0 for s, _e, _c in per_block[3:])
+    # global striding puts block B a step out of phase
+    bglob = [w for w in glob if w[0] >= off]
+    assert any((s - blkB[0][0]) % 500 != 0 for s, _e, _c in bglob)
+    assert glob != per_block
+
+
+def test_contiguous_blocks_drives_the_stride_selection():
+    """The stride is applied inside contiguous_blocks output, so a genomic gap restarts phase."""
+    w = [(0, 500, 0), (250, 750, 1), (500, 1000, 2), (90000, 90500, 3), (90250, 90750, 4)]
+    blocks = covscan.contiguous_blocks(w, 1000)
+    assert [len(b) for b in blocks] == [3, 2]
+    sel = [c for b in blocks for k, (_s, _e, c) in enumerate(b) if k % 2 == 0]
+    assert sel == [0, 2, 3]          # phase restarts at the gap, so column 3 is kept
+
+
+def test_merge_scales_keeps_the_narrow_extent_when_the_annulus_is_empty():
+    """Wide pass over-reached: the true event is narrow, the annulus carries nothing."""
+    narrow = dict(chrom="c1", a=100000, b=120000, dir="dup", sep=9.0, carriers=("S1", "S2"))
+    wide = dict(chrom="c1", a=90000, b=135000, dir="dup", sep=6.0, carriers=("S1", "S2"))
+    calls = []
+
+    def annulus(chrom, wa, wb, na, nb, carriers):
+        calls.append((wa, wb, na, nb))
+        return 0.4                      # flanks are flat -> the wide extent is not real
+
+    out = covscan.merge_scales([narrow, wide], annulus, keep_larger_frac=0.5)
+    assert len(out) == 1
+    assert (out[0]["a"], out[0]["b"]) == (100000, 120000)
+    assert calls, "the annulus must actually be scored, not assumed"
+
+
+def test_merge_scales_keeps_the_wide_extent_when_the_annulus_carries_the_event():
+    """Narrow pass caught a strong sub-region of a genuinely wide, weak event."""
+    narrow = dict(chrom="c1", a=100000, b=120000, dir="dup", sep=9.0, carriers=("S1",))
+    wide = dict(chrom="c1", a=80000, b=160000, dir="dup", sep=6.0, carriers=("S1",))
+    out = covscan.merge_scales([narrow, wide],
+                               lambda *a, **k: 7.0,   # annulus is elevated too
+                               keep_larger_frac=0.5)
+    assert len(out) == 1
+    assert (out[0]["a"], out[0]["b"]) == (80000, 160000)
+
+
+def test_merge_scales_cannot_decide_on_signal_strength_alone():
+    """The narrow candidate is the STRONGER one in both cases -- which is why strength cannot be
+    the discriminator and the annulus has to be scored."""
+    narrow = dict(chrom="c1", a=100000, b=120000, dir="dup", sep=9.0, carriers=("S1",))
+    wide = dict(chrom="c1", a=80000, b=160000, dir="dup", sep=6.0, carriers=("S1",))
+    empty = covscan.merge_scales([narrow, wide], lambda *a, **k: 0.2, keep_larger_frac=0.5)
+    full = covscan.merge_scales([narrow, wide], lambda *a, **k: 7.0, keep_larger_frac=0.5)
+    # identical inputs and identical separations, opposite outcomes -- decided only by the annulus
+    assert (empty[0]["a"], empty[0]["b"]) != (full[0]["a"], full[0]["b"])
+
+
+def test_merge_scales_leaves_disjoint_and_opposite_direction_candidates_alone():
+    a = dict(chrom="c1", a=100, b=200, dir="dup", sep=5.0, carriers=("S1",))
+    b = dict(chrom="c1", a=9000, b=9900, dir="dup", sep=4.0, carriers=("S1",))
+    c = dict(chrom="c1", a=100, b=200, dir="del", sep=4.5, carriers=("S1",))
+    out = covscan.merge_scales([a, b, c], lambda *a_, **k: 0.0, keep_larger_frac=0.5)
+    assert len(out) == 3
+
+
+def test_genes_overlapped_is_separate_from_footprint_capture():
+    """A catalogued footprint can sit tens of kb from its own gene, so labelling a candidate by the
+    footprint it touches claimed 'MDR1' for things 85 kb from MDR1. The two are now separate."""
+    creg = [("MDR1", "c5", 778906, 991721, 957890, 962149)]
+    known = [("PfMDR1_dup_1", "MDR1", "c5", 860000, 900000)]
+    # a candidate over the MDR1 footprint but nowhere near the gene body
+    assert covscan.genes_overlapped("c5", 862252, 874252, creg) == []
+    fid, gene, frac = covscan.footprint_capture("c5", 862252, 874252, known)
+    assert gene == "MDR1" and frac > 0.2          # reported, but as footprint capture only
+    # a candidate over the gene body itself
+    assert covscan.genes_overlapped("c5", 955000, 965000, creg) == ["MDR1"]
+    # capture is a fraction OF THE FOOTPRINT, so a wide candidate swallowing it scores ~1
+    assert covscan.footprint_capture("c5", 800000, 950000, known)[2] == pytest.approx(1.0)
+    # nothing to report when there is no catalogued span nearby
+    assert covscan.footprint_capture("c5", 100, 200, known) == ("", "", 0.0)
+
+
+def test_track_defaults_to_the_call_regions_not_the_genome():
+    """The track is for plotting a locus. Genome-wide is n_samples x n_windows rows -- 77M at
+    1,872 samples -- so it has to be asked for, not fallen into."""
+    by = {"c1": [(0, 500, 0), (500, 1000, 1), (1000, 1500, 2)]}
+    fine = [1, 2]
+    assert covscan.track_columns(by, 3, fine) == [1, 2]
+    assert covscan.track_columns(by, 3, fine, genome=True) == [0, 1, 2]
+    # an explicit BED wins over both
+    assert covscan.track_columns(by, 3, fine, bed={"c1": [(0, 400)]}, genome=True) == [0]
+
+
+def test_track_falls_back_to_the_genome_without_call_regions():
+    """No call regions means no fine columns; scoping to them would emit an empty track."""
+    by = {"c1": [(0, 500, 0), (500, 1000, 1)]}
+    assert covscan.track_columns(by, 2, []) == [0, 1]
+
+
+def test_pick_donor_requires_similarity_not_size():
+    """A wrong donor inflates every z in the recipient (its negatives landed at z 9.9 on the
+    control cohort). Size must never win over profile similarity."""
+    rng = np.random.default_rng(0)
+    base = rng.normal(size=400)
+    cent = {
+        "small": base,
+        "similar": base + rng.normal(scale=0.3, size=400),   # well correlated
+        "huge_but_wrong": -base,                             # anti-correlated, many refs
+    }
+    counts = {"small": 12, "similar": 150, "huge_but_wrong": 9000}
+    assert covscan.pick_donor(cent, counts, "small", 0.5, 100)[0] == "similar"
+    # nothing clears the floor -> no rescue rather than a bad one
+    assert covscan.pick_donor({"small": base, "huge_but_wrong": -base},
+                              {"small": 12, "huge_but_wrong": 9000}, "small", 0.5, 100) is None
+
+
+def test_pick_donor_ignores_underpowered_groups():
+    """A donor that is itself small has nothing to lend."""
+    rng = np.random.default_rng(1)
+    base = rng.normal(size=400)
+    cent = {"small": base, "twin": base + rng.normal(scale=0.1, size=400)}
+    assert covscan.pick_donor(cent, {"small": 12, "twin": 30}, "small", 0.5, 100) is None
+    assert covscan.pick_donor(cent, {"small": 12, "twin": 300}, "small", 0.5, 100)[0] == "twin"
+
+
+def test_group_centroid_is_the_member_median():
+    """Same definition as cluster.centroids(), so the donor search agrees with the clustering that
+    produced the groups. Median, so a handful of outlying members cannot move it."""
+    sub = np.array([[1.0, 1.0], [1.0, 1.0], [9.0, 9.0]])
+    assert list(covscan.group_centroid(sub)) == [1.0, 1.0]

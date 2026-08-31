@@ -157,6 +157,9 @@ workflow {
                    file(params.covscan_control_bed_fnp, checkIfExists: true),
                    file(params.call_regions_fnp, checkIfExists: true),
                    file(params.breakpoints_tandem_fnp, checkIfExists: true),
+                   params.covscan_paralog_bed_fnp
+                       ? file(params.covscan_paralog_bed_fnp, checkIfExists: true)
+                       : file("${projectDir}/etc/NO_PARALOGS.txt"),
                    ch_cohorting, params.genome_fnp)
         // covscan classifies coverage UNIFORMITY from shape (lag-1 autocorrelation), so the label
         // that gates Delly is derived, not supplied. It names a phenotype, not a protocol. An explicit --delbreak_prep_manifest_fnp still

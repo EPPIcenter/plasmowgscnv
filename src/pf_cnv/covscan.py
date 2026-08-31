@@ -93,6 +93,66 @@ def overlapping_columns(by_chrom, bed) -> list[int]:
     return sorted(cols)
 
 
+def group_centroid(sub) -> np.ndarray:
+    """A group's coverage-bias profile: the median member log-ratio per window.
+
+    Deliberately the SAME quantity cluster.centroids() writes to cluster_centroids.tsv -- median
+    over all members, over all windows -- recomputed here so the donor search does not depend on
+    that file being present. Two narrower definitions were tried and both attenuate the signal:
+    restricting to the reference rows makes the median noisy in exactly the small groups this is
+    for, and restricting to the CONTROL windows drops the high-variance windows where prep bias is
+    most visible. Together they read r=0.54 for a pair the clustering scores at 0.78, which is
+    enough to push a genuinely similar donor below the floor.
+
+    Carriers in the profile are not a concern: a 30 kb event is a rounding error across 40k windows.
+    """
+    return np.nanmedian(sub, axis=0)
+
+
+def pick_donor(centroids, ref_counts, recipient, min_similarity, min_donor_ref):
+    """Best donor group for `recipient`, or None.
+
+    A donor must be well powered in its OWN right (`min_donor_ref`) and its bias profile must
+    actually resemble the recipient's. The similarity floor is not optional: a deliberately wrong
+    donor (centroid r < 0) inflated every z in the recipient -- its NEGATIVES landed at z 9.9,
+    which would call the whole group -- while its threshold-free AUC looked *better* than the good
+    donor's. AUC is the wrong lens because calling happens at a fixed z; borrowing from an
+    unrelated group destroys the calibration, not the ranking. Never pick a donor by size alone.
+    """
+    me = centroids.get(recipient)
+    if me is None:
+        return None
+    best = None
+    for g, c in centroids.items():
+        if g == recipient or ref_counts.get(g, 0) < min_donor_ref:
+            continue
+        ok = np.isfinite(me) & np.isfinite(c)
+        if ok.sum() < 100:
+            continue
+        a, b = me[ok], c[ok]
+        if a.std() == 0 or b.std() == 0:
+            continue
+        r = float(np.corrcoef(a, b)[0, 1])
+        if r >= min_similarity and (best is None or r > best[1]):
+            best = (g, r)
+    return best
+
+
+def track_columns(by_chrom, n_windows, fine_cols, bed=None, genome=False) -> list[int]:
+    """Window columns the per-window track covers.
+
+    The default is the FINE columns -- the call regions plus their pad -- because the plot a
+    reviewer wants is of a locus, and genome-wide is n_samples x n_windows rows (77M at 1,872
+    samples / 500 bp). An explicit BED names other regions; `genome` takes everything, as does a
+    run with no call regions to scope to.
+    """
+    if bed is not None:
+        return sorted(overlapping_columns(by_chrom, bed))
+    if genome or not fine_cols:
+        return list(range(n_windows))
+    return sorted(fine_cols)
+
+
 def classify_sample_qc(disp, max_disp: float, marginal_disp: float, outlier_z: float):
     """Per-sample noise tier within ONE group: pass / marginal / noisy.
 
@@ -485,7 +545,7 @@ def sliding_mean(x: np.ndarray, k: int) -> np.ndarray:
     return (cs[:, k:] - cs[:, :-k]) / k
 
 
-def sliding_median(x: np.ndarray, k: int, chunk: int = 128) -> np.ndarray:
+def sliding_median(x: np.ndarray, k: int, budget_bytes: int = 300_000_000) -> np.ndarray:
     """Median over every run of k consecutive columns (step 1). Same shape as sliding_mean.
 
     A boxcar MEAN blurs a step by construction: a window straddling a breakpoint averages event
@@ -495,11 +555,14 @@ def sliding_median(x: np.ndarray, k: int, chunk: int = 128) -> np.ndarray:
     robust to a single spiking window, which on sWGA libraries is the dominant noise.
 
     Chunked over samples: the strided view is n_samples x n_out x k, which is 12 GB at
-    1872 x 41k x 20, so it is built a slice at a time.
+    1872 x 41k x 20 -- and 3.4 GB per 128-sample chunk once windows overlap (83k windows, 40
+    tiles). The chunk is therefore sized from a byte budget rather than fixed, so doubling the
+    window count or the tile count does not quietly quadruple peak memory.
     """
     if k <= 1:
         return x
     n_out = x.shape[1] - k + 1
+    chunk = max(8, int(budget_bytes // max(n_out * k * 8, 1)))
     out = np.empty((x.shape[0], n_out), dtype=float)
     for i in range(0, x.shape[0], chunk):
         sl = x[i:i + chunk]
@@ -812,6 +875,38 @@ def separation_score(z, z_call, min_spread: float = 1.0):
     return float((np.median(z[hi]) - np.median(rest)) / spread), int(hi.sum())
 
 
+def gene_depleted_windows(lr_row, cols, depth_frac: float):
+    """(n windows at or below `depth_frac` of the sample median, minimum relative depth).
+
+    For a DELETION the natural measure is raw relative depth, not a z-score: a deletion means no
+    reads. Aggregating a z over a wider interval destroys that -- it averages the deleted gene
+    windows with whatever intact sequence the interval also spans, which is exactly why the
+    runway test fails when a breakpoint sits close to the gene (the runway is mostly intact
+    pre-gene sequence and three deleted gene windows cannot pull the mean negative).
+
+    Measured on the hrp cohort's short-stopping segments: all 8 real hrp3 deletions score 1.00
+    here while all 6 hrp2 false positives score 0.00, against a runway z that spans -28.5 to -0.35
+    for the hrp3 group alone and overlaps the hrp2 range entirely.
+
+    Counted, not averaged as a FRACTION, because a deletion may remove only PART of the gene:
+    D10's hrp2 breakpoint sits inside the gene, so its three windows read 0.91 / 0.23 / 0.00 --
+    a fraction of 0.33, which a "half the gene" rule would reject even though D10 is a canonical
+    hrp2 deletion. A fraction is also resolution-dependent: the same event scores differently at
+    250 bp stepping than at 500 bp. One depleted window is one depleted window.
+
+    Separation on the data available: D10 and all 8 hrp3 short-stoppers reach 0.00 minimum depth,
+    while hrp2-intact strains (FCR3 0.91, HB3 0.98) and the 6 hrp2 false positives (0.30-0.78)
+    stay well clear.
+
+    `lr_row` is the sample's PRE-baseline log2 ratio (log2 depth / sample median), so 2**lr is the
+    relative depth directly. Needs no null and no reference set.
+    """
+    if len(cols) == 0:
+        return 0, float("nan")
+    rel = np.power(2.0, np.asarray(lr_row)[cols])
+    return int(np.sum(rel <= depth_frac)), float(np.min(rel))
+
+
 def bound_concordance(members, a, b):
     """How much the carriers AGREE on where the event is. (median reciprocal overlap, MADs in bp)
 
@@ -837,6 +932,50 @@ def bound_concordance(members, a, b):
     return float(np.median(rec)), float(mad(st)), float(mad(en))
 
 
+def merge_scales(cands, annulus_z, keep_larger_frac: float = 0.5):
+    """Collapse nested candidates from different scan scales, keeping the RIGHT extent.
+
+    A wide pass and a narrow pass disagree in two opposite ways and the fix differs:
+
+    * the true event is NARROW and the wide pass swallowed non-event flanks -- the wide candidate
+      is diluted and the narrow one is correct;
+    * the true event is WIDE with a weak signal, and the narrow pass locked onto a strong
+      sub-region -- the narrow candidate is a fragment and the wide one is correct.
+
+    Signal strength cannot separate these: the narrow candidate is the stronger one in BOTH.
+    What separates them is the ANNULUS -- the sequence inside the wide candidate but outside the
+    narrow one. If the event really extends that far the annulus is elevated too; if the wide pass
+    merely over-reached, it is not. So the annulus is scored directly.
+
+    `annulus_z(chrom, a, b, carriers)` must return the carriers' median z over [a,b).
+    """
+    out = []
+    for c in sorted(cands, key=lambda x: -abs(x["sep"])):
+        nested = None
+        for k in out:
+            if k["chrom"] != c["chrom"] or k["dir"] != c["dir"]:
+                continue
+            if c["a"] >= k["a"] and c["b"] <= k["b"]:
+                nested = ("inner", k); break
+            if k["a"] >= c["a"] and k["b"] <= c["b"]:
+                nested = ("outer", k); break
+        if nested is None:
+            out.append(c); continue
+        rel, kept = nested
+        wide, narrow = (c, kept) if rel == "outer" else (kept, c)
+        za = annulus_z(wide["chrom"], wide["a"], wide["b"], narrow["a"], narrow["b"],
+                       narrow.get("carriers", ()))
+        # the annulus carries the event too -> the wide extent is real; otherwise the wide pass
+        # over-reached and the narrow bounds are the event.
+        if za is not None and abs(za) >= keep_larger_frac * abs(narrow["sep"]):
+            if kept is narrow:
+                out[out.index(kept)] = wide
+        else:
+            if kept is wide:
+                out[out.index(kept)] = narrow
+    return out
+
+
 def dedupe_candidates(cands, key_chrom, key_a, key_b, key_dir, frac: float = 0.5):
     """Drop a candidate that reciprocally overlaps an already-kept (higher-ranked) one.
 
@@ -858,6 +997,38 @@ def dedupe_candidates(cands, key_chrom, key_a, key_b, key_dir, frac: float = 0.5
         if not dup:
             kept.append(c)
     return kept
+
+
+def genes_overlapped(chrom, a, b, creg):
+    """Genes whose BODY the candidate overlaps -- the only claim that means "we hit this gene".
+
+    Kept strictly separate from footprint-span matching. A catalogued footprint can run tens of kb
+    from its gene (MDR1's reach 85 kb, plasmepsin's 40 kb), so labelling a candidate by the
+    footprint it touches produced reports saying "MDR1" for something nowhere near MDR1 -- two of
+    Uganda's three apparent known-locus hits were that, at 24-29% carrier concordance, while the
+    one real hit (GCH1) spanned the gene with 84-93%.
+    """
+    return sorted({g for g, c, _ca, _cb, gs, ge in creg
+                   if c == chrom and b > gs and a < ge})
+
+
+def footprint_capture(chrom, a, b, known):
+    """Best (footprint_id, gene, fraction OF THAT FOOTPRINT the candidate covers).
+
+    Reported alongside -- not instead of -- gene-body overlap, because a de-novo candidate that
+    swallows a good chunk of a catalogued event is worth chasing even when it misses the gene
+    itself. `frac` is of the FOOTPRINT, so a candidate covering most of a known span scores high
+    however wide the candidate is.
+    """
+    best = None
+    for fid, gene, kc, ka, kb in known:
+        if kc != chrom or kb <= a or ka >= b:
+            continue
+        inter = max(0, min(kb, b) - max(ka, a))
+        frac = inter / max(kb - ka, 1)
+        if best is None or frac > best[2]:
+            best = (fid, gene, frac)
+    return best or ("", "", 0.0)
 
 
 def classify_novelty(chrom, a, b, known, tol):
@@ -955,18 +1126,59 @@ def main(argv: list[str] | None = None) -> int:
                         "MEAN, i.e. read as average. 0.01 puts a fully deleted window at log2 "
                         "-6.6, comparable in magnitude to a duplication's +1. Set 0 to restore "
                         "the old NaN-and-impute behaviour.")
+    p.add_argument("--overlap-stride", type=int, default=1,
+                   help="when the coverage was built with OVERLAPPING windows, take every Nth "
+                        "window back for the paths that prefer non-overlapping geometry -- the "
+                        "footprint aggregate, the coarse scan and discovery -- while the per-locus "
+                        "FINE scan keeps every window. At step = size/2, stride 2 recovers exactly "
+                        "the flat window set, so one coverage pass serves both. Measured on IMMERSE "
+                        "Uganda the segment line is unchanged by overlap (1 TP either way) while "
+                        "the footprint line and discovery are not. HOWEVER this does NOT restore "
+                        "flat behaviour: measured, stride 2 reproduced the stepped result exactly "
+                        "(24 TP/12 FP, GCH1 still absent), because the damage is UPSTREAM of the "
+                        "scans -- in the GC-corrected matrix itself, not in scan geometry. Kept "
+                        "because the routing is sound and someone will try this idea; do not "
+                        "expect it to recover a flat run.")
+    p.add_argument("--window-size", type=int,
+                   help="window width used to build the coverage (for --tiles rescaling only)")
+    p.add_argument("--window-step", type=int,
+                   help="window start spacing used to build the coverage. When it is smaller than "
+                        "--window-size the windows OVERLAP, so --tiles/--fine-tiles/--discover-"
+                        "tiles are rescaled automatically to hold the same genomic span.")
+    p.add_argument("--discover-smoother", choices=("mean", "median"),
+                   help="smoother for the DISCOVERY scan only (default: --smoother). They want "
+                        "different things: a median sharpens per-sample calling on overlapping "
+                        "windows (hrp2 PPV 38->44, hrp3 85->86) but costs discovery a real locus "
+                        "-- the mean list's GCH1 candidate spans the gene body with 157 carriers, "
+                        "bound concordance 0.94, and 68% of those carriers independently called "
+                        "GCH1-dup, and the median list drops it.")
     p.add_argument("--smoother", choices=("mean", "median"), default="mean",
                    help="how consecutive windows are combined in the sliding scan. A mean blurs "
                         "step edges; a median preserves them and shrugs off a single spiking "
                         "window (the dominant sWGA noise). Costs runtime.")
+    p.add_argument("--segment-del-depth-frac", type=float, default=0.10,
+                   help="a gene window counts as DELETED when its depth falls to this fraction of "
+                        "the sample median. With --segment-del-min-depleted this replaces the "
+                        "runway z-test for admitting a short-stopping deletion segment: on the hrp "
+                        "cohort it separates perfectly (all 8 real hrp3 deletions 1.00, all 6 hrp2 "
+                        "false positives 0.00) where the runway z overlaps completely.")
+    p.add_argument("--segment-del-min-windows", type=int, default=1,
+                   help="how many of the gene's windows must sit at deletion-level depth. A COUNT, "
+                        "not a fraction: a deletion may remove only part of the gene (D10's hrp2 "
+                        "breakpoint is inside it, leaving the 5' third intact), and a fraction is "
+                        "resolution-dependent besides. 0 disables the depth test and falls back to "
+                        "--segment-del-gap-z.")
     p.add_argument("--segment-del-gap-z", type=float, default=3.0,
                    help="a deletion segment stopping short of the gene is admitted only if the "
                         "runway it would cross (segment end THROUGH the gene) is itself depleted "
                         "to this z. Without it the reach is a bare assumption; with it the "
                         "assumption is refutable, and the refutation is what separates the loci -- "
                         "recovered hrp3 deletions score -23.6 to -3.6 there, hrp2 false positives "
-                        "-2.8 to -0.2. The margin between those is thin (0.8 z on 16 samples), so "
-                        "treat 3.0 as calibrated on one benchmark, not as a constant of nature.")
+                        "-2.8 to -0.2 -- BUT those hrp3 figures were the 6 most-negative of 8; "
+                        "over all 8 the range is -28.5 to -0.35 and OVERLAPS the hrp2 range "
+                        "entirely. The two it drops have a breakpoint close to the gene, so their "
+                        "runway is mostly intact pre-gene sequence. A blunt instrument that earns "
+                        "its place on net, not a clean discriminator.")
     p.add_argument("--segment-gene-tol", type=int, default=500,
                    help="breakpoint-attenuation tolerance when matching a de-novo segment to a "
                         "gene. A dup must SPAN THE WHOLE gene body, a del need only touch part of "
@@ -980,6 +1192,17 @@ def main(argv: list[str] | None = None) -> int:
                         "sliding window averages across an excluded region and a run joins over "
                         "it, so min_span gets satisfied by bracketing a gap instead of by "
                         "evidence persisting across new sequence.")
+    p.add_argument("--discover-scales",
+                   help="comma-separated tile counts for MULTI-SCALE discovery, e.g. '15,40,80'. "
+                        "Detection power scales with window width while breakpoint precision "
+                        "scales inversely, so one pass cannot serve both: CRT is invisible to a "
+                        "4 kb window (z 2-3) and clears z=4 in 73%% of carriers at 30 kb. Each "
+                        "scale gets --discover-min-span scaled by the same ratio. Nested "
+                        "candidates from different scales are merged by scoring the ANNULUS -- "
+                        "see merge_scales. Default: the single --discover-tiles pass.")
+    p.add_argument("--discover-annulus-frac", type=float, default=0.5,
+                   help="a wide candidate keeps its extent when the annulus it adds carries at "
+                        "least this fraction of the narrow candidate's separation")
     p.add_argument("--discover-dedupe-frac", type=float, default=0.5,
                    help="collapse candidates overlapping an already-kept one by this reciprocal "
                         "fraction; 0 disables")
@@ -1108,7 +1331,45 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-window-depth", type=float, default=1.0)
     p.add_argument("--out-prefix", default="covscan")
     p.add_argument("--emit-windows", action="store_true",
-                   help="also write the full per-sample z track (large)")
+                   help="also write the full per-sample SLIDING z track (large)")
+    p.add_argument("--emit-track", action="store_true",
+                   help="write a per-window coverage track: the analogue of gCNV's denoised copy "
+                        "ratio, at window resolution rather than per base. Carries the raw "
+                        "per-window copy ratio, a smoothed trace, and a per-window z, so a plot "
+                        "shows both what was CALLED and what merely leaned -- sub-threshold signal "
+                        "worth a second look is invisible in the segment BED by construction.")
+    p.add_argument("--emit-track-bed",
+                   help="restrict --emit-track to these regions (BED), overriding the default "
+                        "scope of the call regions +/- --fine-pad.")
+    p.add_argument("--rescue-small", dest="rescue_small", action="store_true", default=True,
+                   help="SMALL-COHORT RESCUE (default on). A group with fewer than --ref-min-n "
+                        "reference samples borrows the reference samples of the most similar "
+                        "well-powered group to build its null. One-directional: the donor's own "
+                        "null never sees the recipient's samples. Measured on the control cohort, "
+                        "MDR1: a group whose own reference set was 70%% carriers went from 1/21 to "
+                        "12/21 true carriers at zero false positives; a second small group's false "
+                        "positives fell 11 -> 7 with both true carriers kept.")
+    p.add_argument("--no-rescue-small", dest="rescue_small", action="store_false")
+    p.add_argument("--rescue-min-similarity", type=float, default=0.7,
+                   help="minimum centroid correlation between recipient and donor. NOT optional "
+                        "-- see pick_donor() -- and 0.7 rather than 0.5 because a MARGINAL match "
+                        "is also harmful: at r=0.65 a group gained only false positives, where "
+                        "0.78 and 0.83 gained 10 true ones and lost false ones.")
+    p.add_argument("--rescue-min-donor-ref", type=int, default=100,
+                   help="a donor must itself rest on at least this many reference samples")
+    p.add_argument("--rescue-weight-cap", type=float, default=0.9,
+                   help="cap on the rescued group's null_weight, so a borrowed null never reads "
+                        "as good as a native full one while still clearing integrate's gate")
+    p.add_argument("--paralog-bed",
+                   help="annotate discovery candidates with the number of PARALOG genes they "
+                        "overlap. Paralogous sequence is where a coverage scan mis-maps, and the "
+                        "enrichment is large: across four cohorts 48%% of novel candidates overlap "
+                        "a paralog against 9%% of the catalogued loci. Annotation, not a filter -- "
+                        "a real event can sit next to a paralog.")
+    p.add_argument("--emit-track-genome", action="store_true",
+                   help="emit the track over the WHOLE scanned genome rather than the call "
+                        "regions. Expensive: n_samples x n_windows rows -- 77M for 1,872 samples "
+                        "at 500 bp. Only for a genome-wide browse.")
     args = p.parse_args(argv)
 
     files: list[str] = []
@@ -1125,6 +1386,25 @@ def main(argv: list[str] | None = None) -> int:
 
     samples, windows, matrix = build_matrix(files, args.min_callable_frac,
                                             args.min_window_depth, args.median_callable)
+
+    # A sliding window of N tiles spans N*step + (window - step) bp, so OVERLAPPING windows shrink
+    # the genomic span of every --tiles setting. Rescale rather than making the caller do it: the
+    # coupling is invisible and silently halves the effective span at step = window/2, which is
+    # exactly the mistake that makes a stepped run incomparable to a flat one.
+    if args.window_step and args.window_size and args.window_step < args.window_size:
+        f = args.window_size / float(args.window_step)
+        # With --overlap-stride the coarse and discovery scans run on the NON-overlapping view, so
+        # only the fine per-locus scan -- the one that keeps every window -- needs rescaling.
+        scaled = ("fine_tiles",) if args.overlap_stride > 1 else ("tiles", "fine_tiles",
+                                                                  "discover_tiles")
+        for a_ in scaled:
+            v = getattr(args, a_, None)
+            if v:
+                setattr(args, a_, int(round(v * f)))
+        print(f"covscan: windows overlap (size {args.window_size}, step {args.window_step}) -- "
+              f"tiles rescaled x{f:g} to hold the genomic span: tiles={args.tiles} "
+              f"fine_tiles={args.fine_tiles} discover_tiles={args.discover_tiles}",
+              file=sys.stderr)
     lr = normalise(matrix, min_ratio=args.zero_floor_ratio or None,
                    pseudocount=args.depth_pseudocount if args.depth_pseudocount else None)
     # kept from the raw counts: per-sample depth drives the depth-stratified null, per-window mean
@@ -1133,6 +1413,31 @@ def main(argv: list[str] | None = None) -> int:
     window_depth = matrix.mean(axis=0)
     print(f"covscan: {len(samples)} samples x {len(windows)} windows", file=sys.stderr)
 
+
+    # Non-overlapping view for the footprint / coarse / discovery paths. `by_flat` carries the
+    # ORIGINAL column indices so aggregate_z still reads the full matrix; `flat_cols` is for the
+    # scans, which index a submatrix.
+    stride = max(1, args.overlap_stride)
+    if stride > 1:
+        # Stride WITHIN each contiguous block, from that block's first window. Global index
+        # striding is wrong: every core block restarts its tiling, so a block holding an odd
+        # number of overlapping windows throws the next block onto the offset phase. Measured on
+        # IMMERSE Uganda, `stepped[0::2]` differed from the true flat set at 16,610 of 41,714
+        # windows -- 40% of the genome taken 250 bp out of phase. Per-block striding reproduces
+        # the flat tiling exactly, because both tilings start at the same block start.
+        flat_cols = []
+        for blk in contiguous_blocks(
+                [(w[1], w[2], i) for i, w in enumerate(windows)], args.max_window_gap):
+            flat_cols.extend(c for k, (_s, _e, c) in enumerate(blk) if k % stride == 0)
+    else:
+        flat_cols = list(range(len(windows)))
+    flat_windows = [windows[i] for i in flat_cols]
+    if stride > 1:
+        print(f"covscan: overlap stride {stride} -- footprint/coarse/discovery use "
+              f"{len(flat_windows)} of {len(windows)} windows; the fine per-locus scan keeps all",
+              file=sys.stderr)
+    by_flat = {c: [(s, e, flat_cols[j]) for (s, e, j) in v]
+               for c, v in window_index(flat_windows).items()} if stride > 1 else None
 
     by = window_index(windows)
     # last measured coordinate per contig -- used to decide which side of a gene faces the
@@ -1143,6 +1448,15 @@ def main(argv: list[str] | None = None) -> int:
         print("covscan: no control windows overlap the window set -- check --control-bed",
               file=sys.stderr)
         return 1
+
+    # Donor similarity is measured on the PRE-GC matrix, and that is not an accident of ordering.
+    # GC correction removes a per-sample trend that is a large part of what makes two prep groups
+    # resemble each other, so measuring afterwards understates the resemblance badly: a pair the
+    # clustering scores at 0.82 reads 0.45 post-GC, which silently pushed the single best rescue
+    # candidate below the floor. Cheap to take here -- one median per group, no copy of lr.
+    pre_gc_groups = read_manifest(args.cohort_manifest, samples)
+    centroids = {g: group_centroid(lr[np.where(pre_gc_groups == g)[0]])
+                 for g in sorted(set(pre_gc_groups))}
 
     # BEFORE grouping and before the baseline: the trend is per-sample, so it has to come off
     # per-sample. See gc_correct for why this ordering is not the SVD mistake repeated.
@@ -1172,6 +1486,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"covscan: pooling {len(small)} group(s) below --min-group-n "
               f"({', '.join(sorted(small))})", file=sys.stderr)
         groups = np.array(["pooled" if g in small else g for g in groups])
+        pooled_rows = np.where(np.isin(pre_gc_groups, list(small)))[0]
+        for g in small:
+            centroids.pop(g, None)
+        if len(pooled_rows):
+            centroids["pooled"] = group_centroid(lr[pooled_rows])
 
     disp = np.zeros(len(samples))
     sample_qc = np.array(["unknown"] * len(samples), dtype=object)
@@ -1189,6 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
     # discovery pass both re-score spans against the SAME per-group null the scan used
     group_state = {}
     wrote_windows = False
+    wrote_track = False
 
     # columns for the fine pass: call regions plus a pad, so a run has room to develop
     fine_cols, fine_windows = [], []
@@ -1204,7 +1524,11 @@ def main(argv: list[str] | None = None) -> int:
               f"({len(creg)} call regions +/-{pad} bp)", file=sys.stderr)
     disc_tiles = args.discover_tiles if args.discover_tiles else args.tiles
     disc_span = args.discover_min_span if args.discover_min_span else args.min_span
+    disc_scales = ([int(x) for x in args.discover_scales.split(",") if x.strip()]
+                   if args.discover_scales else [])
     disc_segments = []
+    disc_by_scale = {s: [] for s in disc_scales}
+    ref_counts = {}
     for g in sorted(set(groups)):
         gi = np.where(groups == g)[0]
         if len(gi) < 3:
@@ -1258,6 +1582,7 @@ def main(argv: list[str] | None = None) -> int:
             corr = svd_denoise(corr, r, ctrl, args.svd_k)
         zero = np.zeros(len(gi))
         group_state[g] = (gi, corr, zero, r)
+        ref_counts[g] = int(r.sum())
         st = subtelomeric_integrity(sub, windows, base, args.subtelo_terminal_bp)
         subtelo[gi] = st
         print(f"covscan: group {g}: median lag-1 autocorr "
@@ -1268,16 +1593,30 @@ def main(argv: list[str] | None = None) -> int:
 
         # PASS 1 -- coarse genome-wide discovery. Wide windows make the null tight and the
         # run requirement expensive, which is where specificity lives (global FP <1%).
-        segs, zprof = scan(corr, windows, zero, r, d, args.tiles, args.z_call, args.min_span, args.max_window_gap,
-                                args.smoother)
+        # Coarse scan on the NON-overlapping view when the coverage overlaps -- see
+        # --overlap-stride. tiles/min_span are already expressed for that geometry.
+        c_lr, c_win = (corr[:, flat_cols], flat_windows) if by_flat else (corr, windows)
+        segs, zprof = scan(c_lr, c_win, zero, r, d, args.tiles, args.z_call, args.min_span,
+                           args.max_window_gap, args.smoother)
         for si, chrom, a, b, direction, peak, n in segs:
             segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
 
         # Discovery gets its own genome-wide scan when asked for one, rather than reusing the
         # segments the coarse pass emits -- see --discover-tiles. Only run when it would differ.
-        if args.discover and (disc_tiles != args.tiles or disc_span != args.min_span):
-            dsegs, _ = scan(corr, windows, zero, r, d, disc_tiles, args.z_call, disc_span, args.max_window_gap,
-                                    args.smoother)
+        disc_sm = args.discover_smoother or args.smoother
+        if args.discover and disc_scales:
+            # one scan per scale; min_span scales with the window so a wide pass is not asked for a
+            # run shorter than its own window
+            for sc in disc_scales:
+                sp = int(round(disc_span * sc / float(disc_tiles)))
+                dsegs, _ = scan(c_lr, c_win, zero, r, d, sc, args.z_call, sp,
+                                args.max_window_gap, disc_sm)
+                for si, chrom, a, b, direction, peak, n in dsegs:
+                    disc_by_scale[sc].append((int(gi[si]), chrom, a, b, direction, peak, n))
+        elif args.discover and (disc_tiles != args.tiles or disc_span != args.min_span
+                                or disc_sm != args.smoother):
+            dsegs, _ = scan(c_lr, c_win, zero, r, d, disc_tiles, args.z_call, disc_span,
+                            args.max_window_gap, disc_sm)
             for si, chrom, a, b, direction, peak, n in dsegs:
                 disc_segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
 
@@ -1291,6 +1630,63 @@ def main(argv: list[str] | None = None) -> int:
                              args.max_window_gap, args.smoother)
             for si, chrom, a, b, direction, peak, n in segs_f:
                 fine_segments.append((int(gi[si]), chrom, a, b, direction, peak, n))
+        if args.emit_track:
+            # PER-WINDOW copy ratio: cr = 2**l2r is directly comparable to gCNV's dCR (haploid, so
+            # 1.0 = one copy). `l2r_smooth` is the same signal averaged over --fine-tiles windows,
+            # which is what the eye wants on a genome plot; `z_win` says how far this one window
+            # sits from the cohort's reference samples, so a locus that leaned without clearing
+            # threshold still reads on the page.
+            # Default scope is the call regions plus --fine-pad, not the genome: the plot a
+            # reviewer wants is of a locus, and genome-wide is n_samples x n_windows rows (77M at
+            # 1,872 samples). --emit-track-bed names other regions, --emit-track-genome takes all.
+            tcols = track_columns(
+                by, len(windows), fine_cols,
+                read_bed(args.emit_track_bed) if args.emit_track_bed else None,
+                args.emit_track_genome)
+            if not wrote_track:
+                scope = ("--emit-track-bed" if args.emit_track_bed
+                         else "genome-wide" if (args.emit_track_genome or not fine_cols)
+                         else "call regions +/- fine pad")
+                print(f"covscan: track over {len(tcols)} windows ({scope})", file=sys.stderr)
+            if tcols:
+                cen = np.median(corr[np.ix_(r, tcols)], axis=0)
+                spr = mad(corr[np.ix_(r, tcols)])
+                spr = np.where(spr > 0, spr, np.nan)
+                sm = sliding_mean(corr[:, tcols], args.fine_tiles) if len(tcols) > args.fine_tiles \
+                    else None
+                half = args.fine_tiles // 2
+                mode_t = "wt" if not wrote_track else "at"
+                with gzip.open(f"{args.out_prefix}_track.tsv.gz", mode_t) as fo:
+                    if not wrote_track:
+                        # covscan_qc rides along so a plot can grey out the samples whose calls
+                        # are not trusted. They stay IN the track deliberately: the gate blocks
+                        # calling, not looking, and a reviewer with a locus in mind can still see
+                        # what the coverage does there.
+                        fo.write("sample\tcohort\tcovscan_qc\tchrom\tstart\tend\tcr\tl2r"
+                                 "\tl2r_smooth\tz_win\n")
+                        wrote_track = True
+                    for k, c in enumerate(tcols):
+                        ch, ws_, we_ = windows[c]
+                        for si in range(corr.shape[0]):
+                            v = corr[si, c]
+                            if not np.isfinite(v):
+                                continue
+                            # cr is relative to the REFERENCE SAMPLES' level AT THIS WINDOW, not
+                            # to the sample's own control-window mean. Without that subtraction a
+                            # region of below-average mappability plots as a deletion in every
+                            # sample: normal samples read cr 0.495 at CRT, where the correct
+                            # answer is 1.0 and a carrier is ~2. This is what makes the track the
+                            # analogue of gCNV's dCR, whose "expected" is also region-specific.
+                            rel = v - cen[k]
+                            zz = rel / spr[k] if np.isfinite(spr[k]) else float("nan")
+                            j = k - half
+                            svv = (sm[si, j] - cen[k]
+                                   if sm is not None and 0 <= j < sm.shape[1] else float("nan"))
+                            fo.write(f"{samples[gi[si]]}\t{g}\t{sample_qc[gi[si]]}\t"
+                                     f"{ch}\t{ws_}\t{we_}\t"
+                                     f"{2.0 ** rel:.4f}\t{rel:.4f}\t"
+                                     f"{'' if not np.isfinite(svv) else format(svv, '.4f')}\t"
+                                     f"{'' if not np.isfinite(zz) else format(zz, '.2f')}\n")
         if args.emit_windows:
             mode = "wt" if not wrote_windows else "at"
             with gzip.open(f"{args.out_prefix}_windows.tsv.gz", mode) as fo:
@@ -1304,6 +1700,84 @@ def main(argv: list[str] | None = None) -> int:
                                 fo.write(f"{samples[gi[si]]}\t{g}\t{chrom}\t{ws[k]}"
                                          f"\t{we[k]}\t{z[si, k]:.3f}\n")
 
+    # ---- small-cohort rescue --------------------------------------------------------------
+    # A small group fails in TWO ways, and only one of them is low power. The other is
+    # CONTAMINATION: reference_samples selects on dispersion, not CNV status, so in a 29-sample
+    # group where 21 samples carry the same duplication, 70% of the "references" are carriers and
+    # the null centre sits at carrier level -- which suppresses exactly the signal being scored.
+    # Borrowing a similar, well-powered group's references fixes both. Measured on the control
+    # cohort at MDR1: that group went from 1/21 to 12/21 true carriers at zero false positives,
+    # and a second small group's false positives fell 11 -> 7 with both true carriers kept.
+    #
+    # ONE-DIRECTIONAL by construction. Merging the two groups symmetrically instead moved the
+    # DONOR -- 19 of its 1009 MDR1 calls flipped -- so the recipient's samples never enter the
+    # donor's null, only the reverse.
+    rescue_of: dict[str, tuple] = {}
+    rescue_state: dict[str, tuple] = {}
+    null_source = np.array(["own"] * len(samples), dtype=object)
+    if args.rescue_small and len(group_state) > 1:
+        for g in sorted(group_state):
+            if ref_counts.get(g, 0) >= args.ref_min_n:
+                continue
+            pick = pick_donor(centroids, ref_counts, g,
+                              args.rescue_min_similarity, args.rescue_min_donor_ref)
+            if pick is None:
+                # Distinct from a large group's plain "own": this group WANTED a donor and no
+                # group in the run resembles it. Measured across three cohorts, forcing the best
+                # available donor on these seven groups bought ONE extra true positive for
+                # THIRTY-FOUR false ones, so they are left uncalled by design. Their own null is
+                # often not even wrong -- one such group scores 2 of 3 known carriers at zero FP;
+                # what excludes them is the weight gate. The track still carries them for review.
+                null_source[np.where(groups == g)[0]] = "own:no_donor"
+                print(f"covscan: group {g}: no donor above r={args.rescue_min_similarity} with "
+                      f">={args.rescue_min_donor_ref} references -- keeping its own null. Its "
+                      f"calls stay below the admission weight; treat them as uncallable rather "
+                      f"than negative.", file=sys.stderr)
+                continue
+            donor, sim = pick
+            gi, _corr, _z0, r_g = group_state[g]
+            gi_d, _corr_d, _z0d, r_d = group_state[donor]
+            dref = gi_d[np.where(r_d)[0]]
+            # Rebuild the pooled group FROM THE RAW ROWS rather than stacking the two groups'
+            # already-corrected matrices. Stacking is wrong and quietly so: each group's rows were
+            # centred on its own control baseline and denoised (or not) on its own coverage class,
+            # so the recipient's residual scale does not match the borrowed null's. That version
+            # rescued one group and DESTROYED another -- 2/2 true carriers to 0/2 -- while looking
+            # perfectly reasonable in the log. Everything below is what a normal group does, on
+            # recipient rows plus the donor's reference rows.
+            rows_aug = np.concatenate([gi, dref])
+            sub_a = lr[rows_aug]
+            r_aug = np.concatenate([r_g, np.ones(len(dref), dtype=bool)])
+            ctrl_a = stable_control_columns(sub_a, r_aug, ctrl_all, args.control_max_disp)
+            if not ctrl_a:
+                print(f"covscan: group {g}: rescue abandoned -- no control windows survive on the "
+                      f"pooled set", file=sys.stderr)
+                continue
+            base_a = sub_a[:, ctrl_a].mean(axis=1)
+            corr_aug = sub_a - base_a[:, None]
+            gp_a = classify_coverage(float(np.nanmedian(autocorr[rows_aug])),
+                                     args.swga_autocorr_hi, args.swga_autocorr_lo)
+            if args.svd_k > 0 and (args.svd_mode == "always"
+                                   or (args.svd_mode == "auto" and gp_a == "uniform")):
+                corr_aug = svd_denoise(corr_aug, r_aug, ctrl_a, args.svd_k)
+            rescue_state[g] = (gi, corr_aug, np.zeros(len(r_aug)), r_aug, rows_aug)
+            rescue_of[g] = (donor, sim, int(r_aug.sum()))
+            null_source[gi] = f"rescued:{donor}:r={sim:.2f}"
+            null_quality[gi] = "rescued"
+            n_ref_of[gi] = int(r_aug.sum())
+            print(f"covscan: group {g}: RESCUED -- {int(r_g.sum())} own reference(s) + "
+                  f"{len(dref)} borrowed from {donor} (centroid r={sim:.2f}); null now rests on "
+                  f"{int(r_aug.sum())}. Calls carry null_source={null_source[gi[0]]} and a "
+                  f"null_weight capped at {args.rescue_weight_cap}.", file=sys.stderr)
+
+    def _weight(i: int) -> float:
+        """null_weight, capped for a borrowed null. A rescued group's reference count is real --
+        the null does rest on that many samples -- but they are not ITS samples, so the weight
+        must not read as good as a native full null. The cap sits above integrate's admission
+        gate on purpose: rescued evidence is admissible, and flagged."""
+        w = null_weight(int(n_ref_of[i]), args.null_full_n)
+        return min(w, args.rescue_weight_cap) if null_source[i] != "own" else w
+
     with open(f"{args.out_prefix}_segments.bed", "w") as fo:
         for si, chrom, a, b, direction, peak, n in sorted(
             segments, key=lambda r: (samples[r[0]], r[1], r[2])
@@ -1313,7 +1787,8 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(f"{args.out_prefix}_samples.tsv", "w") as fo:
         fo.write("sample\tcohort\tdispersion\tdispersion_z\tis_reference\tcovscan_qc"
-                 "\tn_reference\tnull_quality\tnull_weight\tlag1_autocorr\tcoverage_class"
+                 "\tn_reference\tnull_quality\tnull_weight\tnull_source"
+                 "\tlag1_autocorr\tcoverage_class"
                  "\tsubtelo_integrity\tsubtelo_z"
                  "\tsubtelo_degraded\tn_dup_segments\tn_del_segments\n")
         nd = collections.Counter((s[0], s[4]) for s in segments)
@@ -1323,7 +1798,7 @@ def main(argv: list[str] | None = None) -> int:
             degraded = int(subtelo_z[i] <= -args.subtelo_z_degraded)
             fo.write(f"{s}\t{groups[i]}\t{disp[i]:.4f}\t{disp_z[i]:.2f}\t{int(ref[i])}\t"
                      f"{sample_qc[i]}\t{n_ref_of[i]}\t{null_quality[i]}\t"
-                     f"{null_weight(int(n_ref_of[i]), args.null_full_n)}\t"
+                     f"{_weight(i)}\t{null_source[i]}\t"
                      f"{autocorr[i]:.4f}\t{covclass[i]}\t{subtelo[i]:.4f}\t"
                      f"{subtelo_z[i]:.2f}\t{degraded}\t"
                      f"{nd.get((i, 'dup'), 0)}\t{nd.get((i, 'del'), 0)}\n")
@@ -1348,7 +1823,7 @@ def main(argv: list[str] | None = None) -> int:
     known = read_footprints(args.footprints) if args.footprints else []
     creg_all = read_call_regions(args.call_regions) if args.call_regions else []
     if creg_all:
-        wi = window_index(windows)
+        wi = by_flat or window_index(windows)
         # (call-region gene) -> the catalogued footprints that fall in it
         fp_for = {}
         for gene_cr, chrom_cr, a_cr, b_cr, _gs, _ge in creg_all:
@@ -1364,7 +1839,7 @@ def main(argv: list[str] | None = None) -> int:
                   c_, a_, b_ = cr_of[gene]
                   for si in gi:
                       rows.append((samples[si], g, gene, "", c_, a_, b_, 0, float("nan"),
-                                   float("nan"), float("nan")))
+                                   float("nan"), float("nan"), float("nan")))
                   continue
               for fid, chrom, a, b in fps_:
                 z, nw, raw_sd, l2r = aggregate_z(corr, wi, zero, r, chrom, a, b,
@@ -1375,9 +1850,25 @@ def main(argv: list[str] | None = None) -> int:
                 if z is None:
                     continue
                 cn = copy_number(l2r, args.ploidy)
+                # A rescued group is scored BOTH ways and reports both. Recentring the borrowed
+                # null on the recipient was tried and does not help (own-reference median and
+                # group median both made a small group worse), and neither null dominates
+                # everywhere -- so the honest output is the pair, with the rescued one driving
+                # the call and z_own kept beside it for anyone checking what borrowing changed.
+                z_own = z
+                if g in rescue_state:
+                    _gi, corr_a, zero_a, r_a, rows_a = rescue_state[g]
+                    za, _nwa, _sda, l2a = aggregate_z(
+                        corr_a, wi, zero_a, r_a, chrom, a, b,
+                        depth=sample_depth[rows_a] if args.depth_null else None,
+                        weights=window_depth if args.depth_weight else None,
+                        depth_bins=args.depth_bins, weight_cap=args.depth_weight_cap)
+                    if za is not None:
+                        z = za[:len(gi)]
+                        cn = copy_number(l2a[:len(gi)], args.ploidy)
                 for k, si in enumerate(gi):
                     rows.append((samples[si], g, gene, fid, chrom, a, b, nw, float(z[k]),
-                                 raw_sd, float(cn[k])))
+                                 raw_sd, float(cn[k]), float(z_own[k])))
         # One row per (sample, gene): that sample's BEST-scoring catalogued footprint. Chosen per
         # sample, not per cohort, because a locus can carry several distinct breakpoints within one
         # cohort (MDR1 and plasmepsin routinely do; CRT is the homogeneous exception) -- so the
@@ -1487,10 +1978,22 @@ def main(argv: list[str] | None = None) -> int:
                     # three windows at both loci, so it is noisy and attenuated: real hrp3
                     # deletions score a median of just -1.5 there.)
                     if e0 <= gs_ or s0 >= ge_:
-                        # the runway to test spans from where the segment stopped THROUGH the gene
-                        br = (e0, ge_) if e0 <= gs_ else (gs_, s0)
-                        bridges.append((si, gene, chrom, br[0], br[1], direction, peak, s0, e0))
-                        continue
+                        # PRIMARY test: is the gene body itself at deletion-level depth? Direct,
+                        # needs no null, and unlike the runway aggregate it cannot be diluted by
+                        # intact flanking sequence -- see gene_depleted_fraction.
+                        if args.segment_del_min_windows > 0:
+                            gcols = [j for (ws_, we_, j) in by.get(chrom, [])
+                                     if we_ > gs_ and ws_ < ge_]
+                            n_dep, _mn = gene_depleted_windows(lr[si], gcols,
+                                                               args.segment_del_depth_frac)
+                            if n_dep < args.segment_del_min_windows:
+                                continue
+                        else:
+                            # fallback: the runway z-test (blunter -- see --segment-del-gap-z)
+                            br = (e0, ge_) if e0 <= gs_ else (gs_, s0)
+                            bridges.append((si, gene, chrom, br[0], br[1],
+                                            direction, peak, s0, e0))
+                            continue
                 key = (samples[si], gene)
                 prev = seg_hit.get(key)
                 if prev is None or abs(peak) > abs(prev[1]):
@@ -1529,7 +2032,8 @@ def main(argv: list[str] | None = None) -> int:
             fo.write("sample\tcohort\tgene\tfootprint_id\tchrom\tstart\tend\tn_windows"
                      "\tz\tcn_est\tdup_sep\tz_used\tcall"
                      "\tsegment_call\tsegment_z\tsegment_start\tsegment_end"
-                     "\tcovscan_qc\tnull_quality\tnull_weight\tn_reference\n")
+                     "\tcovscan_qc\tnull_quality\tnull_weight\tn_reference"
+                     "\tnull_source\tz_own\n")
             for (s, gene), r_ in sorted(best.items()):
                 fid = r_[3]
                 zc = zcall_of.get(fid, args.z_call)
@@ -1540,8 +2044,10 @@ def main(argv: list[str] | None = None) -> int:
                 sz = f"{sh[1]:.2f}" if sh else ""
                 ss = str(sh[2]) if sh else ""
                 se = str(sh[3]) if sh else ""
-                qcols = (f"{sample_qc[si_]}\t{null_quality[si_]}\t"
-                         f"{null_weight(int(n_ref_of[si_]), args.null_full_n)}\t{n_ref_of[si_]}")
+                zo = r_[11]
+                qcols = (f"{sample_qc[si_]}\t{null_quality[si_]}\t{_weight(si_)}\t"
+                         f"{n_ref_of[si_]}\t{null_source[si_]}\t"
+                         f"{'' if not np.isfinite(zo) else format(zo, '.2f')}")
                 if not np.isfinite(z):
                     # Call region with no catalogued footprint (K13, hrp2, hrp3): the footprint
                     # line abstains -- "no_footprint", which is NOT "no_call" -- and the row
@@ -1568,50 +2074,116 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- unsupervised discovery ------------------------------------------------------------
     if args.discover:
-        wi = window_index(windows)
-        src = disc_segments if disc_segments else segments
+        wi = by_flat or window_index(windows)
+        # per-sample z over an arbitrary interval, pooled across groups -- used both to score a
+        # candidate and (in merge_scales) to score the annulus between two nested candidates.
+        def _z_over(chrom, a, b):
+            zz = np.full(len(samples), np.nan)
+            for g, (gi_, corr_, zero_, r_) in group_state.items():
+                z_, _nw, _sd, _l2 = aggregate_z(corr_, wi, zero_, r_, chrom, a, b)
+                if z_ is not None:
+                    zz[gi_] = z_
+            return zz
+        idx_by_name = {s: i for i, s in enumerate(samples)}
+        samp_group = {samples[i]: g for g, (gi_, *_r) in group_state.items() for i in gi_}
+        paralogs = read_bed(args.paralog_bed) if args.paralog_bed else {}
+        carrier_detail: dict[tuple, list] = {}
+
+        def annulus_z(chrom, wa, wb, na, nb, carrier_names):
+            """Median z of the NARROW candidate's carriers over the sequence the WIDE candidate
+            adds. Scored on the same samples so the comparison is like-for-like."""
+            ivs = [(wa, na), (nb, wb)]
+            ivs = [(x, y) for x, y in ivs if y - x >= args.discover_bin]
+            if not ivs or not carrier_names:
+                return None
+            ci = [idx_by_name[s] for s in carrier_names if s in idx_by_name]
+            if not ci:
+                return None
+            vals = []
+            for x, y in ivs:
+                zz = _z_over(chrom, x, y)[ci]
+                zz = zz[np.isfinite(zz)]
+                if zz.size:
+                    vals.append(float(np.median(zz)))
+            return float(np.median(vals)) if vals else None
+
+        scale_srcs = ([(sc, disc_by_scale[sc]) for sc in disc_scales] if disc_scales
+                      else [(disc_tiles, disc_segments if disc_segments else segments)])
         disc = []
-        for direction in ("dup", "del"):
+        for scale, src in scale_srcs:
+          for direction in ("dup", "del"):
             for chrom, a, b, peak, ncl in discover_footprints(
                 src, len(samples), direction=direction,
                 bin_bp=args.discover_bin, min_frac=args.discover_min_frac,
                 bounds_tol=args.discover_bounds_tol
             ):
                 zs = np.full(len(samples), np.nan)
+                l2s = np.full(len(samples), np.nan)
                 nw = 0
                 for g, (gi, corr, zero, r) in group_state.items():
-                    z, nw, _sd, _l2 = aggregate_z(corr, wi, zero, r, chrom, a, b,
+                    z, nw, _sd, l2 = aggregate_z(corr, wi, zero, r, chrom, a, b,
                                         depth=sample_depth[gi] if args.depth_null else None,
                                         weights=window_depth if args.depth_weight else None,
                                         depth_bins=args.depth_bins,
                                         weight_cap=args.depth_weight_cap)
                     if z is not None:
                         zs[gi] = z
+                        if l2 is not None:
+                            l2s[gi] = l2
                 ok = ~np.isnan(zs)
                 if not ok.any():
                     continue
                 signed = zs if direction == "dup" else -zs
                 sep, ncar = separation_score(signed[ok], args.z_call)
                 cls, fid, gene = classify_novelty(chrom, a, b, known, args.novel_tol)
+                gbody = ";".join(genes_overlapped(chrom, a, b, creg_all))
+                fp_id, fp_gene, fp_frac = footprint_capture(chrom, a, b, known)
                 frac = ncar / max(int(ok.sum()), 1)
                 # WHICH samples carry it, not just how many -- a discovery report is only
                 # actionable if you can go and look at the carriers.
-                carriers = ";".join(samples[i] for i in np.where(ok & (signed >= args.z_call))[0])
+                cidx = np.where(ok & (signed >= args.z_call))[0]
+                carriers = ";".join(samples[i] for i in cidx)
                 mem = [s for s in src
                        if s[1] == chrom and s[4] == direction and s[3] > a and s[2] < b]
                 conc, smad, emad = bound_concordance(mem, a, b)
                 if args.discover_min_concordance and np.isfinite(conc) \
                         and conc < args.discover_min_concordance:
                     continue
-                disc.append((chrom, a, b, direction, peak, ncl, ncar, round(frac, 4),
-                             sep, round(conc, 3), int(smad) if np.isfinite(smad) else "",
-                             int(emad) if np.isfinite(emad) else "", cls, fid, gene, nw,
-                             carriers))
+                # Per-carrier strength, long-format. Discovery's carrier list is ~60-70% precise
+                # and the two groups are NOT interleaved: on the control cohort the carrier z
+                # separates true from false at AUC 0.79 (MDR1) and 0.92 (plasmepsin2). Emitting
+                # the number per carrier lets a caller cut the list without re-running the scan,
+                # and keeps that decision OUT of discovery, whose thresholds decide which LOCI are
+                # found -- a different question with a different optimum.
+                det = [(samples[i], samp_group.get(samples[i], ""),
+                        float(signed[i]), float(l2s[i]))
+                       for i in cidx]
+                czs = [d_[2] for d_ in det]
+                crs = [2.0 ** d_[3] for d_ in det if np.isfinite(d_[3])]
+                npar = sum(1 for s_, e_ in paralogs.get(chrom, []) if e_ > a and s_ < b)
+                row = (chrom, a, b, direction, peak, ncl, ncar, round(frac, 4),
+                       sep, round(conc, 3), int(smad) if np.isfinite(smad) else "",
+                       int(emad) if np.isfinite(emad) else "", cls, gbody,
+                       fp_id, fp_gene, round(fp_frac, 3), nw, carriers, scale,
+                       round(float(np.median(czs)), 2) if czs else "",
+                       round(float(np.median(crs)), 3) if crs else "",
+                       npar)
+                carrier_detail[row] = det
+                disc.append(row)
         # rank by separation, but a candidate carried by a large share of the cohort is far more
         # likely a mapping artifact or a region the null describes badly than a real segregating
         # event -- on Uganda the top novel candidates carried 41-111 of 374 samples while CRT
         # carried 33. carrier_fraction RANKS rather than filters: a genuinely common deletion
         # polymorphism would be penalised by a hard cut, so it is a prior, not a verdict.
+        if disc_scales and len(disc_scales) > 1:
+            n_before = len(disc)
+            packed = [dict(chrom=r_[0], a=r_[1], b=r_[2], dir=r_[3], sep=r_[8],
+                           carriers=tuple(r_[18].split(";")) if r_[18] else (), row=r_)
+                      for r_ in disc]
+            disc = [p_["row"] for p_ in merge_scales(packed, annulus_z,
+                                                     args.discover_annulus_frac)]
+            print(f"covscan: multi-scale discovery {disc_scales} -- {n_before} candidates across "
+                  f"scales merged to {len(disc)} by the annulus rule", file=sys.stderr)
         disc.sort(key=lambda r_: (-r_[8], r_[7]))
         if args.discover_dedupe_frac:
             n_before = len(disc)
@@ -1623,11 +2195,29 @@ def main(argv: list[str] | None = None) -> int:
         with open(f"{args.out_prefix}_discovered.tsv", "w") as fo:
             fo.write("chrom\tstart\tend\tdirection\tpeak_recurrence\tn_in_cluster"
                      "\tn_carriers\tcarrier_fraction\tseparation\tbound_concordance"
-                     "\tstart_mad\tend_mad\tnovelty\tnearest_footprint\tgene\tn_windows"
-                     "\tcarriers\n")
+                     # gene_body = genes this candidate ACTUALLY overlaps. footprint_* = the
+                     # catalogued span it captures, which can sit tens of kb from its own gene.
+                     # Reporting them in one column is what produced "MDR1" labels 85 kb from MDR1.
+                     "\tstart_mad\tend_mad\tnovelty\tgene_body"
+                     "\tfootprint_id\tfootprint_gene\tfootprint_captured\tn_windows"
+                     "\tcarriers\tscale_tiles\tcarrier_z_median\tcarrier_cr_median"
+                     "\tn_paralog_genes\n")
             for d in disc:
                 fo.write("\t".join(f"{x:.2f}" if isinstance(x, float) else str(x)
                                     for x in d) + "\n")
+        # One row per (candidate, carrier) -- a table to post-process, rather than these numbers
+        # crammed into the candidate row. Join back on candidate_id.
+        with open(f"{args.out_prefix}_discovered_carriers.tsv", "w") as fo:
+            fo.write("candidate_id\tchrom\tstart\tend\tdirection\tgene_body\tnovelty"
+                     "\tsample\tcohort\tcarrier_z\tcarrier_cr\tcarrier_l2r\n")
+            for d in disc:
+                cid = f"{d[0]}:{d[1]}-{d[2]}:{d[3]}"
+                for s_, g_, z_, l2_ in sorted(carrier_detail.get(d, ()),
+                                              key=lambda x: -x[2]):
+                    cr_ = f"{2.0 ** l2_:.3f}" if np.isfinite(l2_) else ""
+                    l2t = f"{l2_:.4f}" if np.isfinite(l2_) else ""
+                    fo.write(f"{cid}\t{d[0]}\t{d[1]}\t{d[2]}\t{d[3]}\t{d[13]}\t{d[12]}"
+                             f"\t{s_}\t{g_}\t{z_:.2f}\t{cr_}\t{l2t}\n")
         nn = sum(1 for d in disc if d[12] != "known")
         print(f"covscan: {len(disc)} recurrent footprints discovered "
               f"({nn} not matching a catalogued span)", file=sys.stderr)

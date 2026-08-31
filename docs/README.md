@@ -30,6 +30,12 @@ Agreement across all three is the call; disagreement is diagnostic.
 The `integrate` module (Phase 3) emits a final call **plus a concordance-class column**
 implementing this table, so disagreements are surfaced rather than silently averaged.
 
+> **"coverage step" is now several independent lines**, not one. gCNV (model-based), covscan
+> (model-free), and naivecov each contribute separately, and `integrate` itemizes which one fired
+> in `call_source` (`covscan_footprint_elevation`, `covscan_segment`, `covscan_rescued_null`, …)
+> rather than collapsing them into a single tick. Each is gated by its *own* QC tier before the
+> union — which measured better than lowering any one line's threshold to compensate.
+
 > **sWGA skepticism is a feature.** These libraries are selective whole-genome-amplified
 > (phi29). Delly `-t DUP` on them produced a recurrent phantom 70 kb CRT "duplication" with
 > zero split reads; Delly `-t ALL` produced ~59,000 INV calls (the phi29 inverted-chimera
@@ -41,7 +47,7 @@ implementing this table, so disagreements are surfaced rather than silently aver
 `--run_delly true` enables an **optional, standalone** Delly line (off by default). It is the
 only caller here that resolves **base-resolution breakpoint junctions** (split-read +
 discordant-pair) and can see **copy-neutral rearrangements — inversions and, especially,
-translocations (BND)** — which the read-depth (gCNV, naivecov) and allele-frequency (het)
+translocations (BND)** — which the read-depth (gCNV, covscan, naivecov) and allele-frequency (het)
 lines are structurally blind to. It runs over **Core only** (the non-Core regions are handed
 to `delly -x`, via `pf_cnv.exclude`), and it is **never fed into the `integrate` truth-table** —
 it publishes its own `delly/` report the user reads (or ignores) separately.
@@ -72,7 +78,7 @@ Outputs under `${outdir}/delly/`:
 | `delly_summary.tsv` | one row per sample: PASS + "trusted" (PASS + split-read + paired-end) counts by SVTYPE, `inv_frac`, and the `swga_artifact_flag` + reason |
 | `per_sample/<s>.delly_translocations.tsv` | trusted **BND** only — both breakends, with PE/SR/MAPQ (the headline product on sWGA data) |
 | `per_sample/<s>.delly_svs.tsv` | trusted intra-chromosomal **DEL/DUP/INV/INS** with spans — the general product for **non-sWGA** data |
-| `blocks/delly/<s>.delly.bed` | trusted **DEL/DUP** as BED6 — joins the `blocks/` tree next to the naivecov/het/gCNV block BEDs for intersection |
+| `blocks/delly/<s>.delly.bed` | trusted **DEL/DUP** as BED6 — joins the `blocks/` tree next to the naivecov/het/gCNV/covscan block BEDs for intersection |
 | `per_sample/<s>.delly_events.tsv` | every record, annotated with `trusted` — the audit trail |
 | `delly_recurrent.tsv` | breakends recurring across ≥ `delly_recurrence_frac` of samples — shared chimera/mapping artifacts (pon-style; note even a clean `Pf3D7` yields many core-repeat BND, so this filter matters) |
 | `vcf/<s>.delly.vcf.gz` | raw Delly VCF |
@@ -146,6 +152,10 @@ thresholds — lives in [`conf/params/pf_cnv.config`](../conf/params/pf_cnv.conf
 > [RUN_MODES.md](RUN_MODES.md). Server runbook: [RUNNING_ON_SERVER.md](RUNNING_ON_SERVER.md).
 > Hetblock's limit of detection (depth × minor-allele fraction) and VAF-threshold behaviour:
 > [HETBLOCK_DETECTION.md](HETBLOCK_DETECTION.md).
+>
+> covscan — the model-free coverage line: how its QC tiers and null gate work, small-cohort
+> rescue, and **how to work the de-novo discovery carrier table**:
+> [COVSCAN.md](COVSCAN.md).
 
 ```bash
 # one-time: build the conda envs (native arm64 where possible; delly/gatk via osx-64)
@@ -184,6 +194,7 @@ the scientific deps, not a pip install. GATK gCNV is the one heavyweight depende
 | 2 | GATK gCNV stages 01+03, per-cohort (`coverage_gcnv`), container-based | **done — runs in the GATK container; needs full cohort for trustworthy calls** |
 | B | de-novo coverage-bias clustering (`cluster`, mosdepth + Ward) for cohort assignment | **done — cleanly separates sWGA / gDNA / lab-isolate biases** |
 | + | `naivecov` (mosdepth coverage-ratio), `fws` (monoclonality gate) | **done — validated on the positives** |
+| + | `covscan` (model-free coverage scan — second read-depth line + de-novo discovery) | **done — confirms gCNV on the pass tier; see [COVSCAN.md](COVSCAN.md)** |
 | 3 | `genotype` (rule-based, replaces Streamlit), `integrate` (truth table), `pon` | **done — positives integrate to a concordant amplification call** |
 
 **Phase 3 integration.** `genotype.py` ports MalariaGEN's genotyper rule verbatim (the

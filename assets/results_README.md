@@ -57,6 +57,7 @@ cannot be merged.
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
+| `covscan/` | model-free coverage scan | `covscan_loci.tsv` (one row per sample × gene: footprint aggregate + sliding-window `segment_call`, with covscan's own `covscan_qc` / `null_weight` / `null_source`), `covscan_segments.bed`, `covscan_samples.tsv`, `covscan_coverage_class.tsv`, `covscan_track.tsv.gz` (see below), and `covscan_discovered.tsv` (also copied into `integrate/`) |
 | `delbreak/` | hrp2/hrp3 deletion breakpoints | `delbreak.tsv` (one row per sample × gene: `deletion_present`, `deletion_type`, `breakpoint_region`) — integrate's deletion line, published so a results dir can be re-integrated without the BAMs |
 | `delbreak/` | hrp2/hrp3 deletions | folded into `integrate/` (mechanism-driven, not published standalone) |
 | `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv`; `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
@@ -80,6 +81,74 @@ non-polyclonal sample) go there. Blocks that were found but fell short go to
 (`subthreshold:few_sites` / `short_block` / `low_fold_enrich`). **Polyclonal samples are excluded
 from both** (het VAF isn't interpretable when ~0.5-VAF sites are mixed strains, not copies) — the
 `hetblock/het_summary.tsv` still records them (`present`, `reason`, `monoclonal`).
+
+### `covscan/` — the model-free coverage line
+
+covscan scans small fixed windows against a per-prep-group null, so it needs no trained model and
+contributes the same three things gCNV does: per-sample QC, a per-locus score, and de-novo
+segments. It **self-reports its reliability** — a sample whose group could not build a solid null
+is `covscan_qc` `noisy` or carries a low `null_weight`, and integrate then treats it as
+*abstaining*, which is not the same as disagreeing. Its verdicts reach `call_source` as
+`covscan_footprint_elevation` (the footprint aggregate) and `covscan_segment` (the sliding-window
+call), mirroring gCNV's own pair.
+
+- **`covscan_loci.tsv`** — one row per sample × gene. `call` is the footprint aggregate,
+  `segment_call` the independent sliding-window verdict; `ambiguous` means covscan could not
+  separate the event from its background and **blocks** rather than abstains.
+- **Small-cohort rescue** (on by default). covscan builds its null from the run's own samples —
+  unlike gCNV, which can case-call against a panel-of-normals trained elsewhere — so a small prep
+  group is penalised twice: too few reference samples, and, because references are chosen on
+  dispersion rather than CNV status, a reference set that may be mostly *carriers*. A group with
+  fewer than `covscan_ref_min_n` references therefore borrows the references of the most similar
+  well-powered group. `null_source` names the donor and the centroid correlation
+  (`rescued:cohort7:r=0.82`), `null_quality` reads `rescued`, and **`z_own` keeps that group's
+  own-null score beside the rescued `z`** so you can see exactly what borrowing changed. The borrow
+  is one-directional — the donor's own null never sees the recipient's samples — and the rescued
+  `null_weight` is capped below a native full null. In `integrate/` these calls carry a
+  `covscan_rescued_null` token in `call_source`. Disable with `--covscan_rescue_small false`.
+
+  When a small group finds **no** similar donor, `null_source` reads `own:no_donor` — its samples
+  are uncallable, not negative. Forcing a dissimilar donor was measured across three cohorts on
+  seven such groups and bought **one extra true positive for thirty-four false ones**. Note their
+  own null is frequently not wrong (one scored 2 of 3 known carriers at zero false positives); what
+  keeps them out is the admission weight. They remain in `covscan_track.tsv.gz` for review.
+- **`covscan_track.tsv.gz`** — the per-window analogue of gCNV's `combined_denoised_copy_ratios`:
+  `sample, cohort, covscan_qc, chrom, start, end, cr, l2r, l2r_smooth, z_win`. **Every sample is in
+  it, including the ones covscan refuses to call** — the QC gate blocks calling, not looking, so a
+  reviewer can still see what coverage does at a locus in an excluded sample (expect to see it in
+  roughly a third of them: their signal is attenuated, not merely noisier). `cr` is normalised to the
+  *reference samples' level at that window*, so 1.0 is one copy everywhere (haploid) and a region
+  of poor mappability does not plot as a deletion. `l2r_smooth` is what the eye wants on a plot and
+  `z_win` says how far the window sits from the cohort — together they show both what was **called**
+  and what merely **leaned**, which the segment BED cannot by construction. Scoped to the call
+  regions ± `covscan_fine_pad` by default; `--covscan_emit_track_bed_fnp` names other regions and
+  `--covscan_emit_track_genome true` takes the whole scanned genome (that is samples × windows
+  rows — 77M at 1,872 samples / 500 bp).
+- **`covscan_discovered_carriers.tsv`** — one row per (candidate, carrier): `carrier_z` and
+  `carrier_cr` for that sample over that candidate. The carrier list is only ~60% precise, and the
+  two groups are **not** interleaved — carrier strength separates true from false at AUC 0.73–0.86
+  (`carrier_z`) and up to 0.95 (`carrier_cr`, at CRT). So filter the carrier list here rather than
+  by tightening the scan: a flat `carrier_z >= 6` lifts carrier PPV by ~10 points at 76–98% recall
+  across CRT, hrp3, MDR1 and plasmepsin2. Copy ratio is **directional** — a deletion carrier is
+  strong when `carrier_cr` is *low*.
+- **`covscan_discovered.tsv`** — cohort-level de-novo candidates, ranked. Not consumed by integrate
+  (it is a report, not a per-sample evidence line) but copied into `integrate/` because that is
+  where "what else did we find" gets looked for. `gene_body` lists genes the candidate **actually
+  overlaps**; `footprint_id` / `footprint_captured` are separate, because a catalogued footprint
+  span can sit tens of kb from its own gene. Rank on `peak_recurrence` with `bound_concordance`
+  (breakpoint agreement across carriers) and `carrier_fraction`; `carrier_z_median` /
+  `carrier_cr_median` summarise the carrier table above. `n_paralog_genes` is the artifact hint —
+  paralogous sequence is where a coverage scan mis-maps, and across four cohorts **48% of novel
+  candidates overlap a paralog gene against 9% of the catalogued loci**. It annotates rather than
+  filters, because a real event can sit beside a paralog.
+
+  Two candidate-level cautions worth knowing when reading this file. Signal *strength* does not
+  distinguish a real locus from an artifact — the strongest candidates in the control cohort are
+  novel deletions scoring well above MDR1. What does distinguish them is **recurrence across
+  independent cohorts**: two deletion candidates (`Pf3D7_14_v3:3,132,589-3,148,589` and
+  `Pf3D7_03_v3:122,630-138,130`) appear in all four cohorts at the same 14–21% carrier fraction
+  despite different populations and library preps, which is the signature of reference mis-mapping
+  rather than a segregating polymorphism. Both overlap paralog genes.
 
 ## Model artifacts (mode-dependent)
 

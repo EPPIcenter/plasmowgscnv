@@ -46,7 +46,8 @@ divergence tract extends well distal of the gene; MalariaGEN's gene-only 402,385
 too narrow).
 
 **Genes without curated breakpoints.** A locus can be added to `assets/call_regions.tsv` with no
-entry in `breakpoints_{tandem,dtd}.tsv`: the coverage lines (gCNV, naivecov) and hetblock are
+entry in `breakpoints_{tandem,dtd}.tsv`: the coverage lines (gCNV, covscan's segment line,
+naivecov) and hetblock are
 driven entirely off `call_regions.tsv`, and the junction lines (faceaway, amplicon scoring) simply
 contribute nothing for a gene they have no breakpoints for — `integrate` records `faceaway_call=0`
 and blank `amplicon_ef`, so the call rests on coverage ± het concordance (max confidence
@@ -142,6 +143,50 @@ is uncallable, not a deletion.
 hrp3 deletion cannot be assessed. The tool emits `subtelomere_covered=False` in that case so the
 result is flagged as uncallable-by-provenance rather than silently mis-called. sWGA additionally
 degrades the surviving chr11-duplication signal, so even full-genome sWGA hrp3 calls are noisy.
+
+## covscan (`src/pf_cnv/covscan.py`)
+
+Second read-depth line, model-free, sharing no machinery with gCNV — no HMM, no training set, no
+panel of normals. Full documentation in [COVSCAN.md](COVSCAN.md); the numbers whose provenance
+belongs here:
+
+**Thresholds.** `z_call` 4.0. Reference samples selected at dispersion <= 0.35 (`ref_max_disp`),
+kept below the `qc_max_disp` 0.45 tier so "clean enough to define the null" stays stricter than
+"clean enough to call". Zero-coverage windows floored at 0.05 of the cohort median — without that
+floor `normalise()` read a complete deletion as *average* coverage, which cost hrp3 most of its
+98% recall.
+
+**Why the null is gated on a continuous weight, not a tier.** `null_weight = n_reference / 100`.
+The `full` tier is unreachable for an entire library-prep class: an sWGA group always falls back to
+`ref_min_n` (50), below the CLI-only `--null-full-n` (100), so it is permanently `provisional` however large it
+grows. On the 602-sample global cohort that put 219 samples holding 24 of 53 CRT positives out of
+scope while their groups actually held 83 and 90 references. Weight >= 0.8 took that cohort from
+42% sensitivity / PPV 52 to 81% / 70, and is a no-op on the control and hrp cohorts, whose groups
+jump straight from ~50–69 references to 300+.
+
+**QC gate loss is not recoverable** (measured, 2026-08-31): within the excluded tier AUC is
+0.56–0.78 against 0.98–1.00 admitted, PPV 11–18% against 70–86%, and a z sweep never reaches
+trustworthy precision. Excluded positives are attenuated (median copy ratio 1.52 vs 2.59), not just
+noisier. They are carried in `covscan_track.tsv.gz` with their `covscan_qc` for review instead.
+
+**Small-cohort rescue** (default on). Small groups fail two ways and only one is low power: since
+references are selected on dispersion rather than CNV status, a 29-sample group with 21 carriers
+builds 70% of its reference set from carriers. Borrowing a similar well-powered group's references
+took that group from 1/21 to 11/21 true carriers at zero false positives; cohort-wide MDR1 went
+TP 178 -> 188 with FP 154 -> 147. One-directional (donor verified bit-identical, 0 call flips);
+similarity measured pre-GC on the clustering's own centroid; floor 0.7 mandatory — a donor at
+r < 0 inflated the recipient's *negatives* to z 9.9 while its AUC looked better, and even r=0.65
+gained only false positives. No acceptable donor => `null_source = own:no_donor`, uncallable rather
+than negative: forcing one across three cohorts bought +1 true positive for +34 false ones.
+
+**hrp2 is not usable** — deletion-line PPV ~5% at hrp2 against ~81% at hrp3 (subtelomere-adjacent
+noise). integrate is built so hrp2's error rate cannot manufacture a deletion call.
+
+**External corroboration (Pf8, MalariaGEN).** On shared samples covscan makes **zero** calls Pf8
+denies at MDR1 (n=1,167) and plasmepsin2. Its misses are low-copy-fraction by construction (median
+`cn_est` 1.25 at GCH1, 1.15 at MDR1, against 2.21/2.45 for agreements). Caveat when citing this:
+Pf8's coverage line is itself GATK-gCNV, so it is a third opinion on covscan but **not** independent
+of our gCNV line; only its face-away and breakpoint lines are fully orthogonal.
 
 ## Citations to add as modules land
 
