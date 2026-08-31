@@ -5,7 +5,8 @@ and an unsupervised segment (cf. gcnv_hmm_segment) -- but unlike every other lin
 whether it should be believed, which the Uganda CRT work showed is not optional.
 """
 
-from pf_cnv.integrate import covscan_usable, evidence_rows, integrate
+from pf_cnv.integrate import (covscan_rescued, covscan_usable, evidence_rows,
+                              integrate)
 
 GENES = ["MDR1"]
 
@@ -251,3 +252,14 @@ def test_a_confirmed_breakpoint_still_outranks_a_tentative_one():
                               "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
     assert _drow(_dcs(), delbreak=db_conf)["final_call"] == "deletion"
     assert _drow(_dcs(), delbreak=db_ind)["final_call"] == "deletion_tentative"
+
+
+def test_covscan_rescued_predicate():
+    """Only a BORROWED null earns the covscan_rescued_null token. `own:no_donor` is a small group
+    that wanted a donor and found none -- its null is still its own, so it is NOT rescued."""
+    assert covscan_rescued({"null_source": "rescued:cohort7:r=0.83"}) is True
+    assert covscan_rescued({"null_source": "own"}) is False
+    assert covscan_rescued({"null_source": "own:no_donor"}) is False
+    # a loci table written before null_source existed defaults to "own"
+    assert covscan_rescued({}) is False
+    assert covscan_rescued(None) is False
