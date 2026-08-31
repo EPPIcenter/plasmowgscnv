@@ -377,3 +377,36 @@ def test_zero_depth_is_a_deletion_not_an_average():
     assert floored[0, 2] < -4                        # and now unmistakably a deletion
     # untouched samples are identical either way
     assert np.allclose(imputed[1:], floored[1:])
+
+
+def test_a_degenerate_null_does_not_read_as_normal():
+    """Where the reference samples are identical, mad is 0. NaN-ing that made z NaN and then 0 --
+    'perfectly normal' -- so an extreme sample could never be called there."""
+    rng = np.random.default_rng(7)
+    n_win = 60
+    windows = [("c1", 500 * i, 500 * i + 500, i) for i in range(n_win)]
+    windows = [(w[0], w[1], w[2]) for w in windows]
+    lr = rng.normal(0, 0.02, (12, n_win))
+    lr[:, 20:32] = 0.0            # a stretch where EVERY sample is identical -> mad(ref) == 0
+    lr[0, 20:32] = -5.0           # ...except sample 0, which is unmistakably deleted there
+    ref = np.ones(12, dtype=bool); ref[0] = False
+    segs, _ = covscan.scan(lr, windows, np.zeros(12), ref, np.full(12, 0.1),
+                           4, 4.0, 3000)
+    hit = [s for s in segs if s[0] == 0 and s[4] == "del"]
+    assert hit, "an extreme sample in a zero-spread region must still be callable"
+
+
+def test_zero_floor_leaves_non_zero_windows_untouched():
+    """The floor censors zeros ONLY. A pseudocount perturbs every window instead, which is why the
+    better-founded (depth+c)/(median+c) measured worse -- it pays a global cost for a local fix."""
+    from pf_cnv.cluster import normalise
+    mat = np.array([[40.0, 20.0, 0.0, 80.0, 40.0, 40.0]])
+    floored = normalise(mat.copy(), min_ratio=0.05)
+    pseudo = normalise(mat.copy(), pseudocount=1.0)
+    # the floor changes the zero and nothing else
+    assert floored[0, 1] == pytest.approx(np.log2(0.5))
+    assert floored[0, 3] == pytest.approx(np.log2(2.0))
+    assert floored[0, 2] == pytest.approx(np.log2(0.05))
+    # the pseudocount shifts the untouched windows too, compressing the scale toward zero
+    assert pseudo[0, 1] != pytest.approx(np.log2(0.5))
+    assert abs(pseudo[0, 3]) < abs(floored[0, 3])

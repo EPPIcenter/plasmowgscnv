@@ -123,6 +123,7 @@ process COVSCAN {
         --ploidy ${params.covscan_ploidy} \\
         --max-window-gap ${params.covscan_max_window_gap} \\
         --zero-floor-ratio ${params.covscan_zero_floor_ratio} \\
+        --depth-pseudocount ${params.covscan_depth_pseudocount} \\
         --segment-gene-tol ${params.covscan_segment_gene_tol} \\
         --segment-del-reach ${params.covscan_segment_del_reach} \\
         --segment-del-gap-z ${params.covscan_segment_del_gap_z} \\

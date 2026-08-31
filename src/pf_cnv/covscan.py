@@ -572,7 +572,15 @@ def scan(lr, windows, base, ref, disp, tiles, z_call, min_span, max_gap: int = 1
             # well below 50%; the reference MAD keeps noisy samples from inflating the spread.
             centre = np.median(a, axis=0)
             spread = mad(a[ref])
-            spread = np.where(spread <= 0, np.nan, spread)
+            # FLOOR a degenerate spread, do not NaN it. Where the reference samples happen to be
+            # identical, mad is 0; NaN-ing it made z NaN, and nan_to_num below turned that into
+            # exactly 0 -- "perfectly normal" -- so no sample could ever be called there however
+            # extreme it was. That is the same mistake as imputing a zero-depth window with the
+            # column mean: a degenerate denominator is missing information, not evidence of
+            # nothing. The floor is a fraction of the block's typical spread, so it is scale-aware.
+            pos = spread[spread > 0]
+            floor = float(np.median(pos)) * 1e-3 if pos.size else 1e-6
+            spread = np.maximum(spread, floor)
             # Quality-matched null (cf. MicrohaplotypeCNV depth_null): one global spread is
             # simultaneously too tight for noisy samples and too loose for clean ones. A single
             # clean-sample spread made every noisy sample exceed it genome-wide -- 176 segments
@@ -918,6 +926,12 @@ def main(argv: list[str] | None = None) -> int:
                         "evidence (the rest is unmeasurable and the deletion runs to the "
                         "telomere), whereas one sitting beyond the gene is not (a deletion "
                         "starting past the gene leaves it intact).")
+    p.add_argument("--depth-pseudocount", type=float, default=0.0,
+                   help="form (depth + c)/(median + c) instead of flooring the ratio. Cannot "
+                        "produce a non-positive ratio, so nothing is discarded or imputed, and "
+                        "unlike a flat floor it KEEPS the depth information: zero coverage at 100x "
+                        "median lands at log2 -6.7 while zero at 10x lands at -3.5. Takes "
+                        "precedence over --zero-floor-ratio.")
     p.add_argument("--zero-floor-ratio", type=float, default=0.05,
                    help="floor the depth/median ratio here instead of discarding non-positive "
                         "values. Without it a zero-depth window -- a complete deletion, the "
@@ -1095,7 +1109,8 @@ def main(argv: list[str] | None = None) -> int:
 
     samples, windows, matrix = build_matrix(files, args.min_callable_frac,
                                             args.min_window_depth, args.median_callable)
-    lr = normalise(matrix, min_ratio=args.zero_floor_ratio or None)
+    lr = normalise(matrix, min_ratio=args.zero_floor_ratio or None,
+                   pseudocount=args.depth_pseudocount if args.depth_pseudocount else None)
     # kept from the raw counts: per-sample depth drives the depth-stratified null, per-window mean
     # depth weights the footprint aggregate by information rather than averaging windows flat
     sample_depth = np.median(matrix, axis=1)

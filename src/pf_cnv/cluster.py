@@ -111,7 +111,8 @@ def build_matrix(
 
 
 def normalise(mat: np.ndarray, inplace: bool = False,
-              min_ratio: float | None = None) -> np.ndarray:
+              min_ratio: float | None = None,
+              pseudocount: float | None = None) -> np.ndarray:
     """Per-sample median-normalise then log2 -> bias shape, global depth removed.
 
     `inplace=True` reuses the caller's array instead of building `rel` and `logrel` as separate
@@ -125,14 +126,28 @@ def normalise(mat: np.ndarray, inplace: bool = False,
     Verified: hrp3-deleted samples have raw depth 0.000 across the gene, and landed within 0.2
     log2 of the column mean. The "(rare)" in the imputation comment was the wrong assumption --
     zero depth is not an edge case in a haploid genome, it is what a deletion looks like.
-    Left OFF by default so clustering output stays byte-identical; covscan opts in.
+    `pseudocount` is the better-founded version of the same idea and takes precedence: it forms
+    (depth + c) / (median + c), the standard treatment for the log of a count. It CANNOT produce a
+    non-positive ratio, so nothing is discarded and nothing is imputed -- and unlike a flat ratio
+    floor it keeps the depth information. Zero coverage at 100x median lands at log2 -6.7 while
+    zero at 10x lands at -3.5, which is right: a zero read out of 100 expected is much stronger
+    evidence of deletion than a zero out of 10.
+
+    Both are OFF by default so clustering output stays byte-identical; covscan opts in.
     """
     med = np.median(mat, axis=1, keepdims=True)
     med[med == 0] = 1.0
-    rel = mat if inplace else mat / med
-    if inplace:
-        rel /= med
-    if min_ratio is not None:
+    if pseudocount is not None:
+        rel = mat if inplace else mat.copy()
+        rel += pseudocount
+        rel /= (med + pseudocount)
+    else:
+        rel = mat if inplace else mat / med
+        if inplace:
+            rel /= med
+    if pseudocount is not None:
+        pass
+    elif min_ratio is not None:
         np.maximum(rel, min_ratio, out=rel)
     else:
         rel[rel <= 0] = np.nan
