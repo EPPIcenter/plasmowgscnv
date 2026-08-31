@@ -623,3 +623,30 @@ def test_group_centroid_is_the_member_median():
     produced the groups. Median, so a handful of outlying members cannot move it."""
     sub = np.array([[1.0, 1.0], [1.0, 1.0], [9.0, 9.0]])
     assert list(covscan.group_centroid(sub)) == [1.0, 1.0]
+
+
+def test_read_bed_named_keeps_the_reason():
+    """A blacklist entry has to say WHY, so a dropped candidate can be argued with."""
+    import tempfile, os
+    with tempfile.NamedTemporaryFile("w", suffix=".bed", delete=False) as fh:
+        fh.write("# comment\nchr1\t100\t200\trecurrent_3cohort_del;frac=a:0.2\nchr1\t300\t400\t\n")
+        fn = fh.name
+    try:
+        bl = covscan.read_bed_named(fn)
+        assert bl["chr1"][0] == (100, 200, "recurrent_3cohort_del;frac=a:0.2")
+        # no name column -> fall back to the coordinates, never an empty reason
+        assert bl["chr1"][1] == (300, 400, "chr1:300-400")
+    finally:
+        os.unlink(fn)
+
+
+def test_blacklist_overlap_is_half_open():
+    """Candidate [a,b) hits a blacklist [s,e) iff e > a and s < b -- touching bounds do NOT hit."""
+    bl = {"chr1": [(1000, 2000, "artifact")]}
+    def hit(a, b):
+        return sorted({nm for s, e, nm in bl.get("chr1", []) if e > a and s < b})
+    assert hit(1500, 1600) == ["artifact"]     # inside
+    assert hit(500, 1500) == ["artifact"]      # straddles the start
+    assert hit(500, 1000) == []                # abuts the start, no overlap
+    assert hit(2000, 2500) == []               # abuts the end, no overlap
+    assert hit(500, 2500) == ["artifact"]      # encloses

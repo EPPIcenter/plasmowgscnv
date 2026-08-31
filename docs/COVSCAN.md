@@ -170,11 +170,49 @@ a `cr` cut is fitted per locus in a way the flat `z >= 6` is not.
 
 ### Identifying artifact candidates
 
-Signal strength does **not** flag artifacts — a strong carrier list is not a real one. What flags
-them is **recurrence across independent cohorts at the same carrier fraction**, together with
-paralog overlap (48% in suspect candidates against 9% baseline). Two deletion candidates recur in
-all four cohorts and should be treated as artifacts until shown otherwise:
-`Pf3D7_14_v3:3,132,589-3,148,589` and `Pf3D7_03_v3:122,630-138,130`.
+Signal strength does **not** flag artifacts — a strong carrier list is not a real one. Median
+carrier z runs 6.8–8.4 at known loci against 6.1–7.9 at novel candidates, and on the global cohort
+the novel ones score *higher*; the strongest candidates in the control cohort are novel deletions
+(median z 21.5, 18.4) well above MDR1 (10.2). Ranking on cleanliness promotes the wrong things.
+
+What does flag them is that **a real segregating polymorphism varies by population**. A locus
+holding the same carrier fraction across independent cohorts and library preps is not segregating —
+it is the reference mis-mapping the same way every time.
+
+That test is now applied rather than left to the reader. `assets/covscan_artifact_blacklist.bed`
+carries the loci recurring in **at least 3 of 4 independent cohorts** (Uganda 374 all-sWGA /
+control 1,872 / hrp 1,617 / global 602) with a carrier-fraction spread ≤ 0.10, and discovery
+**drops** candidates overlapping one, logging the reason. It is the only place covscan removes
+rather than annotates, and it is justified because the evidence is about the *locus*, not the
+sample.
+
+All five entries are deletions overlapping 1–6 paralogous genes:
+
+| locus | recurrence | carrier fraction | paralog genes |
+|---|---|---|---|
+| `Pf3D7_01_v3:544,311-575,811` | 3 of 4 | 0.04–0.10 | 5–6 |
+| `Pf3D7_03_v3:120,130-153,630` | **4 of 4** | 0.18–0.21 | 3 |
+| `Pf3D7_04_v3:147,920-193,670` | 3 of 4 | 0.06–0.10 | 5 |
+| `Pf3D7_13_v3:1,414,675-1,437,425` | 3 of 4 | 0.12–0.16 | 2 |
+| `Pf3D7_14_v3:3,131,089-3,151,089` | **4 of 4** | 0.14–0.18 | 3 |
+
+**Why 3 of 4 and not unanimity.** Requiring all four lets the weakest cohort veto: Uganda is 374
+all-sWGA samples at dispersion ~0.61, and it simply misses three of these regions. Demanding its
+agreement shrinks the blacklist to the two 4-of-4 loci and lets the other three keep polluting
+every run. Conversely the spread test still bites with Uganda in: two candidates that recur in all
+four were **skipped** because Uganda carries them at 0.18–0.19 against 0.02–0.05 elsewhere — that
+is population variation, which is exactly what the rule is meant to spare.
+
+Rebuild it with `bin/build_covscan_blacklist.py` from per-cohort discovery runs — every candidate
+in every cohort is treated as a potential anchor, so no single cohort can veto a locus it happens
+to miss. Two further safeguards are built in: a candidate whose carrier fraction *spreads* across cohorts is skipped as
+population variation rather than blacklisted, and the builder **refuses** to emit any interval
+overlapping a catalogued call region — a blacklist that can silence MDR1 or hrp3 is worse than no
+blacklist. Audit it with `--covscan_keep_blacklisted`, which annotates the `artifact_blacklist`
+column instead of dropping.
+
+`n_paralog_genes` stays a hint rather than a filter: a real event can sit beside a paralog, and
+MDR1, plasmepsin2 and CRT each overlap zero.
 
 Discovery cannot see the Uganda CRT duplication (it reaches 1.3% of segments against a 5% floor)
 and no candidate reaches the gene body for CRT or hrp2 — consistent with both being known
@@ -209,7 +247,7 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
 | `covscan_samples.tsv` | per-sample dispersion, reference membership, QC tier, null provenance, coverage class, subtelomere integrity |
 | `covscan_coverage_class.tsv` | per-sample `uniform` / sWGA classification (lag-1 autocorrelation) |
 | `covscan_track.tsv.gz` | per-window track, above — **includes QC-excluded samples** |
-| `covscan_discovered.tsv` | de-novo recurrent candidate loci |
+| `covscan_discovered.tsv` | de-novo recurrent candidate loci, with `n_paralog_genes` and `artifact_blacklist` |
 | `covscan_discovered_carriers.tsv` | candidate × carrier long table, above |
 
 ---
@@ -251,6 +289,8 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
 | `covscan_rescue_weight_cap` | 0.9 | borrowed null never reads as a native full one |
 | `covscan_discover_tiles` | 15 | discovery's own finer scan |
 | `covscan_discover_min_span` | 12000 | |
+| `covscan_artifact_blacklist_fnp` | `assets/covscan_artifact_blacklist.bed` | known-artifact loci; discovery drops overlaps |
+| `covscan_keep_blacklisted` | `false` | annotate instead of dropping, for auditing |
 | `covscan_gc_correct` | `true` | |
 | `covscan_zero_floor_ratio` | 0.05 | complete deletions must not read as average |
 

@@ -92,6 +92,15 @@ is `covscan_qc` `noisy` or carries a low `null_weight`, and integrate then treat
 `covscan_footprint_elevation` (the footprint aggregate) and `covscan_segment` (the sliding-window
 call), mirroring gCNV's own pair.
 
+- **Artifact blacklist.** `covscan_discovered.tsv` candidates overlapping
+  `assets/covscan_artifact_blacklist.bed` are **dropped**, with the reason logged to stderr and
+  available in the `artifact_blacklist` column under `--covscan_keep_blacklisted`. The blacklist
+  holds loci that recur across three independent cohorts at a stable carrier fraction — a real
+  segregating polymorphism varies by population, so a locus that does not is the reference
+  mis-mapping. On the control cohort this removes 18 of 40 candidates (all deletions, all
+  re-discoveries of 5 underlying regions) while every known locus survives. Signal strength is
+  **not** an artifact test — novel candidates often score higher than known ones — and
+  `n_paralog_genes` stays a hint, never a filter.
 - **`covscan_loci.tsv`** — one row per sample × gene. `call` is the footprint aggregate,
   `segment_call` the independent sliding-window verdict; `ambiguous` means covscan could not
   separate the event from its background and **blocks** rather than abstains.

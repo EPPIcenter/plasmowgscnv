@@ -59,6 +59,25 @@ def read_bed(fn) -> dict[str, list[tuple[int, int]]]:
     return dict(out)
 
 
+def read_bed_named(fn) -> dict[str, list[tuple[int, int, str]]]:
+    """BED -> {chrom: [(start, end, name), ...]}, keeping column 4 as the reason.
+
+    The name matters here: an artifact blacklist entry has to say WHY it is blacklisted, so a
+    dropped candidate can be argued with rather than just disappearing.
+    """
+    out: dict[str, list[tuple[int, int, str]]] = collections.defaultdict(list)
+    with _open(fn) as fh:
+        for line in fh:
+            if line.startswith(("#", "track", "browser")) or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            name = f[3] if len(f) > 3 and f[3] else f"{f[0]}:{f[1]}-{f[2]}"
+            out[f[0]].append((int(f[1]), int(f[2]), name))
+    for c in out:
+        out[c].sort()
+    return dict(out)
+
+
 def mad(x: np.ndarray, axis: int = 0) -> np.ndarray:
     """Median absolute deviation, the spread used throughout (robust to carriers)."""
     m = np.median(x, axis=axis, keepdims=True)
@@ -1360,6 +1379,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rescue-weight-cap", type=float, default=0.9,
                    help="cap on the rescued group's null_weight, so a borrowed null never reads "
                         "as good as a native full one while still clearing integrate's gate")
+    p.add_argument("--artifact-blacklist",
+                   help="BED of known reference-mapping artifact loci (col 4 = reason). Discovery "
+                        "candidates overlapping one are DROPPED -- the only place covscan removes "
+                        "rather than annotates, because the evidence is about the locus, not the "
+                        "sample: these regions hold their carrier fraction across independent "
+                        "cohorts and populations, which a real segregating polymorphism does not. "
+                        "Built by bin/build_covscan_blacklist.py from per-cohort discovery runs.")
+    p.add_argument("--keep-blacklisted", action="store_true",
+                   help="keep blacklisted candidates, annotated in artifact_blacklist rather than "
+                        "dropped -- for auditing the blacklist itself")
     p.add_argument("--paralog-bed",
                    help="annotate discovery candidates with the number of PARALOG genes they "
                         "overlap. Paralogous sequence is where a coverage scan mis-maps, and the "
@@ -2087,6 +2116,8 @@ def main(argv: list[str] | None = None) -> int:
         idx_by_name = {s: i for i, s in enumerate(samples)}
         samp_group = {samples[i]: g for g, (gi_, *_r) in group_state.items() for i in gi_}
         paralogs = read_bed(args.paralog_bed) if args.paralog_bed else {}
+        blacklist = (read_bed_named(args.artifact_blacklist)
+                     if args.artifact_blacklist else {})
         carrier_detail: dict[tuple, list] = {}
 
         def annulus_z(chrom, wa, wb, na, nb, carrier_names):
@@ -2161,13 +2192,20 @@ def main(argv: list[str] | None = None) -> int:
                 czs = [d_[2] for d_ in det]
                 crs = [2.0 ** d_[3] for d_ in det if np.isfinite(d_[3])]
                 npar = sum(1 for s_, e_ in paralogs.get(chrom, []) if e_ > a and s_ < b)
+                # Known-artifact overlap. Unlike n_paralog_genes -- a per-run HINT, since a real
+                # event can sit beside a paralog -- this names a locus already shown to be a
+                # reference-mapping artifact by recurring across independent cohorts at the same
+                # carrier fraction. Populations differ; a real segregating polymorphism does not
+                # hold its frequency across a Ugandan sWGA cohort and a Cambodia-heavy one.
+                bl = ";".join(sorted({
+                    nm for s_, e_, nm in blacklist.get(chrom, []) if e_ > a and s_ < b}))
                 row = (chrom, a, b, direction, peak, ncl, ncar, round(frac, 4),
                        sep, round(conc, 3), int(smad) if np.isfinite(smad) else "",
                        int(emad) if np.isfinite(emad) else "", cls, gbody,
                        fp_id, fp_gene, round(fp_frac, 3), nw, carriers, scale,
                        round(float(np.median(czs)), 2) if czs else "",
                        round(float(np.median(crs)), 3) if crs else "",
-                       npar)
+                       npar, bl)
                 carrier_detail[row] = det
                 disc.append(row)
         # rank by separation, but a candidate carried by a large share of the cohort is far more
@@ -2192,6 +2230,28 @@ def main(argv: list[str] | None = None) -> int:
             if n_before != len(disc):
                 print(f"covscan: discovery collapsed {n_before - len(disc)} re-discovered "
                       f"candidate(s) overlapping a higher-ranked one", file=sys.stderr)
+        # DROP blacklisted candidates by default. This is the one place covscan removes rather
+        # than annotates, and it is justified by the evidence being about the LOCUS, not the
+        # sample: these regions were shown to be reference-mapping artifacts by holding their
+        # carrier fraction across independent cohorts and populations. Keep them with
+        # --keep-blacklisted when auditing the blacklist itself; the reason is always reported.
+        if blacklist and not args.keep_blacklisted:
+            # `bl` is the LAST field of the candidate row (see the row tuple above) and the last
+            # column of the header. Indexing it positionally as [22] instead selected
+            # n_paralog_genes and silently turned this into a PARALOG filter -- dropping 20 of 40
+            # candidates including chr1 dups that are on no blacklist. Paralog overlap is a hint,
+            # never a filter: a real event can sit beside a paralog. Keep this reading the tail.
+            dropped = [d_ for d_ in disc if d_[-1]]
+            if dropped:
+                disc = [d_ for d_ in disc if not d_[-1]]
+                for d_ in dropped:
+                    print(f"covscan: discovery dropped {d_[0]}:{d_[1]}-{d_[2]} {d_[3]} "
+                          f"(carrier fraction {d_[7]}) -- artifact blacklist: {d_[-1]}",
+                          file=sys.stderr)
+                print(f"covscan: {len(dropped)} blacklisted candidate(s) dropped from discovery; "
+                      f"--keep-blacklisted retains them with the reason in artifact_blacklist",
+                      file=sys.stderr)
+
         with open(f"{args.out_prefix}_discovered.tsv", "w") as fo:
             fo.write("chrom\tstart\tend\tdirection\tpeak_recurrence\tn_in_cluster"
                      "\tn_carriers\tcarrier_fraction\tseparation\tbound_concordance"
@@ -2201,7 +2261,7 @@ def main(argv: list[str] | None = None) -> int:
                      "\tstart_mad\tend_mad\tnovelty\tgene_body"
                      "\tfootprint_id\tfootprint_gene\tfootprint_captured\tn_windows"
                      "\tcarriers\tscale_tiles\tcarrier_z_median\tcarrier_cr_median"
-                     "\tn_paralog_genes\n")
+                     "\tn_paralog_genes\tartifact_blacklist\n")
             for d in disc:
                 fo.write("\t".join(f"{x:.2f}" if isinstance(x, float) else str(x)
                                     for x in d) + "\n")

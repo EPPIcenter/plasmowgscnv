@@ -78,6 +78,7 @@ process COVSCAN {
     path call_regions
     path footprints
     path paralogs
+    path artifact_blacklist
     path cohort_manifest
     tuple path(ref), path(fai)
 
@@ -106,6 +107,13 @@ process COVSCAN {
     // and never writes covscan_loci.tsv, which this process declares as an output.
     def disc = params.covscan_discover ? '--discover' : ''
     def par = paralogs.name != 'NO_PARALOGS.txt' ? "--paralog-bed ${paralogs}" : ''
+    // Known-artifact loci: discovery candidates overlapping one are DROPPED (the reason is logged
+    // and --keep-blacklisted annotates instead). Sentinel to disable, as for paralogs.
+    def bl = ''
+    if (artifact_blacklist.name != 'NO_BLACKLIST.txt') {
+        bl = "--artifact-blacklist ${artifact_blacklist}"
+        if (params.covscan_keep_blacklisted) { bl += ' --keep-blacklisted' }
+    }
     // Default scope is the call regions +/- --fine-pad; a BED overrides it and
     // covscan_emit_track_genome takes the whole scanned genome (expensive, see the param note).
     def trk = params.covscan_emit_track
@@ -166,6 +174,7 @@ process COVSCAN {
         --discover-bounds-tol ${params.covscan_discover_bounds_tol} \\
         --discover-min-frac ${params.covscan_discover_min_frac} \\
         --novel-tol ${params.covscan_novel_tol} \\
+        ${bl} \\
         ${params.covscan_rescue_small ? '--rescue-small' : '--no-rescue-small'} \\
         --rescue-min-similarity ${params.covscan_rescue_min_similarity} \\
         --rescue-min-donor-ref ${params.covscan_rescue_min_donor_ref} \\

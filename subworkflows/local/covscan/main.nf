@@ -14,6 +14,7 @@ workflow COVSCAN_WF {
     call_regions      // path
     footprints        // path -- breakpoints_tandem.tsv; REQUIRED for the per-locus table
     paralogs          // path -- paralog_genes.bed (NO_PARALOGS.txt sentinel to skip)
+    artifact_blacklist // path -- known-artifact loci (NO_BLACKLIST.txt sentinel to skip)
     cohort_manifest   // path (NO_MANIFEST.txt sentinel when not supplied)
     genome_fnp        // path or null -- reference FASTA for GC correction
 
@@ -30,6 +31,7 @@ workflow COVSCAN_WF {
         : Channel.value([file("${projectDir}/etc/NO_GENOME.txt"),
                          file("${projectDir}/etc/NO_GENOME.txt.fai")])
     COVSCAN(ch_regions.collect(), control_bed, call_regions, footprints, paralogs,
+            artifact_blacklist,
             cohort_manifest, ch_ref)
 
     emit:
