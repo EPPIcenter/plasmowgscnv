@@ -134,7 +134,7 @@ process DELLY_CALL {
     if command -v timeout >/dev/null 2>&1; then
         TO="timeout ${params.delly_timeout}"
     else
-        echo "WARN ${sample_id}: no \`timeout\` on PATH -- delly runs UNBOUNDED. A pathological sWGA sample can hang the run; install coreutils in the delly environment." >&2
+        echo "WARN ${sample_id}: no 'timeout' command on PATH -- delly runs UNBOUNDED. A pathological sWGA sample can hang the run; install coreutils in the delly environment." >&2
     fi
     rc=0
     \$TO delly call -g ${ref} -x ${exclude} -q ${params.delly_map_qual} \\
