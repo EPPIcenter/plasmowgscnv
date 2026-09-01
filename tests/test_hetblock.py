@@ -89,7 +89,13 @@ def test_bed_name_carries_covers_gene(tmp_path):
     main, sub = tmp_path / "b.bed", tmp_path / "s.bed"
     write_block_bed(_result(), main, sub)
     name = main.read_text().strip().split("\t")[3]
-    assert name == "S1|CRT|present|nsites20|covers_gene=TRUE"
+    toks = name.split("|")
+    assert toks[0:3] == ["S1", "CRT", "het_block"]
+    assert toks[3] == "overlaps_gene=TRUE"
+    assert toks[4].startswith("len=")
+    assert toks[5] == "nsites=20"
+    assert toks[6] == "subthreshold=none"
+    assert toks[7] == "near_gene=TRUE"
     assert sub.read_text() == ""
 
 
@@ -97,9 +103,9 @@ def test_bed_name_covers_gene_false_and_na(tmp_path):
     main, sub = tmp_path / "b.bed", tmp_path / "s.bed"
     write_block_bed(_result(block_start=418720, block_end=441736, n_block_sites=36,
                             blocks=[(418720, 441736, 36)]), main, sub)
-    assert main.read_text().strip().split("\t")[3].endswith("|covers_gene=FALSE")
+    assert "|overlaps_gene=FALSE|" in main.read_text().strip().split("\t")[3]
     write_block_bed(_result(gene_start=None, gene_end=None), main, sub)
-    assert main.read_text().strip().split("\t")[3].endswith("|covers_gene=NA")
+    assert "|overlaps_gene=NA|" in main.read_text().strip().split("\t")[3]
 
 
 def test_subthreshold_bed_also_carries_covers_gene(tmp_path):
@@ -107,8 +113,10 @@ def test_subthreshold_bed_also_carries_covers_gene(tmp_path):
     # nothing qualified -> blocks empty -> the near-miss goes to the sub-threshold track
     write_block_bed(_result(present=False, reason="few_sites", n_block_sites=3, blocks=[]), main, sub)
     assert main.read_text() == ""
-    assert sub.read_text().strip().split("\t")[3] == \
-        "S1|CRT|subthreshold:few_sites|nsites3|covers_gene=TRUE"
+    toks = sub.read_text().strip().split("\t")[3].split("|")
+    assert toks[0:3] == ["S1", "CRT", "het_block"]
+    assert toks[5] == "nsites=3"
+    assert toks[6] == "subthreshold=few_sites", "the near-miss REASON is the sub track's whole job"
 
 
 # --------------------------------------------------------------------------- #
@@ -137,11 +145,13 @@ def test_bed_writes_one_row_per_qualifying_block(tmp_path):
     lines = main.read_text().strip().split("\n")
     assert len(lines) == 2
     names = [ln.split("\t")[3] for ln in lines]
-    # coordinate order, per-row nsites, per-row covers_gene -- and the distal block is labelled
-    # off_gene: it cleared every threshold but never reaches the CRT body, so it is reported
-    # without counting as evidence about CRT
-    assert names[0] == "S1|CRT|present|nsites23|covers_gene=TRUE"
-    assert names[1] == "S1|CRT|off_gene|nsites36|covers_gene=FALSE"
+    # coordinate order, per-row nsites, and the distal block reports BOTH gene predicates as
+    # FALSE: it cleared every threshold but never reaches the CRT body, so it stays visible in the
+    # track without counting as evidence about CRT (the old `off_gene` token said this).
+    assert names[0].startswith("S1|CRT|het_block|overlaps_gene=TRUE|") and "nsites=23" in names[0]
+    t1 = names[1].split("|")
+    assert t1[0:4] == ["S1", "CRT", "het_block", "overlaps_gene=FALSE"]
+    assert t1[5] == "nsites=36" and t1[7] == "near_gene=FALSE"
     # BED coords are 0-based half-open off the 1-based block bounds
     assert lines[0].split("\t")[1:3] == ["401882", "414302"]
     assert sub.read_text() == ""

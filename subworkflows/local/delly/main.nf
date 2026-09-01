@@ -21,6 +21,7 @@ workflow DELLY_SV {
     regions_class_fnp // path (Core/Subtelomeric/... classification -> non-Core exclude)
     genome_fnp        // path (reference FASTA; .fai derived)
     prep_manifest     // path (NO_PREP.txt sentinel when unlabelled)
+    call_regions      // path -- call_regions.tsv, so blocks can name their target locus
 
     main:
     ch_orig_ref = Channel.value(tuple(
@@ -46,7 +47,10 @@ workflow DELLY_SV {
     ).exclude
 
     DELLY_CALL(ch_bams, ch_ref, ch_exclude)
-    DELLY_SUMMARY(DELLY_CALL.out.bcf)
+    // call_regions lets each Delly block name the target locus it lands in, instead of the
+    // locus-blind format it had before (pf_cnv.blockbed). Delly still never enters the truth
+    // table -- this is about the blocks/ tree being readable with one convention.
+    DELLY_SUMMARY(DELLY_CALL.out.bcf, call_regions)
 
     // One row per sample, ALWAYS -- `ok` or `no_call_timeout`. A timed-out sample emits no BCF and
     // so never reaches DELLY_SUMMARY; this is the file that keeps it visible, so "delly made no

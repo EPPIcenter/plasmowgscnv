@@ -37,6 +37,8 @@ from pathlib import Path
 
 import numpy as np
 
+from pf_cnv import blockbed
+
 from pf_cnv.cluster import build_matrix, normalise
 
 
@@ -1154,6 +1156,14 @@ def main(argv: list[str] | None = None) -> int:
                         "samples -- a blind spot indistinguishable from a clean negative.")
     p.add_argument("--no-median-callable", dest="median_callable", action="store_false",
                    help="restore the fraction rule (see --median-callable)")
+    p.add_argument("--segment-del-telomere-dist", type=int, default=150000,
+                   help="a gene qualifies for --segment-del-reach only when it lies within this "
+                        "distance of the nearer contig end. The reach assumes the deletion "
+                        "continues to the telomere, which is meaningless mid-chromosome. 150 kb "
+                        "sits in the wide gap between the subtelomeric deletion loci (hrp3 84 kb, "
+                        "hrp2 98 kb) and everything else (plasmepsin2 293 kb, MDR1 381, CRT 403, "
+                        "GCH1 974, K13 1198). NOT gated on the region-class file: every call "
+                        "region reads `Core` there, hrp2 and hrp3 included.")
     p.add_argument("--segment-del-reach", type=int, default=5000,
                    help="how far a DELETION segment may stop short of the gene and still count, "
                         "on the interior-facing side only. Asymmetric on purpose: a segment "
@@ -1848,6 +1858,27 @@ def main(argv: list[str] | None = None) -> int:
             fo.write(f"{chrom}\t{a}\t{b}\t{samples[si]}|{direction}|z={peak:.1f}|n={n}\t"
                      f"{min(int(abs(peak) * 100), 1000)}\t+\n")
 
+    # ---- blocks/ tracks -------------------------------------------------------------------
+    # The same segments again, in the SHARED blocks/*.bed schema (pf_cnv.blockbed) so covscan can
+    # be intersected with the gcnv / naivecov / het / delly tracks without a per-file parser. Split
+    # in two because they answer different questions: `_blocks.bed` is segments at the CATALOGUED
+    # loci, `_discovery_blocks.bed` is everything else -- the de-novo material, which is where the
+    # artifact blacklist and the carrier table apply.
+    # read here rather than reusing `creg` (scoped to the track branch) or `creg_all`
+    # (defined later, in the loci section) -- this writer must not depend on either.
+    creg_bb = read_call_regions(args.call_regions) if args.call_regions else []
+    with open(f"{args.out_prefix}_blocks.bed", "w") as fo, \
+         open(f"{args.out_prefix}_discovery_blocks.bed", "w") as fd:
+        for si, chrom, a, b, direction, peak, n in sorted(
+            segments, key=lambda r: (samples[r[0]], r[1], r[2])
+        ):
+            score = min(int(abs(peak) * 100), 1000)
+            on_target = bool(blockbed.loci_for(chrom, a, b, creg_bb))
+            out = fo if on_target else fd
+            for row in blockbed.rows(samples[si], chrom, a, b, direction, creg_bb,
+                                     f"z={peak:.2f}", f"nwin={n}", score):
+                out.write("\t".join(str(x) for x in row) + "\n")
+
     with open(f"{args.out_prefix}_samples.tsv", "w") as fo:
         fo.write("sample\tcohort\tdispersion\tdispersion_z\tis_reference\tcovscan_qc"
                  "\tn_reference\tnull_quality\tnull_weight\tnull_source"
@@ -2029,7 +2060,21 @@ def main(argv: list[str] | None = None) -> int:
                     # A segment sitting BEYOND the gene, running away toward the telomere, is not
                     # evidence at all -- a deletion that starts after the gene leaves the gene
                     # intact, which is what 80 of 96 hrp2 false positives were.
-                    interior_reach = args.segment_del_reach
+                    # The reach is SUBTELOMERIC-ONLY. Its whole justification is that the
+                    # remaining distance is unmeasurable because the deletion runs to the telomere
+                    # -- which says nothing about a gene in the middle of a chromosome. Applied
+                    # uniformly it fired on K13, 1,198 kb from the nearer contig end, for a segment
+                    # that died 5 kb short of the gene.
+                    #
+                    # Gated on DISTANCE TO THE CONTIG END, not on the region-class file, and that
+                    # is deliberate: every call region including hrp2 and hrp3 is classified
+                    # `Core` there, because the chr13 Core boundary was hand-extended precisely to
+                    # bring hrp3 in. Gating on the class would have stripped the reach from the two
+                    # loci it exists for. Measured distances: hrp3 84 kb, hrp2 98 kb, then a wide
+                    # gap to plasmepsin2 293 kb, MDR1 381, CRT 403, GCH1 974, K13 1,198.
+                    telo_dist = min(gs_, contig_len.get(chrom, 0) - ge_)
+                    interior_reach = (args.segment_del_reach
+                                      if telo_dist <= args.segment_del_telomere_dist else 0)
                     # which side of the gene faces the nearer contig end (the telomere)?
                     telo_proximal = gs_ <= contig_len.get(chrom, 0) - ge_
                     if telo_proximal:

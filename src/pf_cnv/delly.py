@@ -32,6 +32,8 @@ import gzip
 import sys
 from pathlib import Path
 
+from pf_cnv import blockbed
+
 # SVTYPEs Delly emits. BND = inter-chromosomal translocation breakend.
 SV_TYPES = ("BND", "INV", "DUP", "DEL", "INS")
 
@@ -42,6 +44,21 @@ def _open_text(path: str | Path):
     if path.suffix == ".gz":
         return gzip.open(path, "rt")
     return path.open()
+
+
+def read_call_regions(fn):
+    """call_regions.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
+    out = []
+    with _open_text(fn) as fh:
+        ix = {k: i for i, k in enumerate(fh.readline().rstrip("\n").split("\t"))}
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if not f or not f[0]:
+                continue
+            out.append((f[ix["gene"]], f[ix["chrom"]],
+                        int(f[ix["call_start"]]), int(f[ix["call_end"]]),
+                        int(f[ix["gene_start"]]), int(f[ix["gene_end"]])))
+    return out
 
 
 def _parse_info(info: str) -> dict[str, str]:
@@ -215,6 +232,7 @@ def summarize(args: argparse.Namespace) -> int:
     # block BEDs so the copy-number lines can be intersected. INV/INS are copy-neutral, so they
     # stay out of the CNV BED (they are in the SVs TSV). BED6 house convention: strand always '+',
     # empty file (no rows) when nothing trusted -- see the hetblock block-BED memory.
+    regions = read_call_regions(args.call_regions) if getattr(args, "call_regions", None) else []
     with open(args.out_bed, "w") as fh:
         for e in events:
             if e.svtype in ("DEL", "DUP") and e.is_trusted(args.min_sr, args.min_pe):
@@ -222,10 +240,15 @@ def summarize(args: argparse.Namespace) -> int:
                 # score = PE + SR supporting reads, UNCAPPED (may exceed BED's 1000 max on purpose);
                 # both counts are labelled in the name so the score's meaning is explicit.
                 score = e.pe + e.sr
-                name = f"{args.sample}|{e.svtype}|PE{e.pe}|SR{e.sr}"
-                fh.write("\t".join(str(x) for x in [
-                    e.chrom, start0, e.end, name, score, "+",
-                ]) + "\n")
+                # Shared schema (pf_cnv.blockbed). Delly is standalone and never enters the truth
+                # table, but its BED sits in the same blocks/ tree and carried NO locus and NO gene
+                # relationship at all -- so a reader could not tell a DUP over MDR1 from one in a
+                # subtelomeric repeat without a separate intersect. svtype is lowercased to join
+                # the shared dup/del vocabulary.
+                for row in blockbed.rows(args.sample, e.chrom, start0, e.end,
+                                         e.svtype.lower(), regions,
+                                         f"pe={e.pe}", f"sr={e.sr}", score):
+                    fh.write("\t".join(str(x) for x in row) + "\n")
 
     # one-row per-sample summary
     sum_cols = (
@@ -404,6 +427,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="raw backstop: flag if PASS INV events exceed this")
     s.add_argument("--flag-max-pass", type=int, default=4000, dest="flag_max_pass",
                    help="raw backstop: flag if total PASS events exceed this")
+    s.add_argument("--call-regions", dest="call_regions",
+                   help="call_regions.tsv -- OPTIONAL. Without it every block reports as "
+                        "`outside_target` with overlaps_gene=NA: honest, but far less useful than "
+                        "naming the target locus each block lands in.")
     s.add_argument("--out-summary", required=True, dest="out_summary")
     s.add_argument("--out-events", required=True, dest="out_events")
     s.add_argument("--out-translocations", required=True, dest="out_translocations")

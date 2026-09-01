@@ -81,8 +81,9 @@ tabulated across VAF thresholds: **POS** = 3 confident CRT-dup positives (truth 
 > 1.4 kb of an 84 kb window (1.6%), MDR1 4.3 kb of 213 kb — so "a qualifying block exists in the window"
 > let divergence anywhere set the flag: on the published cohorts it read 3 → 63 plasmepsin2 samples,
 > every one of them off-gene. `present` now requires a qualifying block to reach the gene body ±
-> `het_present_gene_flank` (2 kb). Off-gene blocks are still reported in `blocks/het/` tagged
-> `off_gene`, and `reason=off_gene` records the case in the summary. This never affected integrate —
+> `het_present_gene_flank` (2 kb). Off-gene blocks are still reported in `blocks/het/`, now carrying
+> `near_gene=FALSE` (the BED moved to a shared schema — see `assets/results_README.md`), and
+> `reason=off_gene` records the case in the summary. This never affected integrate —
 > `het_colocated` already required coverage overlap — only the `present` column and the BED.
 
 > **Multi-block note.** A sample can carry several qualifying divergence blocks — two divergent stretches separated by a span where the copies are identical (on the Uganda CRT amplicon: a gene-proximal block and a distal one, 4–13 kb apart). `present` means *at least one* run qualifies; `blocks` in `het_summary.tsv` lists them all, and `blocks/het/het_blocks.bed` carries one row each. `block_start`/`block_end` remain the primary (most-sites) qualifying block.

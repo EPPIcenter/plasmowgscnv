@@ -35,6 +35,8 @@ import sys
 from dataclasses import dataclass, field
 from math import log10
 from pathlib import Path
+
+from pf_cnv import blockbed
 from statistics import median
 
 from scipy.stats import fisher_exact
@@ -632,9 +634,10 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
     """Write the divergence block as BED6, routed by outcome so the MAIN track holds only the calls
     that matter (present, interpretable) and the caller doesn't have to filter afterwards:
 
-      * EVERY qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each,
-        status ``present`` when the block reaches the gene body (+/- flank) and ``off_gene`` when it
-        cleared the thresholds but sits elsewhere in the wide call window
+      * EVERY qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each.
+        The gene relationship is two named fields (pf_cnv.blockbed): ``overlaps_gene`` for a bare
+        overlap with the gene body, ``near_gene`` for the gene body +/- flank -- the latter is what
+        the retired ``present``/``off_gene`` token meant. The summary TSV keeps ``reason=off_gene``.
       * NO block qualified (few_sites / short_block / low_fold_enrich), non-polyclonal
                                                    -> ``sub_fn``  (blocks/het_subthreshold/), if given
       * POLYCLONAL sample                          -> EXCLUDED from both (het VAF is not interpretable
@@ -661,17 +664,38 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
     has_block = result.block_start is not None and result.block_end is not None
     polyclonal = result.monoclonal == "False"
 
-    # BED is 0-based half-open; block_start/end are 1-based inclusive
-    def _row(bs: int, be: int, n: int, status: str) -> str:
-        cg = covers_gene(bs, be, result.gene_start, result.gene_end, _call_type_for(result.gene))
-        name = f"{result.sample}|{result.gene}|{status}|nsites{n}|covers_gene={cg}"
-        return f"{result.chrom}\t{bs - 1}\t{be}\t{name}\t{n}\t+\n"
+    # BED is 0-based half-open; block_start/end are 1-based inclusive.
+    # Shared schema across every blocks/*.bed -- see pf_cnv.blockbed. The old third token
+    # (`present`/`off_gene`) is gone: it duplicated the gene relationship that overlaps_gene now
+    # states explicitly, and NJH preferred the explicit form.
+    def _row(bs: int, be: int, n: int, sub: str) -> str:
+        s0 = bs - 1
+        # `near_gene` is hetblock's THIRD extra and it is not decoration: the shared
+        # `overlaps_gene` is a bare overlap, while the old `present`/`off_gene` token it replaces
+        # was gene body +/- present_gene_flank (2 kb). Dropping the flank would silently invert
+        # exactly the near-misses it exists for -- a block 1.5 kb off the gene reads present today
+        # and would read overlaps_gene=FALSE. So the flanked predicate is kept alongside, and
+        # `grep '|near_gene=TRUE|'` replaces the documented `grep '|present|'` idiom.
+        nm = blockbed.name(result.sample, result.gene, "het_block", s0, be,
+                           result.gene_start, result.gene_end,
+                           f"nsites={n}", f"subthreshold={sub}")
+        nm += f"|near_gene={'TRUE' if _near_gene(bs, be) else 'FALSE'}"
+        return f"{result.chrom}\t{s0}\t{be}\t{nm}\t{n}\t+\n"
 
-    # Every qualifying block goes to the MAIN track, labelled by whether it counts toward `present`:
-    #   present   -- cleared the thresholds AND reaches the gene body (+/- flank)
-    #   off_gene  -- cleared the thresholds but sits elsewhere in the call window
-    # so `grep '|present|'` is the gene-level set and the off-gene blocks stay visible (a novel
-    # duplication elsewhere in a 213 kb window is worth seeing, just not as evidence about the gene).
+    def _overlaps_gene(bs: int, be: int) -> bool:
+        if result.gene_start is None or result.gene_end is None:
+            return False
+        return blockbed.overlaps(bs - 1, be, result.gene_start, result.gene_end)
+
+    # Every qualifying block goes to the MAIN track. The gene relationship is now stated by two
+    # named fields instead of the old `present`/`off_gene` token (see pf_cnv.blockbed):
+    #   overlaps_gene=TRUE  -- the block touches the gene body itself (bare overlap, no flank)
+    #   near_gene=TRUE      -- it reaches the gene body +/- present_gene_flank; this is the old
+    #                          `present`, and `grep '|near_gene=TRUE|'` is the gene-level idiom
+    # Blocks that are neither stay visible (a novel duplication elsewhere in a 213 kb window is
+    # worth seeing, just not as evidence about the gene).
+    # NB the summary TSV keeps its own `present` COLUMN untouched -- integrate.py reads that, not
+    # these names, so this rename is cosmetic with respect to calling.
     def _near_gene(bs: int, be: int) -> bool:
         if result.gene_start is None or result.gene_end is None:
             return True
@@ -680,13 +704,17 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
 
     main_lines = ""
     if result.blocks and not polyclonal:
-        main_lines = "".join(
-            _row(bs, be, n, "present" if _near_gene(bs, be) else "off_gene")
-            for bs, be, n in result.blocks)
+        main_lines = "".join(_row(bs, be, n, "none") for bs, be, n in result.blocks)
     sub_line = ""
     if has_block and not result.blocks and not polyclonal:
-        sub_line = _row(result.block_start, result.block_end, result.n_block_sites,
-                        f"subthreshold:{result.reason or 'subthreshold'}")
+        # A ONE-SITE subthreshold block that does not even touch the gene is a single het call
+        # somewhere in a call window up to 500 kb wide -- noise, and it dominated the file. Keep
+        # the singleton when it lands ON the gene, where one divergent site is worth seeing.
+        keep = (result.n_block_sites > 1
+                or _overlaps_gene(result.block_start, result.block_end))
+        if keep:
+            sub_line = _row(result.block_start, result.block_end, result.n_block_sites,
+                            result.reason or "subthreshold")
 
     out_fn.write_text(main_lines)
     if sub_path:

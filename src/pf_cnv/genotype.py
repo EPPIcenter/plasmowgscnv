@@ -8,7 +8,7 @@ region.
 Auto -1 (uncallable) if any of:
   * number of segments over the call site > max_segments (8)  -- rejects noisy, over-segmented
     sWGA profiles (a real event is a few clean segments). RESCUE: a confident dup (CN>1 covering
-    the gene at QS>=qs_primary) in a well-calibrated sample bypasses this guard -- only a
+    the gene at QS>=qs_dup) in a well-calibrated sample bypasses this guard -- only a
     hyperamplified sample (genome-wide median dCR >= qc_hyperamp, scattered sWGA spikes) is vetoed;
   * contig ploidy != 1 (non-haploid);
   * no CN=1 segment, or CN=1 occupies < 80% of the contig (too much CN!=1 == noise).
@@ -19,13 +19,14 @@ over-amplification that the bias model cannot remove; their calls are flagged so
 (integrate) can downgrade confidence.
 
 Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
-else pass segments with (QS >= 400 or QA >= 40). If a pass segment exists AND mean-abs-residual
+else pass segments with QS >= qs_dup (QA is informational only, as GATK treats it -- the old
+`or QA >= 40` arm added no true calls and one false one). If a pass segment exists AND mean-abs-residual
 (dCR, segment CN) < 0.3, GT=1 iff a pass segment has CN > 1. Otherwise rescue: if CN=1 & QS>=1000
 segments occupy >= 80% of the contig and a CN!=1 segment occupies > 75% of the call region, GT=1
 iff CN>1; else -1.
 
 Deletion: only data 5' of or within the call region (subtelomeric noise lies 3'). Segments with
-any call-region overlap and QS >= 400; rescue uses a 20% call-region occupancy. GT=1 iff CN < 1.
+any call-region overlap and QS >= qs_del; rescue uses a 20% call-region occupancy. GT=1 iff CN < 1.
 
 Ported verbatim from MalariaGEN's cnv_coverage_genotype_caller notebook.
 """
@@ -128,8 +129,24 @@ def genotype(
     *,
     max_segments: int = 8,
     mar_threshold: float = 0.3,
-    qs_primary: float = 400,
-    qa_primary: float = 40,
+    # SPLIT BY DIRECTION, because a single bar for both is what neither source actually does.
+    # GATK filters duplications at QS 50, het deletions at 100 and hom deletions at 400; the flat
+    # 400 came from MalariaGEN's Pf8 genotyper, which this was ported from. Both default to 400
+    # here on MEASURED grounds, not inertia -- see the CRT sweep below -- but they are now separate
+    # knobs, so a cohort can move one without the other.
+    #
+    # Measured on CRT, best CN>1 segment touching the gene body:
+    #   QS bar   global n=602 (clean)   uganda n=374 sWGA, QC-filtered
+    #     400        66% rec / 97% PPV        57% / 67%
+    #     200        75% / 93%                71% / 54%
+    #     100        83% / 90%                89% / 46%
+    #      50        85% / 87%                96% / 42%
+    # Dropping to 200 buys 5 TP for 2 FP on clean data but 4 TP for 9 FP on sWGA -- roughly
+    # break-even overall and negative on precision, so 400 STAYS. Uganda never exceeds 67% PPV at
+    # any bar because gCNV itself is compromised there (median dCR 1.13-1.33 vs 1.002 clean), so
+    # tuning to it would be tuning to a broken method. Revisit with MDR1/plasmepsin/hrp truth.
+    qs_dup: float = 400,
+    qs_del: float = 400,
     amp_call_occupancy: float = 0.75,
     del_rescue_occupancy: float = 0.20,
     rescue_contig_cn1: float = 0.80,
@@ -162,13 +179,13 @@ def genotype(
 
     # --- auto-uncallable guards ---
     # The segment-count guard vetoes fragmented (untrustworthy) call sites. RESCUE: a confident dup
-    # -- CN>1 covering >=amp_call_occupancy of the gene at QS>=qs_primary (or QA>=qa_primary) -- in a
+    # -- CN>1 covering >=amp_call_occupancy of the gene at QS>=qs_dup -- in a
     # well-calibrated sample is trusted despite local fragmentation; only a HYPERAMPLIFIED sample
     # (genome-wide median dCR >= qc_hyperamp; scattered sWGA spikes the bias model can't remove) is
     # still vetoed. This recovers real amplicons in mildly-noisy samples without trusting the worst.
     hyperamplified = sample_median_dcr is not None and sample_median_dcr >= qc_hyperamp
     strong_dup = call_type == "dup" and any(
-        s.cn > 1 and region_occ[id(s)] >= amp_call_occupancy and (s.qs >= qs_primary or s.qa >= qa_primary)
+        s.cn > 1 and region_occ[id(s)] >= amp_call_occupancy and s.qs >= qs_dup
         for s in segs)
     if len(site_segs) > max_segments and not (strong_dup and not hyperamplified):
         return Genotype(-1, f">{max_segments} segments over call site ({len(site_segs)})",
@@ -200,10 +217,13 @@ def genotype(
         subset = [s for s in segs if region_occ[id(s)] >= amp_call_occupancy]
         if any(s.qs == 0 or s.qa == 0 for s in subset):
             return Genotype(-1, "QS or QA == 0 in call-region segment", len(segs), mar, None, region_dcr)
-        qc = [s for s in subset if s.qs >= qs_primary or s.qa >= qa_primary]
+        # QA is INFORMATIONAL, as GATK intends -- it filters on QS alone and never on QA. The old
+        # `or QA >= 40` arm was measured on the 602-sample global cohort: it admitted ZERO extra
+        # true CRT duplications and one extra false positive. It was pure cost.
+        qc = [s for s in subset if s.qs >= qs_dup]
     else:
         subset = [s for s in segs if region_occ[id(s)] > 0.0]
-        qc = [s for s in subset if s.qs >= qs_primary]
+        qc = [s for s in subset if s.qs >= qs_del]
 
     if qc and acceptable_mar:
         cn_target = (lambda c: c > 1) if call_type == "dup" else (lambda c: c < 1)
@@ -246,6 +266,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dcr", required=True, help="dCR.tsv")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--ploidy", type=int, default=1, help="contig ploidy (default 1 haploid)")
+    p.add_argument("--qs-dup", type=float, default=400, dest="qs_dup",
+                   help="min segment QS to admit a DUPLICATION. Separate from --qs-del because "
+                        "GATK filters the two directions differently (its own defaults: dup 50, "
+                        "het del 100, hom del 400); the flat 400 came from Pf8. Measured on CRT, "
+                        "lowering this gains recall on clean cohorts and loses more precision than "
+                        "it gains on sWGA, so 400 stands until MDR1/plasmepsin truth says otherwise.")
+    p.add_argument("--qs-del", type=float, default=400, dest="qs_del",
+                   help="min segment QS to admit a DELETION. 400 matches GATK's homozygous-deletion "
+                        "default, which is the right analogue for a haploid genome. UNTESTED against "
+                        "hrp2/hrp3 truth -- flagged for follow-up.")
     p.add_argument("--qc-marginal", type=float, default=1.15,
                    help="median dCR at/above this = 'marginal' coverage QC")
     p.add_argument("--qc-hyperamp", type=float, default=1.3,
@@ -301,7 +331,8 @@ def main(argv: list[str] | None = None) -> int:
         for gene, (chrom, gs, ge, cs, ce, ctype) in regions.items():
             g = genotype(segs, dcr, chrom, gs, ge, ctype, ploidy_ok=(args.ploidy == 1),
                          call_region_start=cs, call_region_end=ce,
-                         sample_median_dcr=sample_median_dcr, qc_hyperamp=args.qc_hyperamp)
+                         sample_median_dcr=sample_median_dcr, qc_hyperamp=args.qc_hyperamp,
+                         qs_dup=args.qs_dup, qs_del=args.qs_del)
             gt, reason, source = g.gt, g.reason, ("segment" if g.gt == 1 else "")
             # amplicon call (dup only): best candidate elevation_fraction >= threshold. The threshold is
             # QC-dependent -- the elevation_fraction is control-normalised (relative to the sample's own

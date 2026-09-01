@@ -22,6 +22,7 @@ process GENOTYPE {
     path "${sample_id}.gt.tsv",              emit: gt
     path "${sample_id}.amplicon_scores.tsv", emit: amplicon
     path "${sample_id}.gcnv_blocks.bed",     emit: gcnv_bed
+    path "${sample_id}.gcnv_blocks.lowqual.bed", emit: gcnv_bed_lowqual
 
     script:
     def dtd = breakpoints_dtd.name != 'NO_FILE' ? "--breakpoints-dtd ${breakpoints_dtd}" : ''
@@ -32,6 +33,8 @@ process GENOTYPE {
         --breakpoints-tandem ${breakpoints_tandem} ${dtd} \\
         --amplicon-ef-min ${params.amplicon_ef_min} \\
         --amplicon-ef-min-hyperamp ${params.amplicon_ef_min_hyperamp} \\
+        --qs-dup ${params.genotype_qs_dup} \\
+        --qs-del ${params.genotype_qs_del} \\
         --qc-marginal ${params.genotype_qc_marginal} \\
         --qc-hyperamp ${params.genotype_qc_hyperamp} \\
         --out-amplicon ${sample_id}.amplicon_scores.tsv \\
@@ -42,12 +45,41 @@ process GENOTYPE {
     # deletion, CN>=2 a duplication. BED is 0-based half-open; VCF POS is 1-based, INFO/END inclusive.
     # name = sample|CN<n>|<dup|del>|QS<raw>; score = QS, UNCAPPED (may exceed BED's 1000 max on
     # purpose, so the true QS survives; QS is also in the name). strand always '+'. Empty file if none.
+    # Shared blocks/ schema -- see pf_cnv.blockbed. gCNV segments previously carried NO locus and
+    # NO gene relationship, so a reader could not tell a CN2 segment over MDR1 from one in a
+    # subtelomeric repeat. call_regions is read first (it is already staged for the genotyper), and
+    # a segment matching several adjacent genes (plasmepsin2/3) emits one row EACH.
     awk -v s='${sample_id}' 'BEGIN{OFS="\\t"}
+        NR==FNR {
+          if (FNR==1) { for (i=1;i<=NF;i++) h[\$i]=i; next }
+          if (\$1=="") next
+          n++; g[n]=\$h["gene"]; gc[n]=\$h["chrom"];
+          wa[n]=\$h["call_start"]+0; wb[n]=\$h["call_end"]+0;
+          ga[n]=\$h["gene_start"]+0; gb[n]=\$h["gene_end"]+0; next
+        }
         \$4=="." || \$4=="" { next }
         { cn=\$4+0; if (cn==1) next; type=(cn>1)?"dup":"del";
           rawqs=\$5+0; qs=(rawqs<0?0:rawqs);
-          print \$1, \$2-1, \$3, s"|CN"cn"|"type"|QS"rawqs, qs, "+" }' \\
-        ${sample_id}.segments.tsv > ${sample_id}.gcnv_blocks.bed
+          qa=\$6+0;
+          bs=\$2-1; be=\$3; len=be-bs; hit=0;
+          # QS >= qshi is the SAME bar the genotyper applies (and Pf8's published methods before
+          # it), so the split matches how these segments are actually called rather than inventing
+          # a threshold. Low-QS segments are not deleted -- they go to their own track, because
+          # they are 95% of the volume and burying the real calls among them is the problem.
+          out=(rawqs>=qshi) ? hi : lo;
+          for (i=1;i<=n;i++) {
+            if (gc[i]!=\$1 || be<=wa[i] || bs>=wb[i]) continue;
+            og=(be>ga[i] && bs<gb[i]) ? "TRUE" : "FALSE"; hit=1;
+            print \$1, bs, be, s"|"g[i]"|"type"|overlaps_gene="og"|len="len"|cn="cn"|qs="rawqs"|qa="qa, qs, "+" > out
+          }
+          if (!hit)
+            print \$1, bs, be, s"|outside_target|"type"|overlaps_gene=FALSE|len="len"|cn="cn"|qs="rawqs"|qa="qa, qs, "+" > out
+        }' \\
+        qshi=${params.gcnv_block_qs_high} \\
+        hi=${sample_id}.gcnv_blocks.bed lo=${sample_id}.gcnv_blocks.lowqual.bed \\
+        ${call_regions} ${sample_id}.segments.tsv
+    # both tracks must exist even when empty, or publishing fails on a missing path
+    touch ${sample_id}.gcnv_blocks.bed ${sample_id}.gcnv_blocks.lowqual.bed
     """
 }
 

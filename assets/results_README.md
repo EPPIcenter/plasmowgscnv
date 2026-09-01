@@ -59,19 +59,23 @@ cannot be merged.
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
 | `covscan/` | model-free coverage scan | `covscan_loci.tsv` (one row per sample × gene: footprint aggregate + sliding-window `segment_call`, with covscan's own `covscan_qc` / `null_weight` / `null_source`), `covscan_segments.bed`, `covscan_samples.tsv`, `covscan_coverage_class.tsv`, `covscan_track.tsv.gz` (see below), and `covscan_discovered.tsv` (also copied into `integrate/`) |
 | `delbreak/` | hrp2/hrp3 deletion breakpoints | `delbreak.tsv` (one row per sample × gene: `deletion_present`, `deletion_type`, `breakpoint_region`) — integrate's deletion line, published so a results dir can be re-integrated without the BAMs |
-| `delbreak/` | hrp2/hrp3 deletions | folded into `integrate/` (mechanism-driven, not published standalone) |
 | `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_status.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv`; `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
-| `blocks/` | — | one BED6 track per line on a common coordinate system: `gcnv/gcnv_blocks.bed`, `het/het_blocks.bed`, `naivecov/naivecov_blocks.bed`, `delly/delly_blocks.bed` (intersect/plot together). See the score note below. |
+| `blocks/` | — | one BED6 track per line on a common coordinate system, **all sharing one name schema** (below): `gcnv/gcnv_blocks.bed`, `het/het_blocks.bed`, `naivecov/naivecov_blocks.bed`, `covscan/covscan_blocks.bed`, `covscan_discovery/covscan_discovery_blocks.bed`, `delly/delly_blocks.bed`, `gcnv_lowqual/gcnv_blocks.lowqual.bed` |
 
 **BED6 `score` column (column 5) — NOT capped at the usual 1000.** Each track's score is the raw
 supporting metric (so it can exceed 1000; strict BED tools may object). The same number is also
 labelled in the `name` column (column 4) so its meaning is always explicit:
 
-| track | score = | name carries |
-|---|---|---|
-| `blocks/gcnv/gcnv_blocks.bed` | segment quality score (QS) | `sample\|CN<n>\|<dup\|del>\|QS<raw>` |
-| `blocks/het/het_blocks.bed` | number of het sites in the block | `sample\|gene\|present\|nsites<N>\|covers_gene=<TRUE\|FALSE\|NA>` — **one row per qualifying block**, so a sample with two divergence blocks separated by a stretch of identical sequence contributes two rows (`nsites`/`covers_gene` differ per row). The status field is `present` when the block reaches the gene body (± `het_present_gene_flank`) and `off_gene` when it cleared every threshold but sits elsewhere in the wide call window — `grep '|present|'` is the gene-level set. `covers_gene` is the naivecov rule: dup = block encompasses the gene body, del = block overlaps it, `NA` = no block or no gene bounds. Note a het block's edges are its first and last divergent SNP, so containment needs divergent sites on *both* flanks of the gene — `FALSE` here does not mean the duplication misses the gene. |
-| `blocks/naivecov/naivecov_blocks.bed` | number of windows in the block | `sample\|gene\|<call>\|<tier>\|nwin<N>` |
+| track | score = |
+|---|---|
+| `blocks/gcnv/`, `blocks/gcnv_lowqual/` | segment quality score (QS) |
+| `blocks/het/`, `blocks/het_subthreshold/` | number of het sites in the block |
+| `blocks/naivecov/` | number of windows in the block |
+| `blocks/covscan/`, `blocks/covscan_discovery/` | \|z\| × 100, capped at 1000 |
+| `blocks/delly/` | supporting reads (PE + SR) |
+
+The `name` column follows one schema across every track — see below.
+
 > **`delly_status.tsv` — read this before concluding Delly found nothing for a sample.** One row
 > per sample, always: `ok`, or `no_call_timeout` when that sample exceeded `--delly_timeout`
 > (default 3h). Delly's clustering scales with the number of anomalous read pairs and sWGA/phi29
@@ -79,15 +83,84 @@ labelled in the `name` column (column 4) so its meaning is always explicit:
 > jam the run. A timed-out sample produces no VCF and no summary row — this file is the only place
 > it appears, and it means "no call was attempted", not "no SVs found".
 
-| `blocks/delly/delly_blocks.bed` | supporting reads (PE + SR) | `sample\|<DEL\|DUP>\|PE<n>\|SR<n>` |
+### The `blocks/` name schema
 
-**hetblock is pre-filtered so `blocks/het/` holds only the calls that matter:** only **present**
-blocks (divergence blocks that cleared the site-count / length / fold-enrichment thresholds, on a
-non-polyclonal sample) go there. Blocks that were found but fell short go to
-**`blocks/het_subthreshold/het_blocks.subthreshold.bed`**, with the reason in the name
-(`subthreshold:few_sites` / `short_block` / `low_fold_enrich`). **Polyclonal samples are excluded
-from both** (het VAF isn't interpretable when ~0.5-VAF sites are mixed strains, not copies) — the
-`hetblock/het_summary.tsv` still records them (`present`, `reason`, `monoclonal`).
+Every line in every `blocks/*.bed` carries the **same first five `|`-separated tokens, in the same
+order**, so you can split on `|` and read fields 1–5 without knowing which file you are in:
+
+```
+sample | locus | type | overlaps_gene=BOOL | len=BP | <module-specific extras…>
+```
+
+| field | meaning |
+|---|---|
+| `locus` | the target gene whose call window the block falls in, or `outside_target` |
+| `type` | `dup`, `del` or `het_block` — one vocabulary across all lines |
+| `overlaps_gene` | `TRUE` / `FALSE` / `NA`. Does the block touch the gene body at all? **Overlap, not "spans"** — a block starting halfway through a gene is still informative. `NA` means the gene's coordinates were unknown, which is not the same as missing it. |
+| `len` | block length in bp |
+
+A block matching two adjacent genes (plasmepsin2/plasmepsin3) is emitted **once per locus**, so
+grouping by locus needs no special cases.
+
+Module-specific extras follow, always `key=value`, and a module may add more than two where it has
+something genuinely worth carrying:
+
+| track | extras |
+|---|---|
+| `gcnv`, `gcnv_lowqual` | `cn=`, `qs=`, `qa=` |
+| `naivecov` | `nwin=`, `novel=`, `covers_gene=` (its own stricter, call-type-asymmetric predicate) |
+| `het`, `het_subthreshold` | `nsites=`, `subthreshold=<reason\|none>`, `near_gene=` (gene body ± 2 kb — `grep '\|near_gene=TRUE\|'` is the gene-level set) |
+| `covscan`, `covscan_discovery` | `z=`, `nwin=` |
+| `delly` | `pe=`, `sr=` |
+
+### Reading the values — what the numbers actually mean
+
+**`qs=` (gCNV) will mislead you if you read it as a quality score.** GATK defines it as the phred
+probability that *at least one* bin agrees with the call — a weak claim that gets easier to satisfy
+the longer the segment, so QS largely tracks length (`log10 QS` vs `log10 bins`, r = 0.61). QS 300
+on a 40 kb segment is not better than QS 80 on 5 kb.
+
+**`qa=`** is the strict counterpart (*all* bins agree). Reported, but it **calls nothing** — GATK
+filters on QS alone, and so do we.
+
+Because 96% of non-neutral gCNV segments fall below the calling bar, they are split into two tracks
+rather than one overwhelming pile:
+
+| track | contains |
+|---|---|
+| `blocks/gcnv/gcnv_blocks.bed` | `QS >= 400` — clears the bar the genotyper uses to admit a call |
+| `blocks/gcnv_lowqual/gcnv_blocks.lowqual.bed` | everything else, ~95% of segments |
+
+Low-QS segments are kept, not deleted — they are still real HMM output — but they no longer bury
+the calls. Move the split with `--gcnv_block_qs_high`; `docs/METHODS.md` records where the 400 comes
+from and what it was tested against.
+
+One rule if you want one: ignore `gcnv_lowqual/` unless chasing something specific.
+
+**The other tracks' numbers:**
+
+- **`z=` (covscan)** — signed, in null standard deviations, so `z=-9.68` is a deletion and `z=9.17`
+  a duplication of comparable strength. It is a distance from the *cohort's own* null, so it is
+  only as meaningful as that null: check `null_weight` in `covscan_samples.tsv` first. On a small
+  cohort the null is wide and unstable, and a large |z| does not mean a large event.
+- **`nsites=` (het)** — divergent sites in the block. Sensitivity here is divergence-driven and
+  bimodal: blocks are typically either well above 10 sites or at 1–3, with little between.
+- **`pe=` / `sr=` (delly)** — paired-end and split-read support. Both being large does **not** make
+  a call trustworthy on sWGA data: they measure the *quantity* of support, and phi29 chimeras
+  supply plenty. Check `delly_summary.tsv`'s `swga_artifact_flag` before reading this track at all.
+- **`cn=` (gcnv)** — integer copy number against a haploid reference, so `cn=1` is normal (and is
+  not emitted), `cn=0` a deletion, `cn>=2` a duplication.
+
+> **`het_subthreshold` drops single-site blocks that miss the gene.** One het call somewhere in a
+> call window up to 500 kb wide is noise. A singleton landing *on* the gene is kept. The summary
+> TSV's `reason` column remains the authoritative record of why a sample produced no block.
+
+
+**hetblock is pre-filtered.** `blocks/het/` holds only blocks that cleared the site-count / length /
+fold-enrichment thresholds; the near-misses go to `blocks/het_subthreshold/` with the reason in
+`subthreshold=` (`few_sites`, `short_block`, `low_fold_enrich`). **Polyclonal samples are excluded
+from both** — het VAF isn't interpretable when ~0.5-VAF sites are mixed strains rather than copies —
+though `hetblock/het_summary.tsv` still records them.
 
 ### `covscan/` — the model-free coverage line
 
@@ -106,15 +179,11 @@ call), mirroring gCNV's own pair.
   subtelomeric variant-family clusters** (var/rifin/stevor/PHIST). On the control cohort this
   removes 11 of 40 candidates while every known locus survives.
 
-  The restriction is deliberate. Cross-cohort stability cannot separate a mapping artifact from a
-  globally common polymorphism — both hold their frequency — and breakpoint spread cannot either
-  (artifacts have the *tightest* bounds, since they sit at a fixed reference position). So loci
-  carrying named, biologically real genes are exempted by hand in
-  `assets/covscan_blacklist_curated_exclusions.bed`: currently CLAG3.1/3.2 and MSRP1/MSP7/RH6/RH2b.
-  *P. falciparum* is CNV-rich and dimorphic — for antigens like MSP1 an entire morphotype does not
-  map to 3D7 — so apparent coverage loss can be real biology, and those candidates are reported for
-  you to judge rather than filtered away. Signal strength is **not** an artifact test, and
-  `n_paralog_genes` stays a hint, never a filter.
+  Loci with real genes are exempted by hand in
+  `assets/covscan_blacklist_curated_exclusions.bed` (currently CLAG3.1/3.2 and MSRP1/MSP7/RH6/RH2b),
+  because *P. falciparum* is CNV-rich and dimorphic and apparent coverage loss there can be real
+  biology. Signal strength is **not** an artifact test, and `n_paralog_genes` is a hint, never a
+  filter. `docs/COVSCAN.md` explains why the rule needs a manual override.
 - **`covscan_loci.tsv`** — one row per sample × gene. `call` is the footprint aggregate,
   `segment_call` the independent sliding-window verdict; `ambiguous` means covscan could not
   separate the event from its background and **blocks** rather than abstains.

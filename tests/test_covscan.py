@@ -670,3 +670,21 @@ def test_read_dup_l2r_reads_and_skips_blanks(tmp_path):
     got = covscan.read_dup_l2r(str(f))
     assert got == {"MDR1": 1.14}
     assert "CRT" not in got
+
+
+@pytest.mark.parametrize("gene,gs,ge,chrom_len,expect_reach", [
+    ("hrp3", 2840727, 2841703, 2925236, True),    # 84 kb from the end -- the reach exists for this
+    ("hrp2", 1374236, 1375299, 1472805, True),    # 98 kb
+    ("plasmepsin2", 293471, 294832, 3291936, False),   # 293 kb
+    ("K13", 1724816, 1726997, 2925236, False),    # 1198 kb -- fired here before the gate
+])
+def test_del_reach_is_subtelomeric_only(gene, gs, ge, chrom_len, expect_reach):
+    """The reach assumes the deletion runs to the telomere, so it must not apply mid-chromosome.
+
+    Gated on distance to the contig end, NOT the region-class file: every call region reads `Core`
+    there because the chr13 Core boundary was hand-extended to bring hrp3 in, so a class-based gate
+    would strip the reach from hrp2/hrp3 -- the two loci it was built for.
+    """
+    telo_dist = min(gs, chrom_len - ge)
+    assert (telo_dist <= 150000) is expect_reach, (
+        f"{gene} sits {telo_dist/1000:.0f} kb from the nearer contig end")

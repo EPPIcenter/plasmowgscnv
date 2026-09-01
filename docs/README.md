@@ -78,7 +78,7 @@ Outputs under `${outdir}/delly/`:
 | `delly_summary.tsv` | one row per sample: PASS + "trusted" (PASS + split-read + paired-end) counts by SVTYPE, `inv_frac`, and the `swga_artifact_flag` + reason |
 | `per_sample/<s>.delly_translocations.tsv` | trusted **BND** only — both breakends, with PE/SR/MAPQ (the headline product on sWGA data) |
 | `per_sample/<s>.delly_svs.tsv` | trusted intra-chromosomal **DEL/DUP/INV/INS** with spans — the general product for **non-sWGA** data |
-| `blocks/delly/<s>.delly.bed` | trusted **DEL/DUP** as BED6 — joins the `blocks/` tree next to the naivecov/het/gCNV/covscan block BEDs for intersection |
+| `blocks/delly/<s>.delly.bed` | trusted **DEL/DUP** as BED6 — joins the `blocks/` tree next to the naivecov/het/gCNV/covscan block BEDs, all sharing one name schema (`sample\|locus\|type\|overlaps_gene=\|len=\|…`; see `assets/results_README.md`) |
 | `per_sample/<s>.delly_events.tsv` | every record, annotated with `trusted` — the audit trail |
 | `delly_status.tsv` | one row per sample, always — `ok` or `no_call_timeout`. A sample whose Delly run exceeded `--delly_timeout` produces no BCF and no summary row, so **this is where it is reported**: a no-call you can read, not a sample that silently vanished |
 | `delly_recurrent.tsv` | breakends recurring across ≥ `delly_recurrence_frac` of samples — shared chimera/mapping artifacts (pon-style; note even a clean `Pf3D7` yields many core-repeat BND, so this filter matters) |

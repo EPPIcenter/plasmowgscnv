@@ -156,6 +156,16 @@ params {
 Add `-c server.config` to the run. The `resourceLimits` model clamps every task to the smaller of
 its per-task ceiling and the executor pool, and retries with more resources on failure.
 
+Two per-process gotchas the defaults already handle, worth knowing if you tune them:
+
+- **`DELLY_CALL` asks for 16 GB and is single-threaded.** Its clustering scales with the number of
+  anomalous read pairs, which explodes on sWGA/phi29 libraries; 4 GB OOM-kills it there. With a
+  large executor pool Nextflow will schedule several concurrently, so size `max_executor_memory`
+  with that in mind.
+- **`DELLY_CALL` is also time-bounded** (`--delly_timeout`, default 3h) because those same samples
+  can run for hours without finishing. A sample that exceeds it is reported as `no_call_timeout`
+  in `delly/delly_status.tsv` and the run continues rather than jamming.
+
 ## 6. Recommended run order
 
 **Smoke test first** (5–10 samples, a 1-cohort manifest) end-to-end to confirm containers,

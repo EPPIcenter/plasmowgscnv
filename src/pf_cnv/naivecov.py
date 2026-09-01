@@ -24,8 +24,11 @@ import argparse
 import csv
 import gzip
 import sys
+
 from pathlib import Path
 from statistics import median
+
+from pf_cnv import blockbed
 
 CORE_NAME = "__core__"
 
@@ -281,6 +284,12 @@ def summarise(rows, dup_threshold, del_threshold, min_block_windows=3, call_boun
             block_median_ratio=(round(block[3], 3) if block else ""),
             in_call_region=(block is not None),
             covers_gene=covers_gene,
+            # Raw bounds so the block BED can state a BARE overlap (pf_cnv.blockbed). `covers_gene`
+            # above is a different, stricter and call-type-ASYMMETRIC predicate -- a dup must span
+            # the gene, a del need only remove part of it -- so it cannot double as the shared
+            # overlaps_gene field. Both are reported; they answer different questions.
+            gene_start=(gbounds[0] if gbounds else ""),
+            gene_end=(gbounds[1] if gbounds else ""),
             novel_call=novel_call,
             novel_start=(novel[0] if novel else ""),
             novel_end=(novel[1] if novel else ""),
@@ -316,15 +325,29 @@ def write_blocks_bed(summ, out_fn) -> None:
     with _open(out_fn, "wt") as fo:
         for r in summ:
             chrom = r["chrom"]
+            # Shared schema -- see pf_cnv.blockbed. Two things changed shape here: the old tier
+            # token was a BARE `covers_gene`/`in_region` whose meaning depended on its position,
+            # and `novel_dup` folded two facts into one word. Now the type is always just dup/del
+            # and novelty is its own key=value, so grouping by type works across every track.
+            gs = int(r["gene_start"]) if r.get("gene_start") not in (None, "") else None
+            ge = int(r["gene_end"]) if r.get("gene_end") not in (None, "") else None
             if r["call"] != "normal" and r["block_start"] != "":
-                tier = "covers_gene" if r["covers_gene"] else "in_region"
-                name = f"{r['sample']}|{r['gene']}|{r['call']}|{tier}|nwin{r['block_windows']}"
-                fo.write(f"{chrom}\t{r['block_start']}\t{r['block_end']}\t{name}\t"
-                         f"{int(r['block_windows'])}\t+\n")
+                bs, be = int(r["block_start"]), int(r["block_end"])
+                name = blockbed.name(r["sample"], r["gene"], r["call"], bs, be, gs, ge,
+                                     f"nwin={r['block_windows']}", "novel=FALSE")
+                # naivecov's own asymmetric predicate, kept as a third extra: it is what the
+                # calling logic uses, and it is NOT the same question as the shared overlaps_gene.
+                name += f"|covers_gene={'TRUE' if r['covers_gene'] else 'FALSE'}"
+                fo.write(f"{chrom}\t{bs}\t{be}\t{name}\t{int(r['block_windows'])}\t+\n")
             if r["novel_call"] != "normal" and r["novel_start"] != "":
-                name = f"{r['sample']}|{r['gene']}|novel_{r['novel_call']}|nwin{r['novel_windows']}"
-                fo.write(f"{chrom}\t{r['novel_start']}\t{r['novel_end']}\t{name}\t"
-                         f"{int(r['novel_windows'])}\t+\n")
+                # A novel block is by construction OUTSIDE the call window, so it is reported
+                # against `outside_target` rather than borrowing the gene's name -- reporting it as
+                # e.g. "MDR1" is what once produced labels 85 kb from MDR1.
+                bs, be = int(r["novel_start"]), int(r["novel_end"])
+                name = blockbed.name(r["sample"], blockbed.OUTSIDE, r["novel_call"], bs, be,
+                                     bs, bs, f"nwin={r['novel_windows']}", "novel=TRUE")
+                name += "|covers_gene=FALSE"
+                fo.write(f"{chrom}\t{bs}\t{be}\t{name}\t{int(r['novel_windows'])}\t+\n")
 
 
 def write_ratios_bed(rows, out_fn) -> None:

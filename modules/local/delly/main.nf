@@ -167,6 +167,7 @@ process DELLY_SUMMARY {
 
     input:
     tuple val(sample_id), path(bcf)
+    path call_regions
 
     output:
     tuple val(sample_id), path("${sample_id}.delly.vcf.gz"), path("${sample_id}.delly.vcf.gz.tbi"), emit: vcf
@@ -186,6 +187,7 @@ process DELLY_SUMMARY {
 
     python -m pf_cnv.delly summarize \\
         --sample ${sample_id} \\
+        --call-regions ${call_regions} \\
         --vcf ${sample_id}.delly.vcf.gz \\
         --out-summary ${sample_id}.delly_summary.tsv \\
         --out-events ${sample_id}.delly_events.tsv \\

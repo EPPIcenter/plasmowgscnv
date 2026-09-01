@@ -13,6 +13,7 @@ include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
 include { GENOTYPE; INTEGRATE; DELBREAK; DELBREAK_COHORT } from './modules/local/integrate/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/main.nf'
+include { COLLATE_BED as COLLATE_GCNV_BLOCKS_LOW } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
@@ -197,7 +198,8 @@ workflow {
     // translocations. Not wired into integrate -- it publishes its own delly/ report, and each
     // per-sample summary carries an sWGA-artifact flag the user can filter on.
     if (run_delly && params.genome_fnp) {
-        DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp, ch_prep)
+        DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp, ch_prep,
+                 file(params.call_regions_fnp, checkIfExists: true))
     } else if (run_delly) {
         log.warn "DELLY_SV skipped: --genome_fnp not provided"
     }
@@ -223,6 +225,8 @@ workflow {
             // Fold the per-sample gCNV dup/del segment BEDs into one cohort track (each row's BED
             // name carries `sample|CN..|..`); replaces the per-sample blocks/gcnv/*.gcnv_blocks.bed.
             COLLATE_GCNV_BLOCKS('gcnv_blocks.bed', GENOTYPE.out.gcnv_bed.collect())
+            COLLATE_GCNV_BLOCKS_LOW('gcnv_blocks.lowqual.bed',
+                                    GENOTYPE.out.gcnv_bed_lowqual.collect())
             INTEGRATE(
                 GENOTYPE.out.gt.collect(),
                 ch_het,

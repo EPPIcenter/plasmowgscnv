@@ -61,11 +61,19 @@ truth table. Defaults in `conf/params/pf_cnv.config`.
 | `--run_hetblock` | true | heterozygosity-divergence blocks (BAF); needs a genome |
 | `--run_fws` | true | Fws monoclonality (only actually runs with trusted sites); gates hetblock interpretation |
 | `--run_naivecov` | true | transparent coverage-ratio CNV test; needs a genome |
+| `--run_covscan` | true | model-free coverage scan — a second read-depth line with its own 500 bp mosdepth pass, per-prep-group nulls and de-novo discovery; needs a genome. See [COVSCAN.md](COVSCAN.md) |
+| `--run_delbreak` | true | hrp2/hrp3 deletion breakpoints; needs **full-genome** (not core-filtered) BAMs |
 | `--run_integrate` | true | genotype + truth-table integration across whatever lines ran |
 | `--run_cluster` | false | de-novo coverage-bias clustering → cohort manifest (see §5) |
 | `--run_delly` | false | optional standalone structural-variant line (translocation-focused) |
 
 Turn a line off with `--run_<x> false`. `integrate` uses whatever lines were on.
+
+> **covscan wants a cohort manifest.** It builds its null per prep group, so without one
+> (`--run_cluster true`, or `--cohort_manifest_fnp`) every sample lands in a single pooled group —
+> and on a mixed-prep cohort that made prep membership the dominant signal. It also needs enough
+> samples per group to build a null at all: below roughly 100 references it abstains rather than
+> calling. See §5.
 
 ---
 
@@ -261,7 +269,7 @@ RUNNING_ON_SERVER.md.
 `outdir/` contains one directory per line that ran:
 
 ```
-faceaway/  hetblock/  fws/  naivecov/  gcnv/  delbreak/  delly/  blocks/
+faceaway/  hetblock/  fws/  naivecov/  covscan/  gcnv/  delbreak/  delly/  blocks/  qc/
 integrate/    calls.tsv  evidence.tsv  breakpoints.tsv  amplicon_scores.tsv
 gcnv_model/   (TRAIN)          gcnv_library/ (BUILD LIBRARY)
 pipeline_info/ report|timeline|trace .html

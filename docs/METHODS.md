@@ -144,6 +144,40 @@ hrp3 deletion cannot be assessed. The tool emits `subtelomere_covered=False` in 
 result is flagged as uncallable-by-provenance rather than silently mis-called. sWGA additionally
 degrades the surviving chr11-duplication signal, so even full-genome sWGA hrp3 calls are noisy.
 
+## gCNV segment quality: QS vs QA (`src/pf_cnv/genotype.py`)
+
+**QS is largely a length measure, not a quality score.** GATK defines it as the phred probability
+that *at least one* bin in the segment agrees with the call; "at least one" is easier to satisfy the
+longer the segment, and log10(QS) tracks log10(bin count) at r=0.61. `QA` (all bins agree) is the
+strict counterpart, and `QSS`/`QSE` score whether the segment's start/end are genuine changepoints
+(unused here).
+
+**Provenance of the 400.** It came from MalariaGEN's Pf8 genotyper, ported verbatim, *not* from
+GATK — GATK's own filter defaults are direction-specific and mostly lower: duplications 50, het
+deletions 100, hom deletions 400, applied as a `LOW_QS_SCORE` filter rather than a hard drop.
+
+**Why 400 stayed anyway (measured 2026-08-31, CRT truth, two cohorts):**
+
+| QS bar | global n=602 (clean) | Uganda n=374 (sWGA, QC-filtered) |
+|---|---|---|
+| 400 | 66% recall / 97% PPV | 57% / 67% |
+| 200 | 75% / 93% | 71% / 54% |
+| 100 | 83% / 90% | 89% / 46% |
+| 50 | 85% / 87% | 96% / 42% |
+
+Dropping to 200 gains 5 TP for 2 FP on clean data but 4 TP for 9 FP on sWGA. Uganda never exceeds
+67% PPV at any bar because gCNV is compromised there (median dCR 1.13–1.33 against 1.002 clean), so
+tuning to it would be tuning to a broken method.
+
+**`or QA >= 40` was removed** from the amplification rule: on the 602-sample cohort it admitted zero
+extra true duplications and one extra false positive. QA is now informational, as GATK treats it.
+QA is not a weak *ranker* (AUC 0.920 vs QS 0.929) — its scale is compressed, so no usable cutoff
+exists (`QA >= 40` alone recovers 30% of true calls).
+
+**Split by direction** into `genotype_qs_dup` / `genotype_qs_del` (both 400), because a single bar
+is what neither source does. **Only CRT has been swept**: CRT dups are attenuated (~1.2–1.8 copies)
+where MDR1/plasmepsin sit at 2.2–2.7, and the deletion bar is untested against hrp2/hrp3 truth.
+
 ## covscan (`src/pf_cnv/covscan.py`)
 
 Second read-depth line, model-free, sharing no machinery with gCNV — no HMM, no training set, no

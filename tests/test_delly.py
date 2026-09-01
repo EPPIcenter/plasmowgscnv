@@ -107,7 +107,12 @@ def test_cnv_bed_is_trusted_del_dup_bed6(tmp_path):
     chrom, start, end, name, score, strand = lines[0]
     assert chrom == "Pf3D7_08_v3" and start == "599999" and end == "610000"
     # name = sample|SVTYPE|PE<n>|SR<n>; score = PE+SR (uncapped)
-    assert name.startswith("S|DEL|PE") and "|SR" in name and strand == "+"
+    toks = name.split("|")
+    # shared schema: no call_regions passed, so the block is outside_target and the type is
+    # lowercased into the shared dup/del vocabulary
+    assert toks[0:4] == ["S", "outside_target", "del", "overlaps_gene=FALSE"]
+    assert toks[4] == "len=10001" and toks[5] == "pe=8" and toks[6] == "sr=4"
+    assert strand == "+"
     assert int(score) >= 0
 
 

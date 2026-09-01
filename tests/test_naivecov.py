@@ -148,7 +148,12 @@ def test_write_bed_outputs(tmp_path):
     line = blocks.read_text().strip().splitlines()[0].split("\t")
     assert len(line) == 6 and line[0] == "Pf3D7_08_v3" and line[5] == "+"
     # name = sample|gene|call|tier|nwin<N>; score = block_windows (uncapped)
-    assert line[3].startswith("S|hrp2|del|covers_gene|nwin") and int(line[4]) >= 3
+    toks = line[3].split("|")
+    assert toks[0:3] == ["S", "hrp2", "del"]
+    assert toks[3] == "overlaps_gene=TRUE", "the block covers the hrp2 body"
+    assert toks[4].startswith("len=") and toks[5].startswith("nwin=")
+    assert toks[6] == "novel=FALSE" and toks[7] == "covers_gene=TRUE"
+    assert int(line[4]) >= 3
     assert int(line[1]) == 1370000 and int(line[2]) == 1370000 + 19 * 500 + 1000
     # ratio BED (gzip): score = ratio*100, name carries the exact ratio
     with gzip.open(ratios, "rt") as fh:

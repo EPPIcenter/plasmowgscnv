@@ -64,6 +64,13 @@ process COVSCAN {
     container params.container_pf_cnv
 
     publishDir "${params.outdir}/covscan", mode: params.publish_dir_mode
+    // The block BEDs join the shared blocks/ tree rather than living under covscan/, so all five
+    // coverage/BAF/SV lines can be intersected from one directory with one name convention
+    // (pf_cnv.blockbed). Split target vs de-novo: they answer different questions.
+    publishDir "${params.outdir}/blocks/covscan", mode: params.publish_dir_mode,
+               pattern: 'covscan_blocks.bed'
+    publishDir "${params.outdir}/blocks/covscan_discovery", mode: params.publish_dir_mode,
+               pattern: 'covscan_discovery_blocks.bed'
     // Discovery is a cohort-level REPORT, not a per-(sample,gene) evidence line, so it does not
     // fit integrate's join and is deliberately not consumed there. It is published alongside the
     // calls anyway, because that is where someone reviewing results will look for "what else did
@@ -84,6 +91,9 @@ process COVSCAN {
 
     output:
     path 'covscan_segments.bed',  emit: segments
+    // the same segments in the SHARED blocks/ schema, split target vs de-novo
+    path 'covscan_blocks.bed',    emit: blocks
+    path 'covscan_discovery_blocks.bed', emit: discovery_blocks
     path 'covscan_loci.tsv',      emit: loci
     path 'covscan_samples.tsv',   emit: samples
     path 'covscan_coverage_class.tsv', emit: covclass
@@ -174,6 +184,7 @@ process COVSCAN {
         --discover-bounds-tol ${params.covscan_discover_bounds_tol} \\
         --discover-min-frac ${params.covscan_discover_min_frac} \\
         --novel-tol ${params.covscan_novel_tol} \\
+        --segment-del-telomere-dist ${params.covscan_segment_del_telomere_dist} \\
         ${bl} \\
         ${params.covscan_rescue_small ? '--rescue-small' : '--no-rescue-small'} \\
         --rescue-min-similarity ${params.covscan_rescue_min_similarity} \\

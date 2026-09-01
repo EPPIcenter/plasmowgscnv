@@ -159,3 +159,39 @@ def test_no_amplicon_call_leaves_coverage_interval_blank(tmp_path):
     r = _run_genotype(tmp_path, elevated=False)
     assert r["gt"] != "1"
     assert r["cov_start"] == "" and r["cov_end"] == ""
+
+
+def test_high_qa_does_not_rescue_a_low_qs_duplication():
+    """QA is INFORMATIONAL, as GATK treats it -- it filters on QS alone and never on QA.
+
+    The retired `QS >= 400 or QA >= 40` arm was measured on the 602-sample global cohort with CRT
+    truth: it admitted ZERO extra true duplications and one extra false positive. This segment has
+    QA far above the old bar and QS far below it, so under the old rule it was called and under the
+    current one it must not be.
+    """
+    chrom = "Pf3D7_07_v3"
+    segs = [
+        # flanking QS deliberately BELOW the 1000 rescue bar: at 3000 the rescue path admits the
+        # call regardless of the dup segment's QS, which masks exactly what this test is about
+        Segment(chrom, 154770, 402000, 1, 500, 50, 400),
+        Segment(chrom, 402000, 407000, 2, 120, 99, 10),   # QS 120 < 400, QA 99 >> 40
+        Segment(chrom, 407000, 654769, 1, 500, 50, 400),
+    ]
+    g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup")
+    assert g.gt != 1, "a high QA must not admit a duplication below the QS bar"
+
+
+def test_dup_and_del_bars_move_independently():
+    """The two directions are separate knobs now -- GATK filters them differently (dup 50,
+    hom del 400) and a flat bar is what neither source actually does."""
+    chrom = "Pf3D7_07_v3"
+    segs = [
+        Segment(chrom, 154770, 402000, 1, 500, 50, 400),   # below the 1000 rescue bar
+        Segment(chrom, 402000, 407000, 2, 120, 4, 10),    # QS 120
+        Segment(chrom, 407000, 654769, 1, 500, 50, 400),
+    ]
+    dcr = _dcr(chrom, segs)
+    assert genotype(segs, dcr, chrom, 403222, 406317, "dup").gt != 1        # default 400
+    assert genotype(segs, dcr, chrom, 403222, 406317, "dup", qs_dup=100).gt == 1
+    # loosening the DELETION bar must not touch the duplication decision
+    assert genotype(segs, dcr, chrom, 403222, 406317, "dup", qs_del=1).gt != 1
