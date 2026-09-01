@@ -176,6 +176,10 @@ workflow {
                        ? file(params.extra_regions_fnp, checkIfExists: true)
                        : file("${projectDir}/etc/NO_EXTRA_REGIONS.txt"),
                    file(params.breakpoints_tandem_fnp, checkIfExists: true),
+                   // gCNV trains on this same list; covscan's null merely PREFERS it
+                   params.gcnv_training_subset_fnp
+                       ? file(params.gcnv_training_subset_fnp, checkIfExists: true)
+                       : file("${projectDir}/etc/NO_NEUTRALS.txt"),
                    params.covscan_paralog_bed_fnp
                        ? file(params.covscan_paralog_bed_fnp, checkIfExists: true)
                        : file("${projectDir}/etc/NO_PARALOGS.txt"),
@@ -243,7 +247,11 @@ workflow {
             ? channel.fromPath(params.cohort_manifest_fnp, checkIfExists: true)
                      .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
             : (ch_cluster_cohort ?: ch_bams.map { sid, bam, bai -> tuple(sid, 'all') })
-        COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort)
+        // true only when the assignment is a REAL clustering shared with covscan/delbreak_cohort,
+        // not the single-'all' fallback -- BUILD LIBRARY reuses it only then.
+        def cohort_is_shared = (params.cohort_manifest_fnp as boolean) || (ch_cluster_cohort != null)
+        COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort,
+                      cohort_is_shared)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {

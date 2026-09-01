@@ -14,6 +14,7 @@ workflow COVSCAN_WF {
     call_regions      // path
     extra_regions     // path -- assets/extra_regions.tsv (NO_EXTRA_REGIONS.txt sentinel to skip)
     footprints        // path -- breakpoints_tandem.tsv; REQUIRED for the per-locus table
+    neutral_samples   // path -- known CNV-negatives for the null (NO_NEUTRALS.txt sentinel to skip)
     paralogs          // path -- paralog_genes.bed (NO_PARALOGS.txt sentinel to skip)
     artifact_blacklist // path -- known-artifact loci (NO_BLACKLIST.txt sentinel to skip)
     cohort_manifest   // path (NO_MANIFEST.txt sentinel when not supplied)
@@ -31,7 +32,8 @@ workflow COVSCAN_WF {
                          file("${genome_fnp}.fai", checkIfExists: true)])
         : Channel.value([file("${projectDir}/etc/NO_GENOME.txt"),
                          file("${projectDir}/etc/NO_GENOME.txt.fai")])
-    COVSCAN(ch_regions.collect(), control_bed, call_regions, extra_regions, footprints, paralogs,
+    COVSCAN(ch_regions.collect(), control_bed, call_regions, extra_regions, footprints,
+            neutral_samples, paralogs,
             artifact_blacklist,
             cohort_manifest, ch_ref)
 

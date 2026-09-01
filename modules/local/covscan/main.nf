@@ -85,6 +85,7 @@ process COVSCAN {
     path call_regions
     path extra_regions
     path footprints
+    path neutral_samples
     path paralogs
     path artifact_blacklist
     path cohort_manifest
@@ -121,6 +122,10 @@ process COVSCAN {
     // Add-on loci (assets/extra_regions.tsv, rows opting in via `lines`). Scored per-locus and as a
     // footprint over their own span, but never promoted to call_regions -- see read_extra_regions.
     def xreg = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
+    // Known CNV-negatives for the per-group null. Reference selection is otherwise on library
+    // dispersion alone, which does not keep carriers out of the null; this is a preference, and a
+    // group whose neutrals cannot fill --ref-min-n falls back to dispersion. Same list gCNV trains on.
+    def neu = neutral_samples.name != 'NO_NEUTRALS.txt' ? "--neutral-samples ${neutral_samples}" : ''
     // Known-artifact loci: discovery candidates overlapping one are DROPPED (the reason is logged
     // and --keep-blacklisted annotates instead). Sentinel to disable, as for paralogs.
     def bl = ''
@@ -149,7 +154,7 @@ process COVSCAN {
     """
     python -m pf_cnv.covscan --regions cov ${disc} ${trk} \\
         --control-bed ${control_bed} \\
-        --call-regions ${call_regions} ${xreg} \\
+        --call-regions ${call_regions} ${xreg} ${neu} \\
         --footprints ${footprints} ${par} \\
         ${manifest} \\
         --window-size ${params.covscan_window_size} \\

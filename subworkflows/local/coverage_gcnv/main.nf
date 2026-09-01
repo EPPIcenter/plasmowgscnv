@@ -53,6 +53,10 @@ workflow COVERAGE_GCNV {
     call_regions_fnp // path
     genome_fnp       // path (FASTA; .fai and .dict beside it)
     ch_cohort        // channel: [ sample_id, cohort ]
+    cohort_is_shared // boolean: ch_cohort came from the pipeline's ONE clustering (an explicit
+                     //   --cohort_manifest_fnp, or the manifest --run_cluster produced), rather
+                     //   than the 'all' fallback. When true, BUILD LIBRARY reuses it instead of
+                     //   clustering again -- see below.
 
     main:
     def case_supplied = params.gcnv_model_dir as boolean
@@ -142,17 +146,33 @@ workflow COVERAGE_GCNV {
             : null
 
         if (build_library) {
-            // de-novo cluster ALL samples, then train one model PER cluster on the (neutral) members
-            // that fell into it, and (unless train_only) case-call every sample against ITS cluster's
-            // model. The clustering assigns every sample -- neutral and not -- so calling reuses that
-            // assignment directly (no centroid re-matching needed, unlike APPLY LIBRARY).
-            ch_windows = LIB_MAKE_CORE_WINDOWS(
-                Channel.value(file(params.regions_class_fnp, checkIfExists: true))
-            ).windows.first()
-            ch_regions = LIB_MOSDEPTH(ch_bams, ch_windows).regions
-            LIB_CLUSTER(ch_regions.collect())
-            ch_cluster_of = LIB_CLUSTER.out.manifest
-                .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
+            // Train one model PER cluster on the (neutral) members that fell into it, and (unless
+            // train_only) case-call every sample against ITS cluster's model. The clustering
+            // assigns every sample -- neutral and not -- so calling reuses that assignment directly
+            // (no centroid re-matching needed, unlike APPLY LIBRARY).
+            //
+            // ONE CLUSTERING FOR THE WHOLE PIPELINE. This used to always cluster de novo, which
+            // meant a run with --run_cluster carried TWO unrelated partitions: covscan and
+            // delbreak_cohort built per-group nulls from the published cohort_manifest.tsv while
+            // gCNV trained per-library-cluster on its own. Groups that do not correspond make any
+            // gCNV-vs-covscan comparison ill-defined and hide which clusters the min-neutrals guard
+            // will skip. So when the pipeline already has an authoritative clustering, reuse it;
+            // only cluster de novo when there is none.
+            if (cohort_is_shared) {
+                ch_cluster_of = ch_cohort
+                log.info("gCNV build-library: reusing the pipeline's cluster manifest " +
+                         "(covscan/delbreak_cohort use the same groups)")
+            } else {
+                ch_windows = LIB_MAKE_CORE_WINDOWS(
+                    Channel.value(file(params.regions_class_fnp, checkIfExists: true))
+                ).windows.first()
+                ch_regions = LIB_MOSDEPTH(ch_bams, ch_windows).regions
+                LIB_CLUSTER(ch_regions.collect())
+                ch_cluster_of = LIB_CLUSTER.out.manifest
+                    .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
+                log.info("gCNV build-library: clustering de novo (no --cohort_manifest_fnp and " +
+                         "--run_cluster not set); these clusters are gCNV's alone")
+            }
 
             // Per-cluster training counts = the NEUTRAL members of each cluster (train_ids). A
             // cluster's grouped list size therefore == its neutral count, so the min-neutrals guard

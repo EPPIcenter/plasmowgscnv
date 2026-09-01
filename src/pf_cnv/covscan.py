@@ -264,12 +264,24 @@ def sample_dispersion(lr: np.ndarray, cols=None) -> np.ndarray:
     return np.median(np.abs(x - np.median(x, axis=0)), axis=1)
 
 
-def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n: int):
+def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n: int,
+                      neutral: "np.ndarray | None" = None):
     """Boolean mask of samples clean enough to define the null, within one group.
 
     Absolute threshold first so the same setting means the same thing across cohorts;
     if that leaves too few (a uniformly noisy group), fall back to the cleanest
     `min_frac`, floored at `min_n`.
+
+    `neutral` (optional) is a mask of samples KNOWN not to carry a CNV at the loci being scored.
+    Selection is otherwise on DISPERSION ALONE -- how clean a library is, not whether it carries an
+    event -- so nothing keeps carriers out of the null. That is not hypothetical: a 29-sample group
+    where 21 carried the same duplication built 70% of its "reference" set from carriers. Where the
+    caller can say which samples are neutral, intersecting is strictly better.
+
+    It is a PREFERENCE, not a filter. If the intersection cannot supply `want` samples the mask
+    falls back to dispersion alone, because a starved null is the worse failure -- on a 24-sample
+    sWGA set an over-inclusive reference set drove all three known CRT positives to z=0.00, and an
+    under-sized one fails the same way from the other direction.
     """
     n = len(disp)
     ref = disp <= max_disp
@@ -284,6 +296,10 @@ def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n:
         want = max(want, min_n)
     if ref.sum() < want:
         ref = disp <= np.sort(disp)[want - 1]
+    if neutral is not None:
+        clean = ref & neutral
+        if clean.sum() >= want:
+            return clean
     return ref
 
 
@@ -1159,6 +1175,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--control-bed", required=True,
                    help="control regions (assets/covscan_control_regions.bed or your own)")
     p.add_argument("--call-regions", help="call_regions.tsv (kept for compatibility)")
+    p.add_argument("--neutral-samples",
+                   help="1-col file of sample ids KNOWN to be CNV-negative at the scored loci. The "
+                        "per-group null prefers these: reference selection is otherwise on library "
+                        "DISPERSION alone, which does not keep carriers out (a 29-sample group with "
+                        "21 carriers built 70%% of its reference set from them). Preference, not "
+                        "filter -- a group whose neutrals cannot supply --ref-min-n falls back to "
+                        "dispersion alone rather than starving the null. Same list gCNV trains on.")
     p.add_argument("--extra-regions",
                    help="assets/extra_regions.tsv -- ADD-ON loci scored by covscan but absent from "
                         "call_regions.tsv, each also scored as a footprint over its own span. Rows "
@@ -1644,6 +1667,20 @@ def main(argv: list[str] | None = None) -> int:
     disc_segments = []
     disc_by_scale = {s: [] for s in disc_scales}
     ref_counts = {}
+    # Known-neutral mask, aligned to `samples`. None when no list was supplied, in which case the
+    # null is selected on dispersion alone exactly as before.
+    neutral_mask = None
+    if args.neutral_samples:
+        with _open(args.neutral_samples) as fh:
+            neu = {ln.split("\t")[0].strip() for ln in fh
+                   if ln.strip() and not ln.startswith("#")}
+        neutral_mask = np.array([s in neu for s in samples], dtype=bool)
+        print(f"covscan: {int(neutral_mask.sum())}/{len(samples)} samples are known-neutral "
+              f"({args.neutral_samples}); per-group nulls will prefer them", file=sys.stderr)
+        if not neutral_mask.any():
+            print("covscan: WARNING no supplied neutral matched a sample id -- check the list; "
+                  "falling back to dispersion-only reference selection", file=sys.stderr)
+            neutral_mask = None
     for g in sorted(set(groups)):
         gi = np.where(groups == g)[0]
         if len(gi) < 3:
@@ -1651,7 +1688,13 @@ def main(argv: list[str] | None = None) -> int:
             continue
         sub = lr[gi]
         d = sample_dispersion(sub, ctrl_all)
-        r = reference_samples(d, args.ref_max_disp, args.ref_min_frac, args.ref_min_n)
+        neu_g = neutral_mask[gi] if neutral_mask is not None else None
+        r = reference_samples(d, args.ref_max_disp, args.ref_min_frac, args.ref_min_n, neu_g)
+        if neu_g is not None:
+            print(f"covscan: group {g}: {int(neu_g.sum())}/{len(gi)} known-neutral; "
+                  f"null uses {int(r.sum())} reference sample(s)"
+                  f"{'' if (r & neu_g).sum() == r.sum() else ' -- NOT all neutral (fell back)'}",
+                  file=sys.stderr)
         if len(gi) < args.ref_min_n:
             print(f"covscan: WARNING group {g} has {len(gi)} samples (< --ref-min-n "
                   f"{args.ref_min_n}); its null rests on {int(r.sum())} reference sample(s) and "
