@@ -83,6 +83,7 @@ process COVSCAN {
     path regions, stageAs: 'cov/*'
     path control_bed
     path call_regions
+    path extra_regions
     path footprints
     path paralogs
     path artifact_blacklist
@@ -117,6 +118,9 @@ process COVSCAN {
     // and never writes covscan_loci.tsv, which this process declares as an output.
     def disc = params.covscan_discover ? '--discover' : ''
     def par = paralogs.name != 'NO_PARALOGS.txt' ? "--paralog-bed ${paralogs}" : ''
+    // Add-on loci (assets/extra_regions.tsv, rows opting in via `lines`). Scored per-locus and as a
+    // footprint over their own span, but never promoted to call_regions -- see read_extra_regions.
+    def xreg = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
     // Known-artifact loci: discovery candidates overlapping one are DROPPED (the reason is logged
     // and --keep-blacklisted annotates instead). Sentinel to disable, as for paralogs.
     def bl = ''
@@ -145,7 +149,7 @@ process COVSCAN {
     """
     python -m pf_cnv.covscan --regions cov ${disc} ${trk} \\
         --control-bed ${control_bed} \\
-        --call-regions ${call_regions} \\
+        --call-regions ${call_regions} ${xreg} \\
         --footprints ${footprints} ${par} \\
         ${manifest} \\
         --window-size ${params.covscan_window_size} \\

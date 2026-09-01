@@ -33,20 +33,26 @@ workflow HET_EVIDENCE {
         ? Channel.value(file(params.het_artifact_blacklist_fnp, checkIfExists: true))
         : Channel.value(file("${projectDir}/etc/NO_BLACKLIST.txt"))
 
-    // one het task per (sample, region). HETBLOCK-ONLY extras (het_extra_regions_fnp, same schema)
-    // are appended here and NOWHERE else: they are scored for divergence and reported, but never
-    // become call_regions loci -- no gCNV interval, no covscan/naivecov footprint, no Fws exclusion,
-    // no covscan-blacklist exemption, no `final_call` row. That is what lets the chr11 13-11++
-    // segment be measured for divergence without the coverage callers being pointed at 70 kb whose
-    // proximal edge is inside the rRNA paralogy.
-    ch_extra_regions = params.het_extra_regions_fnp
-        ? Channel.fromPath(params.het_extra_regions_fnp, checkIfExists: true)
+    // one het task per (sample, region). Add-on regions (extra_regions_fnp, same schema plus the
+    // optional bridge_gap/lines columns) are appended here; they never become call_regions loci --
+    // no gCNV interval, no naivecov footprint, no Fws exclusion, no covscan-blacklist exemption, no
+    // `final_call` row. That is what lets the chr11 13-11++ segment be measured for divergence
+    // without gCNV being pointed at 70 kb whose proximal edge is inside the rRNA paralogy. The same
+    // asset feeds covscan (--extra-regions); the `lines` column decides which consumers take a row.
+    ch_extra_regions = params.extra_regions_fnp
+        ? Channel.fromPath(params.extra_regions_fnp, checkIfExists: true)
         : Channel.empty()
 
     ch_regions = Channel
         .fromPath(call_regions_fnp, checkIfExists: true)
         .mix(ch_extra_regions)
         .splitCsv(header: true, sep: '\t')
+        // `lines` is the shared asset's per-row opt-in (comma-separated consumer names). A row that
+        // names consumers without naming hetblock is for covscan only -- e.g. a DELETED span, where
+        // there is no surviving second copy to be divergent from. call_regions.tsv has no such
+        // column, so its rows always pass.
+        .filter { row -> !row.lines?.trim() ||
+                         row.lines.split(',').collect { it.trim() }.contains('hetblock') }
         // `bridge_gap` is an OPTIONAL column: a region that names one overrides the global
         // params.het_bridge_gap. The right value is locus-specific -- measured on 94 local BAMs,
         // chr11dup wants 10 kb and CRT wants 0 -- so a single global knob cannot serve both.

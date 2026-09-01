@@ -1102,6 +1102,40 @@ def read_dup_l2r(fn) -> dict[str, float]:
     return out
 
 
+def read_extra_regions(fn):
+    """assets/extra_regions.tsv -> (call_region rows, synthetic footprint rows) for covscan.
+
+    Add-on loci that are NOT call_regions.tsv entries: scored by covscan (and hetblock) but never
+    given a gCNV interval, a naivecov footprint, an Fws exclusion or a `final_call` row of their own.
+    The `lines` column is a comma-separated opt-in (this reader takes rows naming `covscan`); a row
+    with no `lines` is taken by every consumer.
+
+    For these loci the region IS the event span, so each row also yields a SYNTHETIC footprint over
+    call_start..call_end. That is the whole point: covscan scores a footprint by aggregate z over
+    exactly the duplicated sequence, which is what lets a diffuse event be seen at all -- the chr11
+    13-11++ duplication is carried by 96 of 1617 samples yet no single kilobase is shared by enough
+    of them for the recurrence-based discovery pass to reach its floor. Catalogued loci keep the
+    distinction between a wide call window and a narrower footprint; here they coincide.
+    """
+    regions, footprints = [], []
+    with _open(fn) as fh:
+        hdr = fh.readline().rstrip("\n").split("\t")
+        ix = {k: i for i, k in enumerate(hdr)}
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if not f or not f[0] or f[0].startswith("#"):
+                continue
+            lines_ = f[ix["lines"]].strip() if "lines" in ix and len(f) > ix["lines"] else ""
+            if lines_ and "covscan" not in {x.strip() for x in lines_.split(",")}:
+                continue
+            gene, chrom = f[ix["gene"]], f[ix["chrom"]]
+            a, b = int(f[ix["call_start"]]), int(f[ix["call_end"]])
+            regions.append((gene, chrom, a, b,
+                            int(f[ix["gene_start"]]), int(f[ix["gene_end"]])))
+            footprints.append((f"{gene}_span", gene, chrom, a, b))
+    return regions, footprints
+
+
 def read_call_regions(fn):
     """call_regions.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
     out = []
@@ -1125,6 +1159,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--control-bed", required=True,
                    help="control regions (assets/covscan_control_regions.bed or your own)")
     p.add_argument("--call-regions", help="call_regions.tsv (kept for compatibility)")
+    p.add_argument("--extra-regions",
+                   help="assets/extra_regions.tsv -- ADD-ON loci scored by covscan but absent from "
+                        "call_regions.tsv, each also scored as a footprint over its own span. Rows "
+                        "opt in via the `lines` column. Use for an event a recurrence-based "
+                        "discovery pass cannot reach: the chr11 13-11++ duplication is carried by "
+                        "96/1617 samples but its per-sample bounds scatter, so no kilobase clears "
+                        "the discovery floor -- while its 70 kb aggregate separates carriers at "
+                        "median z 8.8 (cn~1.90) against -0.1 (cn~1.00) for everyone else.")
     p.add_argument("--footprints",
                    help="breakpoints_tandem.tsv -- event spans to score by aggregate. Scoring a "
                         "locus by its call window or gene body instead costs 40-60 points of "
@@ -1916,6 +1958,15 @@ def main(argv: list[str] | None = None) -> int:
     idx_of = {s: i for i, s in enumerate(samples)}
     known = read_footprints(args.footprints) if args.footprints else []
     creg_all = read_call_regions(args.call_regions) if args.call_regions else []
+    if args.extra_regions:
+        xreg, xfp = read_extra_regions(args.extra_regions)
+        # appended, never merged into the catalogued lists: these rows must reach the per-locus
+        # scorer and nothing else. Discovery's novelty/blacklist logic reads `known` too, which is
+        # correct -- an add-on locus IS a known span, so a candidate landing on it is not novel.
+        creg_all = creg_all + xreg
+        known = known + xfp
+        print(f"covscan: +{len(xreg)} add-on locus/loci from {args.extra_regions}: "
+              f"{', '.join(g for g, *_ in xreg)}", file=sys.stderr)
     if creg_all:
         wi = by_flat or window_index(windows)
         # (call-region gene) -> the catalogued footprints that fall in it

@@ -170,9 +170,11 @@ process INTEGRATE {
     path faceaways,  stageAs: 'fa/*'
     path naivecov_summary
     path delbreaks, stageAs: 'db/*'
+    path delbreak_rrnas, stageAs: 'dbr/*'
     path amplicons, stageAs: 'amp/*'
     path covscan_loci
     path call_regions
+    path extra_regions
 
     output:
     path 'calls.tsv',            emit: calls
@@ -187,8 +189,12 @@ process INTEGRATE {
     def db_arg  = delbreaks.name != 'NO_DB.txt' ? '--delbreak db' : ''
     def amp_arg = amplicons.name != 'NO_AMP.txt' ? '--amplicon amp' : ''
     def cs_arg  = covscan_loci.name != 'NO_CS.txt' ? "--covscan ${covscan_loci}" : ''
+    def dbr_arg = delbreak_rrnas.name != 'NO_DB_RRNA.txt' ? '--delbreak-rrna dbr' : ''
+    // extra_regions carries the add-on loci; only its emit_call=1 rows become calls.tsv rows.
+    def xr_arg  = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
     """
     python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} ${cs_arg} \\
+        ${dbr_arg} ${xr_arg} \\
         --call-regions ${call_regions} \\
         --faceaway-proportion-threshold ${params.faceaway_proportion_threshold} \\
         --faceaway-min-reads ${params.faceaway_min_reads} \\

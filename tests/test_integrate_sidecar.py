@@ -87,3 +87,120 @@ def test_sidecar_het_supports_predicate():
     assert sidecar_het_supports(None) is False
     # unknown monoclonality is not a veto -- same as the primary het path
     assert sidecar_het_supports(_het([(1, 2, 5)], monoclonal="unknown")) is True
+
+
+# --------------------------------------------------------------------------- #
+# covscan reading the SAME add-on region: pooled z over the duplicated span
+# --------------------------------------------------------------------------- #
+from pf_cnv.integrate import COVSCAN_SIDECAR, sidecar_covscan_supports
+
+CS_REGION = COVSCAN_SIDECAR["hrp3"][0]
+CS_TOKEN = COVSCAN_SIDECAR["hrp3"][1]
+
+
+def _cs(call="dup", qc="pass", weight="1.0", segment_call=""):
+    return {"call": call, "segment_call": segment_call, "covscan_qc": qc,
+            "null_weight": weight, "null_quality": "full", "null_source": "own",
+            "z": "8.8", "cn_est": "1.90"}
+
+
+def test_covscan_sidecar_lifts_and_itemizes():
+    cs = {("S", CS_REGION): _cs()}
+    row = next(iter(integrate({}, {}, {}, {}, _indeterminate(), GENES, 0.025, 40, covscan=cs)))
+    assert row["final_call"] == "deletion_tentative" and row["confidence"] == "moderate"
+    assert CS_TOKEN in row["call_source"].split("+")
+    ev = {e["line"]: e for e in evidence_rows(row)}
+    assert ev[CS_TOKEN]["call"] == 1 and ev[CS_TOKEN]["value"] == "8.8"
+    assert "cn~1.90" in ev[CS_TOKEN]["detail"]
+
+
+def test_covscan_sidecar_abstains_when_its_own_qc_fails():
+    # noisy sample -> covscan is not admissible: NA, not a vote against
+    cs = {("S", CS_REGION): _cs(qc="noisy")}
+    row = next(iter(integrate({}, {}, {}, {}, _indeterminate(), GENES, 0.025, 40, covscan=cs)))
+    assert row["confidence"] == "low" and CS_TOKEN not in row["call_source"]
+    ev = {e["line"]: e for e in evidence_rows(row)}
+    assert ev[CS_TOKEN]["call"] == "NA"
+
+
+def test_covscan_sidecar_wrong_direction_is_not_support():
+    cs = {("S", CS_REGION): _cs(call="del")}
+    row = next(iter(integrate({}, {}, {}, {}, _indeterminate(), GENES, 0.025, 40, covscan=cs)))
+    assert CS_TOKEN not in row["call_source"]
+    ev = {e["line"]: e for e in evidence_rows(row)}
+    assert ev[CS_TOKEN]["call"] == 0
+
+
+def test_the_two_sidecars_are_independent_lines():
+    # het (coverage-independent) and covscan (coverage) on the SAME region, both itemized
+    het = {("S", SIDECAR): _het([(1940000, 1990000, 40)])}
+    cs = {("S", CS_REGION): _cs()}
+    row = next(iter(integrate({}, het, {}, {}, _indeterminate(), GENES, 0.025, 40, covscan=cs)))
+    toks = row["call_source"].split("+")
+    assert TOKEN in toks and CS_TOKEN in toks
+    assert row["n_supporting_lines"] >= 2
+
+
+def test_sidecar_covscan_supports_predicate():
+    assert sidecar_covscan_supports(_cs(), "dup") is True
+    assert sidecar_covscan_supports(_cs(call="no_call"), "dup") is False
+    assert sidecar_covscan_supports(_cs(call="no_call", segment_call="dup"), "dup") is True
+    assert sidecar_covscan_supports(_cs(qc="noisy"), "dup") is False
+    assert sidecar_covscan_supports(_cs(weight="0.2"), "dup") is False
+    assert sidecar_covscan_supports(None, "dup") is False
+
+
+# --------------------------------------------------------------------------- #
+# the chr05/chr07 rearrangement row (an add-on locus that EMITS A CALL)
+# --------------------------------------------------------------------------- #
+RR_GENE = "chr05_chr07_rearrangement"
+
+
+def _rrna(rtype="Chromosome 5/7 recombination", status="called", del_ratio="0.003",
+          dup_ratio="2.212", tare1="20"):
+    return {("S", RR_GENE): {
+        "present": bool(rtype), "type": rtype, "call_status": status,
+        "breakpoint_region": "Pf3D7_07_v3:1090384-1118221 duplicated, TARE1 cap",
+        "chr05_del_ratio": del_ratio, "chr07_dup_ratio": dup_ratio,
+        "chr07_dup_end": "1118221", "chr07_extent_source": "catalogued",
+        "tare1_reads": tare1, "subtelomere_covered": True}}
+
+
+def test_rearrangement_emits_its_own_call_row():
+    rows = integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40, delbreak_rrna=_rrna())
+    row = next(iter(rows))
+    assert row["call_type"] == "rearrangement" and row["final_call"] == "rearrangement"
+    assert row["confidence"] == "high"
+    assert row["call_source"].split("+") == ["delbreak_rrna_chr05_depletion",
+                                             "delbreak_rrna_chr07_duplication",
+                                             "tare1_telomere_healing"]
+
+
+def test_evidence_tokens_match_call_source_exactly():
+    """The file's contract: every call=1 line has a matching call_source token, and no line
+    carries a name that appears in no call_source. A rearrangement row must NOT emit delbreak's."""
+    row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40, delbreak_rrna=_rrna())))
+    ev = {e["line"]: e for e in evidence_rows(row)}
+    assert "delbreak_coverage_pattern" not in ev and "delbreak_breakpoint" not in ev
+    assert set(row["call_source"].split("+")) == {k for k, e in ev.items() if e["call"] == 1}
+    assert ev["delbreak_rrna_chr07_duplication"]["value"] == "2.212"
+    assert "1118221" in ev["delbreak_rrna_chr07_duplication"]["detail"]
+
+
+def test_minimal_duplication_is_called_but_only_moderate():
+    rows = integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                     delbreak_rrna=_rrna(rtype="Chromosome 5/7 recombination (minimal duplication)",
+                                         dup_ratio="0.0"))
+    row = next(iter(rows))
+    assert row["final_call"] == "rearrangement" and row["confidence"] == "moderate"
+    assert "tare1_telomere_healing" in row["call_source"]
+
+
+def test_ambiguous_and_indeterminate_do_not_become_calls():
+    for status, expect in (("ambiguous (chr07 segment depleted AND TARE1 present -- contradictory)",
+                            "no_call"),
+                           ("indeterminate (chr05 depleted, no chr07 mechanism)",
+                            "rearrangement_tentative")):
+        rows = integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                         delbreak_rrna=_rrna(rtype="", status=status, dup_ratio="0.0", tare1="0"))
+        assert next(iter(rows))["final_call"] == expect, status

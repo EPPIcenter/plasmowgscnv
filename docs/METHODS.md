@@ -152,13 +152,26 @@ To calibrate a new locus: a normal run writes **`max_block_gap`** per (sample ×
 `hetblock/het_summary.tsv` — the widest gap between consecutive qualifying blocks, i.e. exactly what
 `bridge_gap` would have to span. Then confirm against truth that raising it adds no non-carriers.
 
-### Hetblock-only extra regions (`het_extra_regions_fnp`)
+### Add-on regions (`extra_regions_fnp`)
 
-`assets/het_extra_regions.tsv` uses the `call_regions.tsv` schema but is appended to the **hetblock**
-region list and to nothing else. A row there is scored for divergence and reported, but never becomes
-a call-regions locus: no gCNV interval, no covscan/naivecov footprint, no Fws exclusion, no
-covscan-blacklist exemption, and no `final_call` row of its own. That is what lets a locus be
-measured for divergence without pointing the coverage callers at it.
+`assets/extra_regions.tsv` uses the `call_regions.tsv` schema plus two optional columns —
+`bridge_gap` (hetblock) and `lines`, a comma-separated opt-in naming which evidence lines consume
+the row (`hetblock`, `covscan`; blank = all). It is read by those lines and **nothing else**: a row
+here never becomes a call-regions locus — no gCNV interval, no naivecov footprint, no Fws exclusion,
+no covscan-blacklist exemption, and no `final_call` row of its own. `integrate` attaches the result
+to the gene named in `HET_SIDECAR` / `COVSCAN_SIDECAR`.
+
+covscan additionally scores each row **as a footprint over its own span**. For a catalogued locus the
+call window is deliberately wider than the footprint; for an add-on locus the region *is* the event,
+so they coincide. That distinction is what makes this route work at all — see below.
+
+Add-on regions are appended to covscan's locus list *after* the fine targeted rescan is computed, so
+they get the coarse pass and the footprint aggregate but **not** the fine pass. That is deliberate —
+the fine pass is scoped to the catalogued loci because it is expensive, and an add-on footprint is
+wide enough that its aggregate carries the signal on its own. Verified on the hrp cohort: including
+chr11dup in the fine pass changes the footprint aggregate z in **0 of 1,617** rows and the sidecar's
+scoring not at all (87% precision, 94% on agreement, either way). It only removes 179 spurious
+`segment_call=del` rows at a duplication locus.
 
 ## hrp2/hrp3 deletion handling (`src/pf_cnv/delbreak.py`)
 
@@ -187,7 +200,7 @@ sufficient* — the same zero arises from a real deletion, sWGA subtelomere drop
 positive mechanism signal (chr11-dup / chr5-junction / TARE1); a depleted window with no mechanism
 is uncallable, not a deletion.
 
-### chr11 divergence as sidecar evidence for hrp3 (`chr11dup`)
+### chr11 as sidecar evidence for hrp3 (`chr11dup`) — two independent lines
 
 The 13-11++ mechanism does two things: it deletes hrp3 on chr13 and it **duplicates** the chr11
 segment telomeric to the paralogy. delbreak reads that duplication off coverage — and coverage is
@@ -222,6 +235,53 @@ chr11 is duplicated, not that the extra copy is on chr13 (that comes from hrp3 b
 same sample), and at 19% sensitivity with unmeasured specificity in non-carriers, promoting on
 presence alone would outrun the evidence. Polyclonal samples abstain (`NA`), as everywhere else het
 is used.
+
+#### covscan over the same span: pooled z
+
+The second, complementary read. hetblock sees only the 19% of carriers whose copies diverged;
+covscan's aggregate z over the 70 kb speaks for the rest, because it is a coverage measure. On the
+hrp cohort (1,617; 281 windows pooled) it separates cleanly:
+
+| | n | z median (p25–p75) | median `cn_est` |
+|---|---|---|---|
+| Pattern-1 (13-11++) | 104 | **8.8** (5.8–12.5) | **1.90** |
+| everyone else | 1513 | −0.1 (−1.1–1.0) | 1.00 |
+
+**It is a confirmation line and must never be wired as a calling one.** Against delbreak's incumbent
+chr11 test on the same cohort:
+
+| line | n | TP | precision | recall of 110 |
+|---|---|---|---|---|
+| delbreak chr11 mechanism | 150 | 88 | 59% | 80% |
+| covscan chr11 footprint (QC-gated) | 55 | 48 | **87%** | 44% |
+| union | 154 | 88 | 57% | 80% |
+| **both agree** | 51 | 48 | **94%** | 44% |
+| covscan only | 4 | **0** | 0% | — |
+
+covscan adds **zero** unique true positives and rescues **none** of delbreak's 73 indeterminates, so
+the union is worse than delbreak alone. What it buys is that agreement takes delbreak from 59% to
+**94%** precision. Its 44% recall is mostly covscan's own QC gate abstaining on 47 of the 110, which
+is the known non-recoverable loss, not a miss. Like the het sidecar it lifts `deletion_tentative`
+from low to moderate and never decides.
+
+Reach is where the two differ most: covscan is admissible on 1,236/1,617 samples, while het
+divergence exists in only 19% of carriers at all.
+
+#### Why a footprint rather than discovery
+
+covscan's unsupervised discovery **cannot** find this event, and that is not a bug. Discovery is a
+*recurrence* statistic: it counts segments stacking on a 1 kb bin and requires
+`round(--discover-min-frac × n_samples)`. The chr11 dup is carried by **more** samples than the
+chr13 deletion that clears the floor (96 vs 81) and still fails it (peak 74 vs 84), because its
+per-sample segments are half as long (median 16.7 kb vs 33.3 kb) with scattered bounds, so nothing
+coincides — a flat plateau of 42–69 carriers per bin against the deletion's distal ramp to 75. The
+scatter is measurement noise, not breakpoint variation: the true proximal edge is inside the masked
+rRNA paralogy and the distal edge is the core boundary, so neither is visible to the scan.
+
+Measured and rejected: counting distinct carriers per bin (still 71 < 81, and it would *remove* the
+chr13 del candidates, 84 → 75); a rolling union over 20 kb (admits it at 82, but inflates passing
+bins 50 → 120 for dup and 143 → 255 for del). An aggregate over a fixed span sidesteps the whole
+question, which is what `--footprints` is for.
 
 One reporting nuance: the sidecar row's "gene body" bounds *are* the whole window (there is no gene
 here — the segment is the event), so in `blocks/het/` a `chr11dup` block reads `near_gene=TRUE` /

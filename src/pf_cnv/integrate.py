@@ -276,6 +276,59 @@ def covscan_usable(cs: dict | None, min_null_weight: float = 0.8) -> bool:
     return cs.get("null_quality") == "full"
 
 
+def load_extra_regions(fn) -> tuple[list[str], dict[str, dict]]:
+    """assets/extra_regions.tsv -> (genes that emit a calls.tsv row, row metadata by gene).
+
+    `emit_call=1` is what promotes an add-on region to a first-class CALL. It is deliberately
+    separate from `lines`: a region can supply evidence to another locus (chr11dup -> hrp3) without
+    ever being a call of its own, and the 05-/07++ rearrangement is a call without ever being a
+    call_regions locus -- so it gets no gCNV interval, no naivecov footprint and no Fws exclusion
+    while still reaching calls.tsv.
+    """
+    genes, meta = [], {}
+    with open(fn, newline="") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if not r.get("gene") or r["gene"].startswith("#"):
+                continue
+            meta[r["gene"]] = r
+            if str(r.get("emit_call", "")).strip() == "1":
+                genes.append(r["gene"])
+    return genes, meta
+
+
+def load_delbreak_rrna(spec) -> dict[tuple[str, str], dict]:
+    """Per (sample, gene): the chr05/chr07 A-type rRNA rearrangement verdict."""
+    out = {}
+    for fn in _glob(spec, "*.delbreak_rrna.tsv"):
+        with open(fn, newline="") as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                out[(r["sample"], r["gene"])] = {
+                    "present": r.get("rearrangement_present", "") == "True",
+                    "type": r.get("rearrangement_type", ""),
+                    "call_status": r.get("call_status", ""),
+                    "breakpoint_region": r.get("breakpoint_region", ""),
+                    "chr05_del_ratio": r.get("chr05_del_ratio", ""),
+                    "chr07_dup_ratio": r.get("chr07_dup_ratio", ""),
+                    "chr07_dup_end": r.get("chr07_dup_end", ""),
+                    "chr07_extent_source": r.get("chr07_extent_source", ""),
+                    "tare1_reads": r.get("tare1_reads", ""),
+                    "subtelomere_covered": r.get("subtelomere_covered", "") == "True",
+                }
+    return out
+
+
+# A rearrangement type that constitutes a confirmed mechanism, mirroring _CONFIRMED_DEL_TYPES.
+_CONFIRMED_RRNA_TYPES = {
+    "Chromosome 5/7 recombination",
+    "Chromosome 5/7 recombination (minimal duplication)",
+}
+# ...of which this one rests on TARE1 alone for the chr07 side: the break healed so close to the
+# rRNA that the duplicated segment is shorter than a coverage bin. Real, but a notch less supported
+# than a call a measurable duplication confirms -- and TARE1 is what sWGA degrades (163 -> 0 reads
+# on matched lab-strain pairs).
+_TARE1_ONLY_RRNA_TYPES = {"Chromosome 5/7 recombination (minimal duplication)"}
+
+
 def load_delbreak(spec) -> dict[tuple[str, str], dict]:
     out = {}
     for fn in _glob(spec, "*.delbreak.tsv"):
@@ -304,6 +357,30 @@ _CONFIRMED_DEL_TYPES = {
 # token travels WITH the mapping so calls.tsv and evidence.tsv cannot drift apart -- this file's
 # contract is that a call=1 evidence line always has a matching call_source token.
 HET_SIDECAR = {"hrp3": ("chr11dup", "hetblock_chr11_divergence")}
+
+# The same add-on region, read by covscan instead of hetblock: pooled z over the duplicated span.
+# gene -> (region name in extra_regions.tsv, call_source / evidence-line token, direction expected).
+#
+# Measured on the hrp cohort (1617) against the eLife Pattern-1 set, this is a CONFIRMATION line and
+# must never be wired as a calling one. It adds NO unique carriers over delbreak (4 covscan-only
+# calls, 0 true) and rescues NONE of delbreak's 73 indeterminates. What it does is separate the
+# calls delbreak already makes: delbreak alone runs 59% precision (150 calls, 88 true), covscan
+# alone 87% (55/48), and where the two AGREE, 94% (51/48). It reaches far more samples than the het
+# sidecar -- admissible on 1236/1617, where het divergence exists in only 19% of carriers -- so the
+# two are complementary in reach as well as in mechanism (het is coverage-independent, this is not).
+COVSCAN_SIDECAR = {"hrp3": ("chr11dup", "covscan_chr11_elevation", "dup")}
+
+
+def sidecar_covscan_supports(cs: dict | None, direction: str, min_null_weight: float = 0.8) -> bool:
+    """Does an add-on region's covscan verdict corroborate the call at the gene it is attached to?
+
+    Held to covscan's OWN admission gate (covscan_usable), exactly as its per-locus lines are: a
+    noisy sample or a starved null means covscan ABSTAINS here, which is not the same as covscan
+    disagreeing, and must not read as evidence against the deletion.
+    """
+    if not covscan_usable(cs, min_null_weight):
+        return False
+    return cs.get("call") == direction or cs.get("segment_call") == direction
 
 
 def sidecar_het_supports(het: dict | None) -> bool:
@@ -378,15 +455,83 @@ def _iv_overlap(a, b, flank=0):
     return a[0] - flank <= b[1] and b[0] - flank <= a[1]
 
 
+def _rearrangement_row(sample: str, gene: str, rr: dict) -> dict:
+    """One calls.tsv row for an add-on rearrangement locus (chr05/chr07 05-/07++).
+
+    Same evidence contract as everywhere else: a call needs coverage AND a mechanism, and a depleted
+    arm with no mechanism is UNCALLABLE, not negative. Class A (telomere healing with nothing
+    measurably duplicated, 19% of carriers) is a full call on TARE1 alone, because for those samples
+    TARE1 is the only evidence there is -- it must never read as "no duplication".
+    """
+    confirmed = rr["type"] in _CONFIRMED_RRNA_TYPES
+    indeterminate = str(rr.get("call_status", "")).startswith("indeterminate")
+    uncallable = str(rr.get("call_status", "")).startswith("uncallable")
+    tare1_only = rr["type"] in _TARE1_ONLY_RRNA_TYPES
+
+    if confirmed:
+        cls = "rearrangement_minimal_dup" if tare1_only else "rearrangement_duplication"
+        final = "rearrangement"
+        conf = "moderate" if tare1_only else "high"
+    elif uncallable:
+        cls, final, conf = "uncallable_provenance", "no_call", "low"
+    elif indeterminate:
+        cls, final, conf = "rearrangement_indeterminate", "rearrangement_tentative", "low"
+    else:
+        cls, final, conf = "no_rearrangement", "no_call", "moderate"
+
+    sources = []
+    if rr.get("chr05_del_ratio") not in ("", None) and not uncallable:
+        try:
+            if float(rr["chr05_del_ratio"]) <= 0.15:
+                sources.append("delbreak_rrna_chr05_depletion")
+        except ValueError:
+            pass
+    if confirmed and not tare1_only:
+        sources.append("delbreak_rrna_chr07_duplication")
+    if confirmed and str(rr.get("tare1_reads", "")).isdigit() and int(rr["tare1_reads"]) >= 1:
+        sources.append("tare1_telomere_healing")
+
+    return {
+        "sample": sample, "gene": gene, "call_type": "rearrangement",
+        "final_call": final, "confidence": conf, "concordance_class": cls,
+        "n_supporting_lines": len(sources), "call_source": "+".join(sources) or "NA",
+        "copy_estimate": "", "amplification_type": "NA",
+        "coverage_qc": "", "sample_median_dcr": "", "covscan_cn_est": "", "covscan_qc": "",
+        # the mechanism detail, mirroring the delbreak columns on an hrp row
+        "deletion_type": rr["type"], "breakpoint_region": rr.get("breakpoint_region", ""),
+        "rrna_chr05_del_ratio": rr.get("chr05_del_ratio", ""),
+        "rrna_chr07_dup_ratio": rr.get("chr07_dup_ratio", ""),
+        "rrna_chr07_dup_end": rr.get("chr07_dup_end", ""),
+        "rrna_chr07_extent_source": rr.get("chr07_extent_source", ""),
+        "rrna_tare1_reads": rr.get("tare1_reads", ""),
+        "coverage_gt": -1, "region_dcr": "", "amplicon_ef": "",
+        "het_present": "", "het_monoclonal": "", "het_median_vaf": "",
+        "faceaway_prop": "", "faceaway_call": 0, "faceaway_breakpoint": "",
+        "naivecov_call": "", "naivecov_ratio": "", "naivecov_covers_gene": "",
+        "naivecov_in_region": "",
+    }
+
+
 def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
-              het_cov_overlap_flank=2000, covscan=None, covscan_min_null_weight=0.8):
+              het_cov_overlap_flank=2000, covscan=None, covscan_min_null_weight=0.8,
+              delbreak_rrna=None):
     covscan = covscan or {}
+    delbreak_rrna = delbreak_rrna or {}
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
                      | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
-                     | {s for (s, g) in delbreak} | {s for (s, g) in covscan})
+                     | {s for (s, g) in delbreak} | {s for (s, g) in covscan}
+                     | {s for (s, g) in delbreak_rrna})
     rows = []
     for s in samples:
         for gene in genes:
+            # An add-on CALLED locus (extra_regions emit_call=1) is neither a deletion nor a
+            # duplication locus -- the 05-/07++ event is one rearrangement with a deleted arm AND a
+            # duplicated one, so neither truth table applies and it gets its own branch.
+            rr = delbreak_rrna.get((s, gene))
+            if rr is not None or (s, gene) in delbreak_rrna:
+                rows.append(_rearrangement_row(s, gene, rr))
+                continue
+
             gt = genotype.get((s, gene))
             call_type = gt["call_type"] if gt else ("del" if gene.lower().startswith("hrp") else "dup")
             cov = gt["gt"] if gt else -1
@@ -445,6 +590,10 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             sidecar_region, sidecar_line = HET_SIDECAR.get(gene, ("", ""))
             sidecar = hetblock.get((s, sidecar_region)) if sidecar_region else None
             sidecar_het = sidecar_het_supports(sidecar)
+
+            cs_region, cs_line, cs_dir = COVSCAN_SIDECAR.get(gene, ("", "", ""))
+            cs_side = covscan.get((s, cs_region)) if cs_region else None
+            sidecar_cov = sidecar_covscan_supports(cs_side, cs_dir, covscan_min_null_weight)
 
             fa_key = (s, FACEAWAY_TARGET.get(gene))
             fa = faceaway.get(fa_key)
@@ -544,6 +693,11 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                     # to support.
                     if sidecar_het:
                         conf = "moderate"
+                    # covscan over the same chr11 span lifts it too, and independently of het: it is
+                    # a coverage line, so it speaks for the 81% of carriers whose duplicated copies
+                    # are identical and carry no divergence at all.
+                    if sidecar_cov:
+                        conf = "moderate"
                 elif db_coverage or cov == 1 or nc_supports or cs_del:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
                 else:
@@ -562,6 +716,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if db_confirmed:        sources.append("delbreak_breakpoint")
                 if db_indeterminate:    sources.append("delbreak_indeterminate")
                 if sidecar_het:         sources.append(sidecar_line)
+                if sidecar_cov:         sources.append(cs_line)
                 if nc_supports:         sources.append("naive_dcr_block")
                 if cs_fp_supports:      sources.append("covscan_footprint_elevation")
                 if cs_seg_supports:     sources.append("covscan_segment")
@@ -666,6 +821,13 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "sidecar_het_monoclonal": (sidecar["monoclonal"] if sidecar else ""),
                 "sidecar_het_median_vaf": (sidecar["median_vaf"] if sidecar else ""),
                 "sidecar_het_n_blocks": (len(sidecar["blocks"]) if sidecar else ""),
+                "sidecar_covscan_region": cs_region,
+                "sidecar_covscan_line": cs_line,
+                "sidecar_covscan": ("True" if sidecar_cov else "False") if cs_side else "",
+                "sidecar_covscan_call": (cs_side["call"] if cs_side else ""),
+                "sidecar_covscan_z": (cs_side.get("z", "") if cs_side else ""),
+                "sidecar_covscan_cn_est": (cs_side.get("cn_est", "") if cs_side else ""),
+                "sidecar_covscan_qc": (cs_side.get("covscan_qc", "") if cs_side else ""),
                 "faceaway_prop": (f"{fa['proportion']:.4f}" if fa else ""),
                 "faceaway_call": fa_call,
                 "faceaway_breakpoint": (fa["breakpoint_id"] if fa else ""),
@@ -767,6 +929,24 @@ def evidence_rows(row: dict) -> list[dict]:
             add("covscan_segment", scall, row.get("covscan_segment_z", ""),
                 f"{row['covscan_segment_call']}; qc={row.get('covscan_qc', '')}"
                 f"/{row.get('covscan_null_quality', '')}")
+    # An add-on REARRANGEMENT row (chr05/chr07) carries deletion_type/breakpoint_region too, but its
+    # evidence is delbreak_rrna's, not delbreak's. Emitting the hrp tokens here produced call=0 lines
+    # whose names appear in no call_source -- breaking this file's contract that the two match
+    # exactly -- so the rearrangement gets its own itemisation and returns before the hrp branch.
+    if row.get("call_type") == "rearrangement":
+        toks = set(str(row.get("call_source", "")).split("+"))
+        add("delbreak_rrna_chr05_depletion",
+            1 if "delbreak_rrna_chr05_depletion" in toks else 0,
+            row.get("rrna_chr05_del_ratio", ""), "chr05 arm vs local baseline")
+        add("delbreak_rrna_chr07_duplication",
+            1 if "delbreak_rrna_chr07_duplication" in toks else 0,
+            row.get("rrna_chr07_dup_ratio", ""),
+            f"extent {row.get('rrna_chr07_dup_end', '')} "
+            f"({row.get('rrna_chr07_extent_source', '')}); {row.get('breakpoint_region', '')}")
+        add("tare1_telomere_healing",
+            1 if "tare1_telomere_healing" in toks else 0,
+            row.get("rrna_tare1_reads", ""), row.get("deletion_type", ""))
+        return out
     # delbreak deletion mechanism (del genes): coverage pattern + confirmed breakpoint, itemized to
     # match the call_source tokens.
     if row["deletion_type"] != "" or row["breakpoint_region"] != "":
@@ -786,6 +966,14 @@ def evidence_rows(row: dict) -> list[dict]:
         add(row["sidecar_line"], scall, row.get("sidecar_het_median_vaf", ""),
             f"region={row['sidecar_region']}; blocks={row.get('sidecar_het_n_blocks', '')}; "
             f"monoclonal={row.get('sidecar_het_monoclonal', '')}")
+    # the same add-on region read by COVERAGE (covscan pooled z over the duplicated span). NA when
+    # covscan abstains under its own QC gate -- an abstention, not a disagreement.
+    if row.get("sidecar_covscan", "") != "":
+        ccall = 1 if row["sidecar_covscan"] == "True" else (
+            "NA" if row.get("sidecar_covscan_qc") not in ("pass", "marginal") else 0)
+        add(row["sidecar_covscan_line"], ccall, row.get("sidecar_covscan_z", ""),
+            f"region={row['sidecar_covscan_region']}; {row.get('sidecar_covscan_call', '')}; "
+            f"cn~{row.get('sidecar_covscan_cn_est', '')}; qc={row.get('sidecar_covscan_qc', '')}")
     return out
 
 
@@ -832,6 +1020,12 @@ def main(argv: list[str] | None = None) -> int:
                         "group can reach -- see covscan_usable().")
     p.add_argument("--amplicon", help="dir/file of *.amplicon_scores.tsv (collected into one table)")
     p.add_argument("--call-regions", required=True)
+    p.add_argument("--extra-regions",
+                   help="assets/extra_regions.tsv -- add-on loci. Rows with emit_call=1 get their "
+                        "own calls.tsv row WITHOUT being call_regions loci (no gCNV interval, no "
+                        "naivecov footprint, no Fws exclusion).")
+    p.add_argument("--delbreak-rrna",
+                   help="dir/file of *.delbreak_rrna.tsv (chr05/chr07 A-type rRNA rearrangement)")
     p.add_argument("--faceaway-proportion-threshold", type=float, default=0.025)
     p.add_argument("--faceaway-min-reads", type=int, default=40)
     p.add_argument("--het-cov-overlap-flank", type=int, default=2000,
@@ -843,6 +1037,9 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.call_regions, newline="") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             genes.append(r["gene"])
+    if args.extra_regions:
+        extra_genes, _meta = load_extra_regions(args.extra_regions)
+        genes += [g for g in extra_genes if g not in genes]
 
     gt = load_genotype(args.genotype) if args.genotype else {}
     het = load_hetblock(args.hetblock) if args.hetblock else {}
@@ -850,10 +1047,12 @@ def main(argv: list[str] | None = None) -> int:
     nc = load_naivecov(args.naivecov) if args.naivecov else {}
     db = load_delbreak(args.delbreak) if args.delbreak else {}
     cs = load_covscan(args.covscan) if args.covscan else {}
+    dbr = load_delbreak_rrna(args.delbreak_rrna) if args.delbreak_rrna else {}
 
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
                      args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank,
-                     covscan=cs, covscan_min_null_weight=args.covscan_min_null_weight)
+                     covscan=cs, covscan_min_null_weight=args.covscan_min_null_weight,
+                     delbreak_rrna=dbr)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)

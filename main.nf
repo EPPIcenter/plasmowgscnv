@@ -12,9 +12,11 @@ include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
 include { GENOTYPE; INTEGRATE; DELBREAK; DELBREAK_COHORT } from './modules/local/integrate/main.nf'
+include { DELBREAK_RRNA } from './modules/local/delbreak_rrna/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS_LOW } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_DELBREAK_RRNA } from './modules/local/combine/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
@@ -121,6 +123,7 @@ workflow {
     ch_het      = channel.value(no_het)
     ch_naivecov = channel.value(no_nc)
     ch_delbreak = channel.value(file("${projectDir}/etc/NO_DB.txt"))
+    ch_delbreak_rrna = channel.value(file("${projectDir}/etc/NO_DB_RRNA.txt"))
 
     // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
     if (run_integrate) {
@@ -144,6 +147,18 @@ workflow {
             DELBREAK_COHORT(ch_delbreak, ch_cohorting)
             ch_delbreak = DELBREAK_COHORT.out.delbreak
         }
+
+        // chr05/chr07 A-type rRNA rearrangement (05-/07++) -- the counterpart of DELBREAK's
+        // chr11/chr13 S-type work, and the only line that calls it. Unlike the hrp loci this one
+        // resolves the duplication's extent per sample, because only its LEFT edge is fixed.
+        if (params.run_delbreak_rrna.toString().toBoolean()) {
+            DELBREAK_RRNA(ch_bams)
+            ch_delbreak_rrna = DELBREAK_RRNA.out.rrna.map { _s, f -> f }.collect()
+            // published for the same reason as delbreak.tsv: the per-sample files are otherwise
+            // integrate-only and never leave work/, which would make this the one evidence line
+            // that cannot be replayed from a results dir.
+            COLLATE_DELBREAK_RRNA('delbreak_rrna.tsv', ch_delbreak_rrna)
+        }
     }
 
     // Coverage-scan evidence line. Independent of gCNV: it builds its own null from the coverage
@@ -157,6 +172,9 @@ workflow {
         COVSCAN_WF(ch_bams, params.regions_class_fnp,
                    file(params.covscan_control_bed_fnp, checkIfExists: true),
                    file(params.call_regions_fnp, checkIfExists: true),
+                   params.extra_regions_fnp
+                       ? file(params.extra_regions_fnp, checkIfExists: true)
+                       : file("${projectDir}/etc/NO_EXTRA_REGIONS.txt"),
                    file(params.breakpoints_tandem_fnp, checkIfExists: true),
                    params.covscan_paralog_bed_fnp
                        ? file(params.covscan_paralog_bed_fnp, checkIfExists: true)
@@ -208,10 +226,23 @@ workflow {
     // given, else a single 'all' cohort (all samples modelled together). Run --run_cluster first
     // if you want de-novo bias-based cohorts.
     if (run_gcnv && params.genome_fnp) {
+        // Cohort assignment, in precedence order: an explicit manifest, else the manifest
+        // --run_cluster just produced in THIS run, else a single 'all' cohort.
+        //
+        // The middle case used to be missing, which made --run_cluster mean different things to
+        // different consumers: covscan and delbreak_cohort picked up the fresh manifest (see
+        // ch_cohorting above) while gCNV silently fell through to modelling every sample as one
+        // cohort. That is the pooling failure this pipeline already has evidence about -- pooling
+        // the 5-prep global cohort made prep membership the dominant signal -- so the two must
+        // agree.
+        def ch_cluster_cohort = ch_cluster_manifest
+            ? ch_cluster_manifest.splitCsv(header: true, sep: '\t')
+                                 .map { row -> tuple(row.sample, row.cohort) }
+            : null
         ch_cohort = params.cohort_manifest_fnp
             ? channel.fromPath(params.cohort_manifest_fnp, checkIfExists: true)
                      .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
-            : ch_bams.map { sid, bam, bai -> tuple(sid, 'all') }
+            : (ch_cluster_cohort ?: ch_bams.map { sid, bam, bai -> tuple(sid, 'all') })
         COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
@@ -233,9 +264,13 @@ workflow {
                 ch_faceaway,
                 ch_naivecov,
                 ch_delbreak,
+                ch_delbreak_rrna,
                 GENOTYPE.out.amplicon.collect().ifEmpty(no_amp),
                 ch_covscan_loci,
                 file(params.call_regions_fnp),
+                params.extra_regions_fnp
+                    ? file(params.extra_regions_fnp, checkIfExists: true)
+                    : file("${projectDir}/etc/NO_EXTRA_REGIONS.txt"),
             )
         }
     } else if (run_gcnv) {
