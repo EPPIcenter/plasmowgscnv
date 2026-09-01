@@ -62,10 +62,12 @@ process GENOTYPE {
           rawqs=\$5+0; qs=(rawqs<0?0:rawqs);
           qa=\$6+0;
           bs=\$2-1; be=\$3; len=be-bs; hit=0;
-          # QS >= qshi is the SAME bar the genotyper applies (and Pf8's published methods before
-          # it), so the split matches how these segments are actually called rather than inventing
-          # a threshold. Low-QS segments are not deleted -- they go to their own track, because
-          # they are 95% of the volume and burying the real calls among them is the problem.
+          # QS >= qshi is the SAME bar the genotyper applies (as did the published Pf8 methods
+          # before it), so the split matches how these segments are actually called rather than
+          # inventing a threshold. Low-QS segments are not deleted -- they go to their own track,
+          # because they are 95% of the volume and burying the real calls among them is the
+          # problem. NOTE: keep this whole awk program free of apostrophes -- it sits inside a
+          # shell single-quoted string, so one stray quote truncates the program mid-parse.
           out=(rawqs>=qshi) ? hi : lo;
           for (i=1;i<=n;i++) {
             if (gc[i]!=\$1 || be<=wa[i] || bs>=wb[i]) continue;
