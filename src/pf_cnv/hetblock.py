@@ -274,7 +274,67 @@ def classify_sites(
     return out
 
 
-def find_blocks(positions: list[int], max_gap: int) -> list[tuple[int, int, int]]:
+def _bridge_runs(
+    runs: list[tuple[int, int, int]],
+    positions: list[int],
+    bridge_gap: int,
+    bridge_min_sites: int,
+    bridge_min_len: int,
+) -> list[tuple[int, int, int]]:
+    """ANCHORED bridging: join two runs across a gap wider than ``max_gap`` only when BOTH sides are
+    substantial blocks in their own right.
+
+    A plain ``max_gap`` is a single knob doing two incompatible jobs. Raise it and isolated het calls
+    scattered across the window chain into one meaningless block; leave it low and a genuinely
+    divergent duplication shatters. The two divergent loci this pipeline has actually handled BOTH
+    fracture at 4 kb: the Uganda CRT amplicon (two blocks split by 4-13 kb of identity) and the
+    chr11 13-11++ segment, whose divergent sites span the full 70 kb but with internal gaps of
+    7.7-14.5 kb in the strongest carriers (measured on the eLife 2024 Pattern-1 haplotype set:
+    n=19-61 divergent microhap targets shattering into 5-8 runs at 4 kb).
+
+    The asymmetry is the point: a stretch of identity between two dense blocks is EXPECTED under
+    duplication-then-recombination (the copies agree where the parents agreed), whereas a lone het
+    site 15 kb from anything is a mapping artifact or a stray. So an anchor must clear
+    ``bridge_min_sites`` (and ``bridge_min_len``); non-anchor runs are never a bridge END, though
+    they ARE absorbed when they sit between two anchors that bridge over them.
+
+    Distinct from the AF/informativeness-weighted joining that was considered and dropped: this
+    needs no population allele-frequency panel, only the block sizes already computed.
+    """
+    def is_anchor(r: tuple[int, int, int]) -> bool:
+        return r[2] >= bridge_min_sites and (r[1] - r[0] + 1) >= bridge_min_len
+
+    out: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(runs):
+        cur = runs[i]
+        if not is_anchor(cur):
+            out.append(cur)
+            i += 1
+            continue
+        j = i
+        while True:
+            # the next ANCHOR to the right (skipping small runs, which cannot terminate a bridge)
+            k = next((m for m in range(j + 1, len(runs)) if is_anchor(runs[m])), None)
+            if k is None or runs[k][0] - cur[1] > bridge_gap:
+                break
+            cur = (cur[0], runs[k][1], 0)
+            j = k
+        if j > i:
+            # recount from the positions so absorbed small runs are included in n_sites
+            cur = (cur[0], cur[1], sum(1 for p in positions if cur[0] <= p <= cur[1]))
+        out.append(cur)
+        i = j + 1
+    return out
+
+
+def find_blocks(
+    positions: list[int],
+    max_gap: int,
+    bridge_gap: int = 0,
+    bridge_min_sites: int = 5,
+    bridge_min_len: int = 0,
+) -> list[tuple[int, int, int]]:
     """Every maximal run of positions with internal gaps <= max_gap, in coordinate order.
 
     A duplication can carry more than one divergence block -- two divergent stretches separated by a
@@ -282,6 +342,10 @@ def find_blocks(positions: list[int], max_gap: int) -> list[tuple[int, int, int]
     distal one, separated by 4-13 kb of identity). Reporting only the longest run would drop the
     other, which is how a gene-spanning block gets lost behind a denser one further along the window.
     ``find_block`` remains the single-best pick used for the primary/summary fields.
+
+    With ``bridge_gap > max_gap`` the runs are then joined by ``_bridge_runs`` -- anchored bridging,
+    which merges across the wider gap only between two substantial blocks. Default 0 = off, so the
+    behaviour is unchanged unless asked for.
     """
     if not positions:
         return []
@@ -298,29 +362,23 @@ def find_blocks(positions: list[int], max_gap: int) -> list[tuple[int, int, int]
             cur_start = cur_prev = p
             cur_count = 1
     runs.append((cur_start, cur_prev, cur_count))
+    if bridge_gap > max_gap:
+        runs = _bridge_runs(runs, positions, bridge_gap, bridge_min_sites, bridge_min_len)
     return runs
 
 
-def find_block(positions: list[int], max_gap: int) -> tuple[int, int, int] | None:
+def find_block(
+    positions: list[int],
+    max_gap: int,
+    bridge_gap: int = 0,
+    bridge_min_sites: int = 5,
+    bridge_min_len: int = 0,
+) -> tuple[int, int, int] | None:
     """Longest run of positions with internal gaps <= max_gap. Returns (start,end,n_sites)."""
-    if not positions:
+    runs = find_blocks(positions, max_gap, bridge_gap, bridge_min_sites, bridge_min_len)
+    if not runs:
         return None
-    positions = sorted(positions)
-    best = (positions[0], positions[0], 1)
-    cur_start = cur_prev = positions[0]
-    cur_count = 1
-    for p in positions[1:]:
-        if p - cur_prev <= max_gap:
-            cur_count += 1
-            cur_prev = p
-        else:
-            if cur_count > best[2]:
-                best = (cur_start, cur_prev, cur_count)
-            cur_start = cur_prev = p
-            cur_count = 1
-    if cur_count > best[2]:
-        best = (cur_start, cur_prev, cur_count)
-    return best
+    return max(runs, key=lambda r: r[2])
 
 
 @dataclass
@@ -356,6 +414,10 @@ class HetResult:
     # are the PRIMARY block (the qualifying one with the most sites), kept for the summary columns and
     # for downstream code that wants a single interval.
     blocks: list[tuple[int, int, int]] = field(default_factory=list)
+    # widest gap BETWEEN consecutive qualifying blocks (bp), None with fewer than two. This is the
+    # number that says what --bridge-gap would have to be to join them, so the gappiness of a locus
+    # can be measured from a normal run before any bridging is enabled.
+    max_block_gap: int | None = None
 
 
 def covers_gene(
@@ -413,6 +475,9 @@ def analyze(
     min_alt_depth: int = 5,
     vaf_low: float = 0.3,
     max_gap: int = 4000,
+    bridge_gap: int = 0,
+    bridge_min_sites: int = 5,
+    bridge_min_len: int = 0,
     sb_ratio_hard: float = 0.15,
     sb_min_minor_depth: int = 20,
     sb_phred_hard: float = 60.0,
@@ -442,7 +507,9 @@ def analyze(
         [(h.site.pos, h.site.vaf, h.verdict.sb_phred) for h in het],
         n_candidate=len(classified), n_artifact=n_artifact, n_blacklist=n_blacklist,
         sample=sample, chrom=chrom, start=start, end=end,
-        max_gap=max_gap, min_block_len=min_block_len, min_block_sites=min_block_sites,
+        max_gap=max_gap, bridge_gap=bridge_gap, bridge_min_sites=bridge_min_sites,
+        bridge_min_len=bridge_min_len,
+        min_block_len=min_block_len, min_block_sites=min_block_sites,
         min_fold_enrich=min_fold_enrich,
         gene_start=gene_start, gene_end=gene_end, present_gene_flank=present_gene_flank,
     ), classified
@@ -459,6 +526,9 @@ def summarize(
     start: int,
     end: int,
     max_gap: int = 4000,
+    bridge_gap: int = 0,
+    bridge_min_sites: int = 5,
+    bridge_min_len: int = 0,
     min_block_len: int = 1000,
     min_block_sites: int = 5,
     min_fold_enrich: float = 2.0,
@@ -489,7 +559,7 @@ def summarize(
         ok = blen >= min_block_len and n >= min_block_sites and (f >= min_fold_enrich or out_density == 0)
         return blen, f, ok
 
-    runs = find_blocks(het_pos, max_gap)
+    runs = find_blocks(het_pos, max_gap, bridge_gap, bridge_min_sites, bridge_min_len)
     qualifying = [r for r in runs if _score(r)[2]]
 
     # `present` answers "are the copies divergent AT THIS GENE", so a qualifying block has to reach
@@ -544,6 +614,9 @@ def summarize(
     else:
         reason = "low_fold_enrich"
 
+    q = sorted(qualifying)
+    max_block_gap = max((q[i + 1][0] - q[i][1] for i in range(len(q) - 1)), default=None)
+
     return HetResult(
         sample, chrom, start, end,
         n_candidate=n_candidate, n_het=len(het),
@@ -555,7 +628,8 @@ def summarize(
         fold_enrichment=(None if fold == float("inf") else fold),
         present=present,
         reason=reason,
-        blocks=sorted(qualifying),
+        blocks=q,
+        max_block_gap=max_block_gap,
         gene_start=gene_start,
         gene_end=gene_end,
     )
@@ -606,7 +680,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
         "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
         "n_block_sites", "median_vaf", "median_sb", "fold_enrichment", "present",
-        "reason", "monoclonal", "fws", "n_blocks", "blocks",
+        "reason", "monoclonal", "fws", "n_blocks", "max_block_gap", "blocks",
     ]
     def fmt(c: str) -> str:
         if c == "n_blocks":
@@ -741,6 +815,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--vaf-low", type=float, default=0.3,
                    help="lower bound of the het VAF window; upper bound is 1 - vaf_low (symmetric)")
     p.add_argument("--max-gap", type=int, default=4000)
+    p.add_argument("--bridge-gap", type=int, default=0,
+                   help="ANCHORED bridging: join two blocks across a gap up to this many bp when "
+                        "BOTH are at least --bridge-min-sites sites (and --bridge-min-len bp). 0 or "
+                        "anything <= --max-gap disables it. Raising --max-gap instead would also "
+                        "chain isolated single het calls; this only joins block to block. Run "
+                        "without it first and read max_block_gap from the summary to see what a "
+                        "locus actually needs.")
+    p.add_argument("--bridge-min-sites", type=int, default=5,
+                   help="sites a run needs to anchor a bridge (see --bridge-gap)")
+    p.add_argument("--bridge-min-len", type=int, default=0,
+                   help="bp a run needs to anchor a bridge; 0 = no length requirement")
     p.add_argument("--sb-ratio-hard", type=float, default=0.15)
     p.add_argument("--sb-min-minor-depth", type=int, default=20)
     p.add_argument("--sb-phred-hard", type=float, default=60.0)
@@ -784,6 +869,8 @@ def main(argv: list[str] | None = None) -> int:
         q=args.mpileup_q, Q=args.mpileup_Q, max_depth=args.max_depth,
         min_depth=args.min_depth, min_alt_depth=args.min_alt_depth,
         vaf_low=args.vaf_low, max_gap=args.max_gap,
+        bridge_gap=args.bridge_gap, bridge_min_sites=args.bridge_min_sites,
+        bridge_min_len=args.bridge_min_len,
         sb_ratio_hard=args.sb_ratio_hard, sb_min_minor_depth=args.sb_min_minor_depth,
         sb_phred_hard=args.sb_phred_hard,
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,

@@ -238,3 +238,88 @@ def test_no_gene_bounds_falls_back_to_window_wide_presence():
     r = summarize(_sites((430000, 440000)), n_candidate=60, n_artifact=0, n_blacklist=0,
                   sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800)
     assert r.present is True and r.reason == ""
+
+
+# --------------------------------------------------------------------------- #
+# anchored block bridging
+# --------------------------------------------------------------------------- #
+def test_bridging_joins_two_blocks_across_a_wide_gap():
+    # two dense blocks 16 kb apart -- the chr11 13-11++ shape (7.7-14.5 kb internal gaps)
+    left = [1000, 1500, 2000, 2500, 3000]
+    right = [19000, 19500, 20000, 20500, 21000]
+    assert find_blocks(left + right, max_gap=4000) == [(1000, 3000, 5), (19000, 21000, 5)]
+    assert find_blocks(left + right, max_gap=4000,
+                       bridge_gap=20000, bridge_min_sites=5) == [(1000, 21000, 10)]
+
+
+def test_bridging_never_chains_isolated_sites():
+    # THE reason bridging exists rather than a larger max_gap: scattered singletons must stay apart
+    scattered = [1000, 20000, 40000, 60000, 80000]
+    assert find_blocks(scattered, max_gap=4000,
+                       bridge_gap=25000, bridge_min_sites=5) == [
+        (1000, 1000, 1), (20000, 20000, 1), (40000, 40000, 1),
+        (60000, 60000, 1), (80000, 80000, 1)]
+
+
+def test_bridging_absorbs_a_stray_between_two_anchors_but_it_cannot_end_a_bridge():
+    left = [1000, 1500, 2000, 2500, 3000]
+    stray = [11000]
+    right = [19000, 19500, 20000, 20500, 21000]
+    # the stray is swallowed and COUNTED (11 sites), and the bridge is measured anchor-to-anchor
+    assert find_blocks(left + stray + right, max_gap=4000,
+                       bridge_gap=20000, bridge_min_sites=5) == [(1000, 21000, 11)]
+    # ...but a stray alone cannot pull an anchor across: drop the right block and nothing merges
+    assert find_blocks(left + stray, max_gap=4000,
+                       bridge_gap=20000, bridge_min_sites=5) == [(1000, 3000, 5), (11000, 11000, 1)]
+
+
+def test_bridge_respects_min_sites_and_min_len():
+    left = [1000, 1500, 2000, 2500, 3000]
+    small = [19000, 19100, 19200]                 # 3 sites, 201 bp
+    # too few sites to anchor
+    assert len(find_blocks(left + small, max_gap=4000,
+                           bridge_gap=20000, bridge_min_sites=5)) == 2
+    # enough sites, but too short to anchor
+    assert len(find_blocks(left + small, max_gap=4000, bridge_gap=20000,
+                           bridge_min_sites=3, bridge_min_len=1000)) == 2
+    # both satisfied -> bridged
+    assert find_blocks(left + small, max_gap=4000, bridge_gap=20000,
+                       bridge_min_sites=3, bridge_min_len=200) == [(1000, 19200, 8)]
+
+
+def test_bridge_gap_at_or_below_max_gap_is_a_noop():
+    positions = [1000, 1500, 2000, 2500, 3000, 19000, 19500, 20000, 20500, 21000]
+    plain = find_blocks(positions, max_gap=4000)
+    assert find_blocks(positions, max_gap=4000, bridge_gap=0) == plain
+    assert find_blocks(positions, max_gap=4000, bridge_gap=4000) == plain
+
+
+def test_find_block_still_returns_the_densest_run_and_honours_bridging():
+    positions = [1000, 1500, 20000, 20500, 21000, 21500, 22000]
+    assert find_block(positions, max_gap=4000) == (20000, 22000, 5)
+    assert find_block(positions, max_gap=4000,
+                      bridge_gap=20000, bridge_min_sites=2) == (1000, 22000, 7)
+
+
+def test_max_block_gap_reports_what_bridging_would_have_to_span():
+    # the measurement column: two qualifying blocks 18 kb apart (430000 -> 412000 = 18000)
+    r = summarize(_sites((401000, 412000), (430000, 440000)),
+                  n_candidate=120, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert len(r.blocks) == 2 and r.max_block_gap == 18000
+    # bridging with that much reach collapses them into one, and there is then no gap left to report
+    r2 = summarize(_sites((401000, 412000), (430000, 440000)),
+                   n_candidate=120, n_artifact=0, n_blacklist=0,
+                   sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                   gene_start=403222, gene_end=406317,
+                   bridge_gap=20000, bridge_min_sites=5)
+    assert len(r2.blocks) == 1 and r2.max_block_gap is None
+    assert r2.blocks[0][0] == 401000 and r2.blocks[0][1] == 440000
+
+
+def test_max_block_gap_is_none_with_a_single_block():
+    r = summarize(_sites((401000, 412000)), n_candidate=60, n_artifact=0, n_blacklist=0,
+                  sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
+                  gene_start=403222, gene_end=406317)
+    assert r.max_block_gap is None

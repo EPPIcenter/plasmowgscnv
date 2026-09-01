@@ -1,0 +1,2 @@
+gene	gene_id	chrom	gene_start	gene_end	strand	call_start	call_end	bridge_gap	provenance
+chr11dup	NA	Pf3D7_11_v3	1933379	2003328	+	1933379	2003328		chr11 segment duplicated in the hrp3 13-11++ deletion; HETBLOCK ONLY. bridge_gap left empty -- the global het_bridge_gap (10000) is measured safe at every locus, so no override is needed; the column stays as the escape hatch for a future locus that disagrees. See docs/METHODS.md

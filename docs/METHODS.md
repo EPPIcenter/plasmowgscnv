@@ -112,6 +112,54 @@ rate. **Provenance of the trusted-sites file is the user's responsibility** and 
 here when finalized (project value: `trusted_snps.bed`, 27,897 biallelic SNP sites over
 the Pf contigs).
 
+### Anchored block bridging (`het_bridge_gap`, default 10,000)
+
+`het_max_gap` is one knob doing two incompatible jobs. Raise it and isolated het calls scattered
+across a call window chain into one meaningless block; leave it at 4 kb and a genuinely divergent
+duplication shatters. Bridging joins **block to block**, never block to stray: both sides must clear
+`het_bridge_min_sites` (and `het_bridge_min_len`). Small runs between two bridging anchors are
+absorbed and counted, but can never *terminate* a bridge.
+
+**The gap that motivated this is our own blacklist, not copy identity.** On 94 local BAMs, 26 of the
+45 chr11 divergence carriers fracture, and every one fractures at the *same* place: the recurrent
+1,990,286–1,995,325 hole is `PF3D7_1149500` (RESA2 pseudogene) from `paralog_genes.bed`, which masks
+2.66 kb outright. 46 of the 94 samples have candidate het sites dropped inside it as `blacklist`
+(HB3 has 6, at VAF 0.29–0.79). The divergence continues across the gap; bridging spans a blind spot
+rather than inventing anything. Median gap 5,039 bp, range 4.1–8.5 kb.
+
+**10,000 is measured, on 976 real samples × 7 loci.** Replaying every published
+`hetblock/het_sites.tsv.gz` from IMMERSE Uganda (374) and the global cohort (602), **every value up
+to 15 kb changes not one call at any locus** — CRT, MDR1, GCH1, plasmepsin2/3, hrp2, hrp3, K13.
+Scored against amplicon truth at CRT, `present` is flat at every setting: Uganda 48 present / 48 TP /
+**0 FP** (96% recall, 100% PPV), global 49 / 45 / 4 (85% / 92%). What changes is the description —
+Uganda CRT 72 → 56 blocks, global 82 → 76, chr11 25 of 26 fractured carriers collapsing to one block.
+Calls first move at **25 kb**, and only at plasmepsin2/3 (1 Uganda sample, 4 global), so 25 kb is the
+ceiling, not the target.
+
+> **Bridging requires Fws.** An earlier reading of this evidence — "CRT needs bridging off, it adds
+> non-carriers" — was wrong. It came from a 94-BAM lab set run *without* Fws, so every row was
+> `monoclonal=unknown` and the gate never fired; all 6 apparent false positives there are polyclonal
+> (Fws 0.45–0.74), and the set also contains engineered titration mixtures and lab crosses. Do not
+> interpret het on a mixed cohort without the monoclonality gate.
+
+**Per-region override.** The region TSV takes an optional `bridge_gap` column that overrides
+`params.het_bridge_gap` for that locus. Nothing needs it today — the global value is safe everywhere
+measured — but the diversity available to divergence-calling really is locus-specific, so the escape
+hatch stays. The module emits the resolved value itself, *before* `ext.args`, which is why
+`conf/modules.config` must not carry a `--bridge-gap` of its own (argparse takes the last flag).
+
+To calibrate a new locus: a normal run writes **`max_block_gap`** per (sample × region) into
+`hetblock/het_summary.tsv` — the widest gap between consecutive qualifying blocks, i.e. exactly what
+`bridge_gap` would have to span. Then confirm against truth that raising it adds no non-carriers.
+
+### Hetblock-only extra regions (`het_extra_regions_fnp`)
+
+`assets/het_extra_regions.tsv` uses the `call_regions.tsv` schema but is appended to the **hetblock**
+region list and to nothing else. A row there is scored for divergence and reported, but never becomes
+a call-regions locus: no gCNV interval, no covscan/naivecov footprint, no Fws exclusion, no
+covscan-blacklist exemption, and no `final_call` row of its own. That is what lets a locus be
+measured for divergence without pointing the coverage callers at it.
+
 ## hrp2/hrp3 deletion handling (`src/pf_cnv/delbreak.py`)
 
 Deletions are called differently from amplifications and are grounded in **Hathaway, Kim et al.
@@ -138,6 +186,47 @@ sufficient* — the same zero arises from a real deletion, sWGA subtelomere drop
 **core-genome-filtered BAM** (the region is stripped for every sample). So the call is driven by a
 positive mechanism signal (chr11-dup / chr5-junction / TARE1); a depleted window with no mechanism
 is uncallable, not a deletion.
+
+### chr11 divergence as sidecar evidence for hrp3 (`chr11dup`)
+
+The 13-11++ mechanism does two things: it deletes hrp3 on chr13 and it **duplicates** the chr11
+segment telomeric to the paralogy. delbreak reads that duplication off coverage — and coverage is
+exactly what sWGA destroys (matched lab-strain pairs: chr11 ratio 1.737 → 0.82, under the 1.5 cut,
+which is what leaves those samples `indeterminate`). Divergence between the two chr11 copies is
+**coverage-independent** and survives.
+
+The copies are divergent whenever a cross has put the chimera from one parent opposite a different
+chr11 from another. Measured on the eLife 2024 Pattern-1 set (110 carriers × 382 post-homologous
+chr11 microhap targets), the split is **bimodal, with an empty middle**:
+
+| divergent targets | carriers |
+|---|---|
+| 0 | 72 |
+| 1–2 | 12 |
+| 3–5 | 5 |
+| **6–10** | **0** |
+| 11–25 | 6 |
+| 26+ | 15 (max 61/382) |
+
+**21/110 (19%)** clear the paper's own `conservedID > 0.98` cut. So it is **confirmatory only**:
+presence supports the call, absence means nothing, since 81% of genuine carriers are near-perfect
+duplicates. HB3 sits at 40/382 — an existing delbreak validation strain doubling as a positive
+control.
+
+Wiring: `assets/het_extra_regions.tsv` adds the window `Pf3D7_11_v3:1,933,379–2,003,328` (mirroring
+delbreak's `--chr11-dup-window`; all Core, core ends 2,003,328) as a **hetblock-only** region.
+`integrate.HET_SIDECAR` maps `hrp3 → chr11dup` and attaches the result to the **hrp3** row as
+`call_source` token `hetblock_chr11_divergence` — the sidecar never gets a row of its own. It
+**lifts a `deletion_tentative` from low to moderate confidence and never decides**: divergence proves
+chr11 is duplicated, not that the extra copy is on chr13 (that comes from hrp3 being depleted in the
+same sample), and at 19% sensitivity with unmeasured specificity in non-carriers, promoting on
+presence alone would outrun the evidence. Polyclonal samples abstain (`NA`), as everywhere else het
+is used.
+
+One reporting nuance: the sidecar row's "gene body" bounds *are* the whole window (there is no gene
+here — the segment is the event), so in `blocks/het/` a `chr11dup` block reads `near_gene=TRUE` /
+`overlaps_gene=TRUE` but `covers_gene=FALSE` unless it spans all 70 kb. `covers_gene` is not the
+field to filter on for this locus.
 
 **Data requirement.** delbreak needs **full-genome (not core-filtered) BAMs**. The core boundary on chr13 is 2,791,900 — a BAM filtered to core has no reads over the paralogy or hrp3, so
 hrp3 deletion cannot be assessed. The tool emits `subtelomere_covered=False` in that case so the

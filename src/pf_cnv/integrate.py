@@ -295,6 +295,30 @@ _CONFIRMED_DEL_TYPES = {
     "Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing",
 }
 
+# A hetblock-only region (assets/het_extra_regions.tsv) whose divergence corroborates a call at a
+# DIFFERENT locus. hrp3 is deleted on chr13, but the 13-11++ mechanism duplicates a chr11 segment,
+# and when a cross has put a divergent chr11 opposite the chimera the two copies carry het SNPs.
+# The sidecar region is never a row of its own -- `genes` comes from call_regions.tsv, which does
+# not contain it -- so this map is the only thing that gives it a voice.
+# gene -> (sidecar region name in het_extra_regions.tsv, call_source / evidence-line token). The
+# token travels WITH the mapping so calls.tsv and evidence.tsv cannot drift apart -- this file's
+# contract is that a call=1 evidence line always has a matching call_source token.
+HET_SIDECAR = {"hrp3": ("chr11dup", "hetblock_chr11_divergence")}
+
+
+def sidecar_het_supports(het: dict | None) -> bool:
+    """Is a sidecar region's divergence usable as corroboration?
+
+    Same two conditions het has to meet anywhere else: the sample must not be polyclonal (in a mixed
+    infection ~0.5-VAF sites are strains, not copies) and at least one block must have QUALIFIED.
+    No co-location test -- unlike the dup path there is no coverage interval at this locus to
+    co-locate WITH; the whole sidecar region IS the event, which is why it gets its own row in
+    het_extra_regions.tsv with gene bounds spanning the window.
+    """
+    if not het or het.get("monoclonal") == "False":
+        return False
+    return bool(het.get("blocks") or het.get("present"))
+
 
 def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[str, str, str]:
     """Return (concordance_class, final_call, confidence) from the three primary lines.
@@ -417,6 +441,11 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 # inside the 398898-441000 amplicon).
                 het_val = bool(het_block_ivs)
 
+            # divergence at a sidecar region that corroborates THIS gene (hrp3 <- chr11dup).
+            sidecar_region, sidecar_line = HET_SIDECAR.get(gene, ("", ""))
+            sidecar = hetblock.get((s, sidecar_region)) if sidecar_region else None
+            sidecar_het = sidecar_het_supports(sidecar)
+
             fa_key = (s, FACEAWAY_TARGET.get(gene))
             fa = faceaway.get(fa_key)
             fa_call = fa["call"] if fa else 0
@@ -499,6 +528,22 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                     # the rest, and on ALL 36 hrp2 indeterminates), so it lifts rather than decides.
                     if cs_del and cs_ok:
                         conf = "moderate"
+                    # Divergent chr11 copies lift it the same way, and for a reason covscan cannot
+                    # supply: het is coverage-INDEPENDENT. sWGA is precisely where delbreak goes
+                    # indeterminate (matched lab-strain pairs: chr11 ratio 1.737 -> 0.82, under the
+                    # 1.5 cut), and every coverage line degrades with it, covscan included. Two
+                    # divergent chr11 haplotypes in a monoclonal sample say chr11 is duplicated
+                    # whatever the depth did.
+                    #
+                    # It LIFTS rather than decides, deliberately. It does not place the extra copy on
+                    # chr13 -- that inference comes from hrp3 being depleted in the same sample --
+                    # and its sensitivity is low: on the eLife 2024 Pattern-1 set only 21/110
+                    # carriers (19%) have divergent copies, the other 81% being near-perfect
+                    # duplicates. Absence is therefore not evidence against, and promoting on
+                    # presence alone would be a bigger claim than the specificity has been measured
+                    # to support.
+                    if sidecar_het:
+                        conf = "moderate"
                 elif db_coverage or cov == 1 or nc_supports or cs_del:
                     cls, final, conf = "deletion_coverage_no_breakpoint", "no_call", "low"
                 else:
@@ -516,6 +561,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 if db_coverage:         sources.append("delbreak_coverage_pattern")
                 if db_confirmed:        sources.append("delbreak_breakpoint")
                 if db_indeterminate:    sources.append("delbreak_indeterminate")
+                if sidecar_het:         sources.append(sidecar_line)
                 if nc_supports:         sources.append("naive_dcr_block")
                 if cs_fp_supports:      sources.append("covscan_footprint_elevation")
                 if cs_seg_supports:     sources.append("covscan_segment")
@@ -613,6 +659,13 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "het_present": ("" if het_val is None else str(het_val)),
                 "het_monoclonal": (het["monoclonal"] if het else ""),
                 "het_median_vaf": (het["median_vaf"] if het else ""),
+                # sidecar divergence (a hetblock-only region corroborating THIS gene, hrp3<-chr11dup)
+                "sidecar_region": sidecar_region,
+                "sidecar_line": sidecar_line,
+                "sidecar_het": ("True" if sidecar_het else "False") if sidecar else "",
+                "sidecar_het_monoclonal": (sidecar["monoclonal"] if sidecar else ""),
+                "sidecar_het_median_vaf": (sidecar["median_vaf"] if sidecar else ""),
+                "sidecar_het_n_blocks": (len(sidecar["blocks"]) if sidecar else ""),
                 "faceaway_prop": (f"{fa['proportion']:.4f}" if fa else ""),
                 "faceaway_call": fa_call,
                 "faceaway_breakpoint": (fa["breakpoint_id"] if fa else ""),
@@ -721,6 +774,18 @@ def evidence_rows(row: dict) -> list[dict]:
             row["breakpoint_region"])
         add("delbreak_breakpoint", 1 if row["deletion_type"] in _CONFIRMED_DEL_TYPES else 0, "",
             row["deletion_type"])
+    # divergence at a sidecar region (hrp3 <- chr11dup): coverage-independent corroboration of the
+    # duplication half of the mechanism. NA when the sidecar sample is polyclonal, since ~0.5-VAF
+    # sites there are mixed strains rather than divergent copies.
+    # guarded on the DATA, not the mapping: with no hetblock run (or no summary for the sidecar
+    # region) the line is absent, the same way baf_het is -- not a silent 0 that would read as
+    # "the sidecar looked and saw nothing".
+    if row.get("sidecar_het", "") != "":
+        scall = "NA" if row.get("sidecar_het_monoclonal") == "False" else (
+            1 if row.get("sidecar_het") == "True" else 0)
+        add(row["sidecar_line"], scall, row.get("sidecar_het_median_vaf", ""),
+            f"region={row['sidecar_region']}; blocks={row.get('sidecar_het_n_blocks', '')}; "
+            f"monoclonal={row.get('sidecar_het_monoclonal', '')}")
     return out
 
 
