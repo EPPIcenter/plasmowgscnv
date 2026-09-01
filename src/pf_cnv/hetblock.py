@@ -33,7 +33,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from math import log10
+from math import log, log10
 from pathlib import Path
 
 from pf_cnv import blockbed
@@ -51,12 +51,33 @@ def fisher_sb_phred(ref_fwd: int, alt_fwd: int, ref_rev: int, alt_rev: int) -> f
     return -10.0 * log10(max(p, 1e-300))
 
 
+def strand_odds_ratio(ref_fwd: int, alt_fwd: int, ref_rev: int, alt_rev: int) -> float:
+    """GATK's StrandOddsRatio on the 2x2 ref/alt-by-strand table, with the +1 pseudocount.
+
+    Why this and not the Fisher Phred above: SOR is an **effect size** -- scale every count by
+    the same factor and it does not move -- whereas a Fisher p-value answers "am I sure there is
+    a skew", a question whose answer is always yes once depth is high enough. In sWGA the
+    per-site depth spans 20 to thousands WITHIN one sample, so a p-value threshold silently
+    becomes a different filter in every window. Measured on this project: a fixed mild skew
+    (per-strand VAF 0.40/0.25) scores Fisher Phred 4 at 50x and 290 at 5000x, crossing a
+    Phred-60 cut at ~1000x, while its SOR is flat.
+    """
+    rf, af = ref_fwd + 1, alt_fwd + 1
+    rr, ar = ref_rev + 1, alt_rev + 1
+    r = (rf * ar) / (rr * af)
+    symmetrical = r + 1.0 / r
+    ref_ratio = min(rf, rr) / max(rf, rr)
+    alt_ratio = min(af, ar) / max(af, ar)
+    return log(symmetrical) + log(ref_ratio) - log(alt_ratio)
+
+
 @dataclass
 class SBVerdict:
     drop: bool
     vaf_fwd: float
     vaf_rev: float
     sb_phred: float
+    sor: float = 0.0
     reasons: list[str] = field(default_factory=list)
 
 
@@ -67,26 +88,103 @@ def strand_bias_verdict(
     alt_rev: int,
     ratio_hard: float = 0.15,
     min_minor_depth: int = 20,
-    sb_hard: float = 60.0,
+    sor_hard: float | None = 3.0,
+    sb_hard: float | None = None,
 ) -> SBVerdict:
     """Drop a site if the alt is strand-restricted (with adequate minor-strand depth to have
-    detected it) or shows extreme Fisher strand bias."""
+    detected it) or shows extreme strand bias.
+
+    Strand bias is tested as SOR (an effect size, ``sor_hard``, GATK's own cutoff of 3) rather
+    than as a Fisher p-value. ``sb_hard`` re-enables the old Phred arm if set, but it is off by
+    default: see :func:`strand_odds_ratio` for why a p-value cutoff is a depth-varying filter.
+    The Phred value is still computed and reported either way."""
     dpf, dpr = ref_fwd + alt_fwd, ref_rev + alt_rev
     vaf_f = alt_fwd / dpf if dpf else 0.0
     vaf_r = alt_rev / dpr if dpr else 0.0
     minor, major = sorted((vaf_f, vaf_r))
     ratio = (minor / major) if major > 0 else 1.0
     sb = fisher_sb_phred(ref_fwd, alt_fwd, ref_rev, alt_rev)
+    sor = strand_odds_ratio(ref_fwd, alt_fwd, ref_rev, alt_rev)
     minor_depth = dpf if vaf_f <= vaf_r else dpr
 
     drop, reasons = False, []
     if ratio < ratio_hard and minor_depth >= min_minor_depth:
         drop = True
         reasons.append(f"strand-restricted(ratio={ratio:.3f},minor_dp={minor_depth})")
-    if sb > sb_hard:
+    if sor_hard is not None and sor > sor_hard:
+        drop = True
+        reasons.append(f"SOR={sor:.2f}")
+    if sb_hard is not None and sb > sb_hard:
         drop = True
         reasons.append(f"fisherSB={sb:.0f}")
-    return SBVerdict(drop, vaf_f, vaf_r, sb, reasons)
+    return SBVerdict(drop, vaf_f, vaf_r, sb, sor, reasons)
+
+
+QC_TAGS = ("MQ", "MQBZ", "MQSBZ", "RPBZ", "SCBZ", "BQBZ", "MQ0F")
+
+#: threshold name -> (INFO tag(s) it reads, comparison). Mirrors plasgenomicsutils'
+#: `_bcftools_qc_expr` / `_BCFTOOLS_QC_NEEDS` so the two codebases ask the same questions of a
+#: bcftools callset. The *BZ tags are tested on abs(): they are documented "closer to 0 is
+#: better", and a read-position or mapping artifact leans either way.
+QC_RULES = {
+    "min_mq":     (("MQ",),            "lt"),   # site RMS mapping quality
+    "max_bias_z": (("MQBZ", "MQSBZ"),  "abs"),  # alt reads mismapped, or MQ skewed by strand
+    "read_pos_z": (("RPBZ", "SCBZ"),   "abs"),  # alt sits at read ends / in soft-clips
+    "bqbz_z":     (("BQBZ",),          "abs"),  # alt base qualities skewed
+    "max_mq0f":   (("MQ0F",),          "gt"),   # fraction of MQ0 reads
+}
+
+
+def qc_verdict(qc: dict, thresholds: dict) -> tuple[bool, list[str]]:
+    """Drop verdict from the caller's own QC metrics. Returns (drop, reasons).
+
+    An absent tag never drops a site. That is deliberate and is the trap plasgenomicsutils'
+    call_variants documents: *"a comparison against a tag that is not there is simply false"*,
+    so a filter applied to a callset lacking the tag silently passes everything. The static
+    guard for that is in :func:`check_qc_available`; the runtime one is
+    :func:`unpopulated_qc_tags`.
+    """
+    drop, reasons = False, []
+    for name, (tags, how) in QC_RULES.items():
+        thr = thresholds.get(name)
+        if thr is None:
+            continue
+        for tag in tags:
+            v = qc.get(tag)
+            if v is None:
+                continue
+            if (how == "lt" and v < thr) or (how == "gt" and v > thr) or \
+               (how == "abs" and abs(v) > thr):
+                drop = True
+                reasons.append(f"{tag}={v:.3g}")
+    return drop, reasons
+
+
+def check_qc_available(thresholds: dict, use_call: bool) -> None:
+    """Refuse to run a QC threshold whose tag the chain cannot produce.
+
+    `bcftools mpileup` alone writes only DP / I16 / QS / MQ0F to INFO -- MQ and every *BZ tag
+    appear only after `bcftools call`. Without this guard those thresholds would be set, match
+    nothing, and report a clean callset.
+    """
+    if use_call:
+        return
+    need = sorted({t for name, (tags, _) in QC_RULES.items()
+                   if thresholds.get(name) is not None
+                   for t in tags if t != "MQ0F"})   # MQ0F is the one mpileup does write
+    if need:
+        raise SystemExit(
+            "hetblock: --no-call was given, but these QC thresholds read INFO tags that only "
+            f"`bcftools call` produces: {', '.join(need)}. Either drop the thresholds or keep "
+            "the call step (it is FASTER with --skip-indels, which hetblock uses by default).")
+
+
+def unpopulated_qc_tags(sites: "list[Site]", thresholds: dict) -> list[str]:
+    """Tags a threshold was set for but which no site in the region actually carried."""
+    seen = {t for s in sites for t, v in s.qc.items() if v is not None}
+    return sorted({t for name, (tags, _) in QC_RULES.items()
+                   if thresholds.get(name) is not None
+                   for t in tags if t not in seen})
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +251,11 @@ class Site:
     alt_fwd: int
     ref_rev: int
     alt_rev: int
+    # bcftools' own per-site QC metrics (MQ, MQBZ, MQSBZ, RPBZ, SCBZ, BQBZ, MQ0F). Only
+    # populated when the pileup is run through `bcftools call` -- mpileup alone writes none
+    # of them. Missing/"." stays None, and a None is never a reason to drop (mirroring
+    # bcftools' own `TAG!="."` guard: a comparison against an absent tag is simply false).
+    qc: dict = field(default_factory=dict)
 
     @property
     def depth(self) -> int:
@@ -182,8 +285,18 @@ def iter_sites(
     q: int,
     Q: int,
     max_depth: int,
+    use_call: bool = True,
+    skip_indels: bool = True,
 ) -> "list[Site]":
-    """Run mpileup|norm|query and yield biallelic-SNP candidate sites with strand depths."""
+    """Run mpileup[|call]|norm|query and yield biallelic-SNP candidates with strand depths.
+
+    ``use_call`` inserts ``bcftools call -m``, which is the ONLY way to obtain the per-site QC
+    metrics (MQ, RPBZ, SCBZ, MQBZ, MQSBZ, BQBZ) that :func:`qc_verdict` reads -- ``mpileup``
+    alone writes just DP / I16 / QS / MQ0F. ``skip_indels`` (``-I``) costs nothing because
+    indels are discarded below anyway, and it more than pays for the call step: measured on a
+    79 kb region, mpileup+call+`-I` ran in 0.46 s against 0.65 s for the old mpileup-only chain
+    (PfDd2) and 0.96 s against 1.56 s (FCR3-UCSF).
+    """
     bcf = _bcftools()
     # --ignore-RG: pile the WHOLE bam up as ONE sample. A merged/multi-@RG-SM bam (e.g. two ENA runs
     # of the same biological isolate) otherwise emits one FORMAT column PER sample, so the per-sample
@@ -196,27 +309,48 @@ def iter_sites(
         "-a", "FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/SP,FORMAT/DP",
         "-f", ref, "-r", region,
     ]
+    if skip_indels:
+        mpileup.append("-I")
     if trusted_sites:
         mpileup += ["-T", trusted_sites]
     mpileup += [bam, "-Ou"]
 
+    # --ploidy 2 so `call` can express a het; hetblock never reads GT, but a haploid model
+    # would collapse the very sites this tool exists to find.
+    call = [bcf, "call", "-m", "--ploidy", "2", "-Ou"]
     norm = [bcf, "norm", "-m-", "-f", ref, "-Ou"]
     view = [bcf, "view", "-e", 'ALT="."', "-Ou"]
-    query = [bcf, "query", "-f", "%CHROM\t%POS\t%REF\t%ALT\t[%ADF]\t[%ADR]\n"]
+    fmt = "%CHROM\t%POS\t%REF\t%ALT\t[%ADF]\t[%ADR]"
+    if use_call:
+        fmt += "".join(f"\t%INFO/{t}" for t in QC_TAGS)
+    query = [bcf, "query", "-f", fmt + "\n"]
 
-    p1 = subprocess.Popen(mpileup, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    p2 = subprocess.Popen(norm, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    p3 = subprocess.Popen(view, stdin=p2.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    p4 = subprocess.Popen(query, stdin=p3.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    for h in (p1.stdout, p2.stdout, p3.stdout):
-        h.close()
-    out, err = p4.communicate()
-    if p4.returncode != 0:
+    stages = [mpileup] + ([call] if use_call else []) + [norm, view, query]
+    procs = []
+    prev = None
+    for i, cmd in enumerate(stages):
+        last = i == len(stages) - 1
+        procs.append(subprocess.Popen(
+            cmd,
+            stdin=(prev.stdout if prev else None),
+            stdout=subprocess.PIPE,
+            stderr=(subprocess.PIPE if last else subprocess.DEVNULL),
+            text=last,
+        ))
+        if prev:
+            prev.stdout.close()
+        prev = procs[-1]
+    out, err = procs[-1].communicate()
+    if procs[-1].returncode != 0:
         raise RuntimeError(f"bcftools pipeline failed: {err}")
 
     sites: list[Site] = []
+    n_fixed = 6 + (len(QC_TAGS) if use_call else 0)
     for line in out.splitlines():
-        chrom, pos, ref_b, alt_b, adf, adr = line.split("\t")
+        f = line.split("\t")
+        if len(f) < n_fixed:
+            continue
+        chrom, pos, ref_b, alt_b, adf, adr = f[:6]
         if alt_b in (".", "<*>") or len(ref_b) != 1 or len(alt_b) != 1:
             continue  # SNPs only
         if ref_b.upper() not in "ACGT" or alt_b.upper() not in "ACGT":
@@ -226,7 +360,14 @@ def iter_sites(
             rr, ar = (int(x) for x in adr.split(",")[:2])
         except (ValueError, IndexError):
             continue
-        sites.append(Site(chrom, int(pos), ref_b, alt_b, rf, af, rr, ar))
+        qc: dict = {}
+        if use_call:
+            for tag, raw in zip(QC_TAGS, f[6:6 + len(QC_TAGS)]):
+                try:
+                    qc[tag] = float(raw)
+                except ValueError:
+                    qc[tag] = None          # "." -- absent, never a reason to drop
+        sites.append(Site(chrom, int(pos), ref_b, alt_b, rf, af, rr, ar, qc))
     return sites
 
 
@@ -251,9 +392,15 @@ def classify_sites(
     vaf_high: float,
     sb_ratio_hard: float,
     sb_min_minor_depth: int,
-    sb_phred_hard: float,
+    sb_sor_hard: float | None = 3.0,
+    sb_phred_hard: float | None = None,
+    qc_thresholds: dict | None = None,
 ) -> list[HetSite]:
-    """Return het-looking candidates, each labelled het / artifact / blacklist."""
+    """Return het-looking candidates, labelled het / artifact / lowqc / blacklist.
+
+    ``lowqc`` is tested AFTER the strand-bias arm on purpose, so its count is the INCREMENTAL
+    number of sites the caller's own QC metrics remove beyond the rules already in place --
+    which is the number worth knowing when deciding whether they earn their keep."""
     out: list[HetSite] = []
     for s in sites:
         # only het-looking sites are candidates
@@ -263,14 +410,19 @@ def classify_sites(
             continue
         v = strand_bias_verdict(
             s.ref_fwd, s.alt_fwd, s.ref_rev, s.alt_rev,
-            ratio_hard=sb_ratio_hard, min_minor_depth=sb_min_minor_depth, sb_hard=sb_phred_hard,
+            ratio_hard=sb_ratio_hard, min_minor_depth=sb_min_minor_depth,
+            sor_hard=sb_sor_hard, sb_hard=sb_phred_hard,
         )
         if in_blacklist(blacklist, s.chrom, s.pos):
             out.append(HetSite(s, v, "blacklist", "position blacklisted"))
         elif v.drop:
             out.append(HetSite(s, v, "artifact", "; ".join(v.reasons)))
         else:
-            out.append(HetSite(s, v, "het", ""))
+            qc_drop, qc_reasons = qc_verdict(s.qc, qc_thresholds or {})
+            if qc_drop:
+                out.append(HetSite(s, v, "lowqc", "; ".join(qc_reasons)))
+            else:
+                out.append(HetSite(s, v, "het", ""))
     return out
 
 
@@ -399,6 +551,9 @@ class HetResult:
     median_sb: float | None
     fold_enrichment: float | None
     present: bool
+    # sites that cleared the strand-bias arm but failed the caller's own QC metrics
+    # (qc_verdict). 0 when no QC threshold is active.
+    n_lowqc: int = 0
     gene: str = ""               # call-region label (for integrate joins)
     monoclonal: str = "unknown"  # "True" | "False" | "unknown" (from Fws, see fws.py)
     fws: float | None = None
@@ -480,7 +635,11 @@ def analyze(
     bridge_min_len: int = 0,
     sb_ratio_hard: float = 0.15,
     sb_min_minor_depth: int = 20,
-    sb_phred_hard: float = 60.0,
+    sb_sor_hard: float | None = 3.0,
+    sb_phred_hard: float | None = None,
+    qc_thresholds: dict | None = None,
+    use_call: bool = True,
+    skip_indels: bool = True,
     min_block_len: int = 1000,
     min_block_sites: int = 5,
     min_fold_enrich: float = 2.0,
@@ -491,21 +650,31 @@ def analyze(
     region = f"{chrom}:{start}-{end}"
     # symmetric het window about 0.5: vaf_low sets the whole window [vaf_low, 1 - vaf_low]
     vaf_high = 1.0 - vaf_low
-    sites = iter_sites(bam, ref, region, trusted_sites, q, Q, max_depth)
+    check_qc_available(qc_thresholds or {}, use_call)
+    sites = iter_sites(bam, ref, region, trusted_sites, q, Q, max_depth,
+                       use_call=use_call, skip_indels=skip_indels)
+    # A threshold whose tag no site carried filtered nothing and would otherwise look clean.
+    missing = unpopulated_qc_tags(sites, qc_thresholds or {})
+    if missing:
+        print(f"hetblock: WARNING no site in {region} carried {', '.join(missing)}; "
+              "those thresholds filtered nothing", file=sys.stderr)
     classified = classify_sites(
         sites, blacklist or {},
         min_depth=min_depth, min_alt_depth=min_alt_depth,
         vaf_low=vaf_low, vaf_high=vaf_high,
         sb_ratio_hard=sb_ratio_hard, sb_min_minor_depth=sb_min_minor_depth,
-        sb_phred_hard=sb_phred_hard,
+        sb_sor_hard=sb_sor_hard, sb_phred_hard=sb_phred_hard,
+        qc_thresholds=qc_thresholds,
     )
     het = [h for h in classified if h.status == "het"]
     n_artifact = sum(1 for h in classified if h.status == "artifact")
     n_blacklist = sum(1 for h in classified if h.status == "blacklist")
+    n_lowqc = sum(1 for h in classified if h.status == "lowqc")
 
     return summarize(
         [(h.site.pos, h.site.vaf, h.verdict.sb_phred) for h in het],
         n_candidate=len(classified), n_artifact=n_artifact, n_blacklist=n_blacklist,
+        n_lowqc=n_lowqc,
         sample=sample, chrom=chrom, start=start, end=end,
         max_gap=max_gap, bridge_gap=bridge_gap, bridge_min_sites=bridge_min_sites,
         bridge_min_len=bridge_min_len,
@@ -521,6 +690,7 @@ def summarize(
     n_candidate: int,
     n_artifact: int,
     n_blacklist: int,
+    n_lowqc: int = 0,
     sample: str,
     chrom: str,
     start: int,
@@ -620,7 +790,7 @@ def summarize(
     return HetResult(
         sample, chrom, start, end,
         n_candidate=n_candidate, n_het=len(het),
-        n_artifact=n_artifact, n_blacklist=n_blacklist,
+        n_artifact=n_artifact, n_blacklist=n_blacklist, n_lowqc=n_lowqc,
         block_start=block_start, block_end=block_end, block_len=block_len,
         n_block_sites=n_block_sites,
         median_vaf=median_vaf,
@@ -659,7 +829,8 @@ def write_sites_tsv(sample: str, classified: list[HetSite], out_fn: str | Path) 
         fo.write(
             "\t".join(
                 ["sample", "chrom", "pos", "ref", "alt", "depth", "vaf",
-                 "vaf_fwd", "vaf_rev", "sb_phred", "status", "reason"]
+                 "vaf_fwd", "vaf_rev", "sb_phred", "sor", *[t.lower() for t in QC_TAGS],
+                 "status", "reason"]
             ) + "\n"
         )
         for h in classified:
@@ -668,7 +839,9 @@ def write_sites_tsv(sample: str, classified: list[HetSite], out_fn: str | Path) 
                 "\t".join(str(x) for x in [
                     sample, s.chrom, s.pos, s.ref, s.alt, s.depth, f"{s.vaf:.4f}",
                     f"{h.verdict.vaf_fwd:.4f}", f"{h.verdict.vaf_rev:.4f}",
-                    f"{h.verdict.sb_phred:.1f}", h.status, h.reason,
+                    f"{h.verdict.sb_phred:.1f}", f"{h.verdict.sor:.3f}",
+                    *[("" if s.qc.get(t) is None else f"{s.qc[t]:.4g}") for t in QC_TAGS],
+                    h.status, h.reason,
                 ]) + "\n"
             )
 
@@ -678,7 +851,7 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
     out_fn.parent.mkdir(parents=True, exist_ok=True)
     cols = [
         "sample", "gene", "chrom", "region_start", "region_end", "n_candidate", "n_het",
-        "n_artifact", "n_blacklist", "block_start", "block_end", "block_len",
+        "n_artifact", "n_blacklist", "n_lowqc", "block_start", "block_end", "block_len",
         "n_block_sites", "median_vaf", "median_sb", "fold_enrichment", "present",
         "reason", "monoclonal", "fws", "n_blocks", "max_block_gap", "blocks",
     ]
@@ -795,6 +968,12 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
         sub_path.write_text(sub_line)
 
 
+def _opt_float(v):
+    """A threshold, or ``none``/``off`` to switch that arm off (plasgenomicsutils' convention)."""
+    t = str(v).strip().lower()
+    return None if t in ("none", "off", "") else float(v)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--sample", required=True)
@@ -828,7 +1007,35 @@ def main(argv: list[str] | None = None) -> int:
                    help="bp a run needs to anchor a bridge; 0 = no length requirement")
     p.add_argument("--sb-ratio-hard", type=float, default=0.15)
     p.add_argument("--sb-min-minor-depth", type=int, default=20)
-    p.add_argument("--sb-phred-hard", type=float, default=60.0)
+    # --- caller's own QC metrics (need `bcftools call`; mirrors plasgenomicsutils
+    #     hard_qc_filter --caller bcftools, so the two codebases ask the same questions) ---
+    p.add_argument("--no-call", dest="use_call", action="store_false",
+                   help="skip `bcftools call` and pile up only. Disables every QC threshold "
+                        "below (they read INFO tags only `call` writes) -- hetblock refuses "
+                        "rather than filtering nothing silently.")
+    p.add_argument("--keep-indels", dest="skip_indels", action="store_false",
+                   help="do not pass mpileup -I. Indels are discarded anyway; -I is on by "
+                        "default because it makes the chain faster than the old one.")
+    p.add_argument("--min-mq", type=_opt_float, default=55.0,
+                   help="drop sites whose RMS mapping quality is below this (default 55; "
+                        "'none' to switch off)")
+    p.add_argument("--max-bias-z", type=_opt_float, default=5.0,
+                   help="mapping-quality bias: drop |MQBZ| or |MQSBZ| above this (default 5). "
+                        "Alt reads mismapping relative to ref is the paralog signature.")
+    p.add_argument("--read-pos-z", type=_opt_float, default=5.0,
+                   help="drop |RPBZ| or |SCBZ| above this (default 5) -- the alt sits at read "
+                        "ends or inside soft-clips")
+    p.add_argument("--bqbz-z", type=_opt_float, default=None,
+                   help="OPTIONAL base-quality bias: drop |BQBZ| above this")
+    p.add_argument("--max-mq0f", type=_opt_float, default=None,
+                   help="OPTIONAL: drop sites whose MQ0 read fraction exceeds this")
+    p.add_argument("--sb-sor-hard", type=_opt_float, default=3.0,
+                   help="strand bias as an EFFECT SIZE: drop if GATK StrandOddsRatio > this "
+                        "(default 3, GATK's own cutoff; 'none' to switch off)")
+    p.add_argument("--sb-phred-hard", type=_opt_float, default=None,
+                   help="OPTIONAL extra arm: drop if Fisher strand-bias Phred > this. Off by "
+                        "default -- it is a p-value, so a fixed cutoff is a different filter at "
+                        "every depth (see strand_odds_ratio). Use --sb-sor-hard.")
     p.add_argument("--min-block-len", type=int, default=1000)
     p.add_argument("--min-block-sites", type=int, default=5)
     p.add_argument("--min-fold-enrich", type=float, default=2.0)
@@ -872,7 +1079,11 @@ def main(argv: list[str] | None = None) -> int:
         bridge_gap=args.bridge_gap, bridge_min_sites=args.bridge_min_sites,
         bridge_min_len=args.bridge_min_len,
         sb_ratio_hard=args.sb_ratio_hard, sb_min_minor_depth=args.sb_min_minor_depth,
-        sb_phred_hard=args.sb_phred_hard,
+        sb_sor_hard=args.sb_sor_hard, sb_phred_hard=args.sb_phred_hard,
+        qc_thresholds={"min_mq": args.min_mq, "max_bias_z": args.max_bias_z,
+                       "read_pos_z": args.read_pos_z, "bqbz_z": args.bqbz_z,
+                       "max_mq0f": args.max_mq0f},
+        use_call=args.use_call, skip_indels=args.skip_indels,
         min_block_len=args.min_block_len, min_block_sites=args.min_block_sites,
         min_fold_enrich=args.min_fold_enrich,
         gene_start=gene_start, gene_end=gene_end,

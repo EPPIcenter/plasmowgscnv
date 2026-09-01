@@ -34,6 +34,7 @@ From strand-resolved allele depths (`bcftools mpileup -a FORMAT/ADF,FORMAT/ADR,F
 |---|---|---|
 | `vaf_fwd` vs `vaf_rev` | similar | very different (one ~0) |
 | Fisher SB (Phred) | low (< ~20) | very high (often > 60) |
+| SOR (StrandOddsRatio) | low (< ~3) | high (> 3; artifact archetype scores 11.7) |
 | alt-read median BQ | normal (≥ 25) | low (often < 15) |
 
 ## 3. Exclusion rules (as implemented in `hetblock.strand_bias_verdict`)
@@ -43,7 +44,20 @@ Let `strand_minor = min(vaf_fwd, vaf_rev)`, `strand_major = max(vaf_fwd, vaf_rev
 1. **Strand-restricted alt:** `strand_minor / strand_major < 0.15` **and** the minor strand had
    adequate depth to have detected the alt (`min_minor_depth >= 20`) — the depth guard avoids
    flagging genuinely low-coverage strands; **or**
-2. **Extreme Fisher strand bias:** `SB_phred > 60`.
+2. **Extreme strand bias, as an effect size:** `SOR > 3` (GATK's StrandOddsRatio on the same
+   2x2 table with a +1 pseudocount, `hetblock.strand_odds_ratio`, GATK's own cutoff).
+
+   This arm used to be `SB_phred > 60`. A Fisher Phred is a **p-value**, so it answers "am I sure
+   there is a skew" — and significance grows with depth while the skew itself stays put. That made
+   the old rule a different filter at every depth. Measured: a *fixed* mild skew (per-strand VAF
+   0.40/0.25, ratio 0.625, i.e. a site rule 1 keeps) scores Phred 4.4 at 50x, 34 at 500x, 63 at
+   1000x and 290 at 5000x — it crosses the 60 cut on depth alone. On real BAMs the Phred-only arm
+   accounted for **0%** of strand-bias drops at median site depth 22–62 and **60%** at median
+   depth 128. In sWGA, per-site depth spans 20 to thousands *within a single sample*, so the same
+   site quality got different verdicts by local hyperamplification. SOR is scale-invariant: the
+   §4 archetype scores 11.66, a balanced het 0.65, and 0.65 again at 10x the depth.
+
+   `het_sb_phred_hard` still exists and re-enables the old arm if set; it defaults to off.
 
 `het_mpileup_Q = 25` is the first line of defence (it removes the low-BQ garbage bases before
 they are ever counted); the strand-bias filter catches artifacts whose alt BQ clears that bar.

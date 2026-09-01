@@ -158,7 +158,7 @@ def rebuild_hetblock(results: Path, regions: dict[str, dict], fws: dict[str, flo
 
     # (sample, gene) -> [het records], plus the status tallies summarize() reports
     het: dict[tuple[str, str], list[tuple[int, float, float]]] = {}
-    tally: dict[tuple[str, str], list[int]] = {}   # [n_candidate, n_artifact, n_blacklist]
+    tally: dict[tuple[str, str], list[int]] = {}   # [n_candidate, n_artifact, n_blacklist, n_lowqc]
     log("replaying the block caller over het_sites.tsv.gz ...")
     with _open(sites_fn) as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
@@ -167,7 +167,7 @@ def rebuild_hetblock(results: Path, regions: dict[str, dict], fws: dict[str, flo
                 if not (cs <= pos <= ce):
                     continue
                 k = (row["sample"], g)
-                t = tally.setdefault(k, [0, 0, 0])
+                t = tally.setdefault(k, [0, 0, 0, 0])
                 t[0] += 1
                 st = row["status"]
                 if st == "het":
@@ -177,6 +177,8 @@ def rebuild_hetblock(results: Path, regions: dict[str, dict], fws: dict[str, flo
                     t[1] += 1
                 elif st == "blacklist":
                     t[2] += 1
+                elif st == "lowqc":
+                    t[3] += 1
 
     # every (sample x gene) that the previous summary covered must reappear, even with zero sites
     keys = set(tally)
@@ -196,9 +198,10 @@ def rebuild_hetblock(results: Path, regions: dict[str, dict], fws: dict[str, flo
         cr = regions[g]
         res = summarize(
             het.get((s, g), []),
-            n_candidate=tally.get((s, g), [0, 0, 0])[0],
-            n_artifact=tally.get((s, g), [0, 0, 0])[1],
-            n_blacklist=tally.get((s, g), [0, 0, 0])[2],
+            n_candidate=tally.get((s, g), [0, 0, 0, 0])[0],
+            n_artifact=tally.get((s, g), [0, 0, 0, 0])[1],
+            n_blacklist=tally.get((s, g), [0, 0, 0, 0])[2],
+            n_lowqc=tally.get((s, g), [0, 0, 0, 0])[3],
             sample=s, chrom=cr["chrom"],
             start=int(cr["call_start"]), end=int(cr["call_end"]),
             gene_start=int(cr["gene_start"]), gene_end=int(cr["gene_end"]),

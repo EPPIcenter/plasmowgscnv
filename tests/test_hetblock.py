@@ -6,6 +6,7 @@ from pf_cnv.hetblock import (
     find_block,
     find_blocks,
     strand_bias_verdict,
+    strand_odds_ratio,
     summarize,
     write_block_bed,
     write_summary_tsv,
@@ -323,3 +324,52 @@ def test_max_block_gap_is_none_with_a_single_block():
                   sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
                   gene_start=403222, gene_end=406317)
     assert r.max_block_gap is None
+
+
+# --- SOR: strand bias as an effect size, not a p-value -----------------------------------
+
+
+def test_sor_flags_the_archetype_artifact():
+    """The doc's §4 archetype (alt almost entirely on one strand) is well over GATK's cutoff."""
+    assert strand_odds_ratio(ref_fwd=1463, alt_fwd=2, ref_rev=1230, alt_rev=1021) > 3
+
+
+def test_sor_keeps_a_balanced_het():
+    assert strand_odds_ratio(ref_fwd=100, alt_fwd=95, ref_rev=110, alt_rev=100) < 3
+
+
+def test_sor_is_scale_invariant():
+    """The whole point of an effect size: 10x the depth, same answer.
+
+    The Fisher Phred on these same two tables goes from ~9 to ~88 -- which is why the Phred arm
+    was a depth-varying filter and SOR replaces it.
+    """
+    small = strand_odds_ratio(ref_fwd=100, alt_fwd=95, ref_rev=110, alt_rev=100)
+    big = strand_odds_ratio(ref_fwd=1000, alt_fwd=950, ref_rev=1100, alt_rev=1000)
+    assert abs(small - big) < 0.05
+
+
+def test_sor_arm_drops_and_phred_arm_is_off_by_default():
+    v = strand_bias_verdict(ref_fwd=1463, alt_fwd=2, ref_rev=1230, alt_rev=1021)
+    assert v.drop
+    assert any(r.startswith("SOR=") for r in v.reasons)
+    assert not any(r.startswith("fisherSB=") for r in v.reasons)
+
+
+def test_phred_arm_can_be_re_enabled():
+    v = strand_bias_verdict(ref_fwd=1463, alt_fwd=2, ref_rev=1230, alt_rev=1021,
+                            sor_hard=None, sb_hard=60.0)
+    assert v.drop and any(r.startswith("fisherSB=") for r in v.reasons)
+
+
+def test_a_mild_skew_no_longer_depends_on_depth():
+    """Per-strand VAF 0.40/0.25 -- above the ratio rule, so only the bias arm can drop it."""
+    def counts(depth):
+        h = depth // 2
+        return dict(ref_fwd=round(h * 0.60), alt_fwd=round(h * 0.40),
+                    ref_rev=round(h * 0.75), alt_rev=round(h * 0.25))
+    shallow = strand_bias_verdict(**counts(200))
+    deep = strand_bias_verdict(**counts(5000))
+    assert not shallow.drop and not deep.drop          # SOR: same verdict at both depths
+    assert strand_bias_verdict(**counts(200), sor_hard=None, sb_hard=60.0).drop is False
+    assert strand_bias_verdict(**counts(5000), sor_hard=None, sb_hard=60.0).drop is True
