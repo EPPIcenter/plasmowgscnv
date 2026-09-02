@@ -37,6 +37,7 @@ process GENOTYPE {
         --qs-del ${params.genotype_qs_del} \\
         --qc-marginal ${params.genotype_qc_marginal} \\
         --qc-hyperamp ${params.genotype_qc_hyperamp} \\
+        --qc-hypoamp ${params.genotype_qc_hypoamp} \\
         --out-amplicon ${sample_id}.amplicon_scores.tsv \\
         --out ${sample_id}.gt.tsv
 

@@ -18,6 +18,11 @@ workflow COVERAGE_CLUSTER_WF {
     COVERAGE_CLUSTER(ch_regions.collect())
 
     emit:
-    manifest = COVERAGE_CLUSTER.out.manifest
-    profile  = COVERAGE_CLUSTER.out.profile
+    manifest  = COVERAGE_CLUSTER.out.manifest
+    profile   = COVERAGE_CLUSTER.out.profile
+    // Needed by gCNV BUILD LIBRARY: a published library is only re-usable on NEW samples if the
+    // centroids that defined its clusters ship beside the models (CLUSTER_MATCH re-matches
+    // against them). When BUILD LIBRARY reuses this clustering it has no LIB_CLUSTER of its own
+    // to take them from, so they have to come through here.
+    centroids = COVERAGE_CLUSTER.out.centroids
 }

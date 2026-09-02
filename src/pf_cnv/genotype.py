@@ -13,10 +13,12 @@ Auto -1 (uncallable) if any of:
   * contig ploidy != 1 (non-haploid);
   * no CN=1 segment, or CN=1 occupies < 80% of the contig (too much CN!=1 == noise).
 
-A per-sample coverage-QC label (pass / marginal / hyperamplified) is derived from the genome-wide
-median dCR (haploid ref -> ~1.0). Hyperamplified samples (median dCR >= 1.3) carry scattered sWGA
-over-amplification that the bias model cannot remove; their calls are flagged so downstream
-(integrate) can downgrade confidence.
+A per-sample coverage-QC label (hypoamplified / pass / marginal / hyperamplified) is derived from
+the genome-wide median dCR (haploid ref -> ~1.0). Hyperamplified samples (median dCR >= 1.3) carry
+scattered sWGA over-amplification that the bias model cannot remove; their calls are flagged so
+downstream (integrate) can downgrade confidence. Hypoamplified samples (median dCR < 0.5) are the
+other tail: the whole dCR track sits near the floor, so every region reads as depleted. The label
+is REPORTING ONLY -- it does not itself change a call.
 
 Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
 else pass segments with QS >= qs_dup (QA is informational only, as GATK treats it -- the old
@@ -43,10 +45,20 @@ from dataclasses import dataclass
 from pf_cnv.amplicon import read_candidates, score_sample
 
 
-def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float) -> str:
-    """Per-sample coverage quality from the genome-wide median dCR (haploid ref ~1.0)."""
+def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float,
+                         hypoamp: float = 0.5) -> str:
+    """Per-sample coverage quality from the genome-wide median dCR (haploid ref ~1.0).
+
+    The LOW tail is a failure mode in its own right, not just "less coverage". dCR is normalised
+    so a haploid genome sits at ~1.0 and the median runs over every bin, so a genome-wide median
+    under `hypoamp` says the MEDIAN bin looks sub-haploid -- which cannot be biology in a haploid
+    organism. It means the library or the normalisation failed, and because the whole dCR track
+    then sits near the floor, every target region reads as depleted.
+    """
     if median_dcr is None:
         return "unknown"
+    if median_dcr < hypoamp:
+        return "hypoamplified"
     if median_dcr < marginal:
         return "pass"
     if median_dcr < hyperamp:
@@ -280,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="median dCR at/above this = 'marginal' coverage QC")
     p.add_argument("--qc-hyperamp", type=float, default=1.3,
                    help="median dCR at/above this = 'hyperamplified' (scattered sWGA over-amplification)")
+    p.add_argument("--qc-hypoamp", type=float, default=0.5,
+                   help="median dCR BELOW this = 'hypoamplified' (failed/under-amplified library). "
+                        "A haploid genome normalises to ~1.0, so a genome-wide median under 0.5 "
+                        "means the median bin looks sub-haploid -- not biology, a coverage failure")
     p.add_argument("--breakpoints-tandem", help="candidate amplicons for amplicon-region scoring")
     p.add_argument("--breakpoints-dtd")
     p.add_argument("--amplicon-ef-min", type=float, default=0.6,
@@ -299,7 +315,8 @@ def main(argv: list[str] | None = None) -> int:
     # Per-sample coverage QC from the genome-wide median dCR (haploid ref ~1.0). Same for every gene.
     dcr_vals = [v for _, _, _, v in dcr]
     sample_median_dcr = statistics.median(dcr_vals) if dcr_vals else None
-    coverage_qc = classify_coverage_qc(sample_median_dcr, args.qc_marginal, args.qc_hyperamp)
+    coverage_qc = classify_coverage_qc(sample_median_dcr, args.qc_marginal, args.qc_hyperamp,
+                                       args.qc_hypoamp)
     smd = "" if sample_median_dcr is None else f"{sample_median_dcr:.3f}"
 
     # --- amplicon-region scoring: best candidate per target_gene (approach-1 ranking) ---

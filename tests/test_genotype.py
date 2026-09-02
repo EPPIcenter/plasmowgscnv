@@ -68,6 +68,13 @@ def test_coverage_qc_classification():
     assert classify_coverage_qc(1.20, 1.15, 1.3) == "marginal"
     assert classify_coverage_qc(1.85, 1.15, 1.3) == "hyperamplified"
     assert classify_coverage_qc(None, 1.15, 1.3) == "unknown"
+    # low tail: a genome-wide median this far under 1.0 is a failed library, not low coverage.
+    # 0.067 and 0.272 are the two real IMMERSE SS samples that motivated the class; 0.557 is the
+    # next one up and must stay `pass` (the cohort has a clean gap between 0.272 and 0.557).
+    assert classify_coverage_qc(0.067, 1.15, 1.3) == "hypoamplified"
+    assert classify_coverage_qc(0.272, 1.15, 1.3) == "hypoamplified"
+    assert classify_coverage_qc(0.557, 1.15, 1.3) == "pass"
+    assert classify_coverage_qc(0.60, 1.15, 1.3, 0.77) == "hypoamplified"   # threshold honoured
 
 
 def test_noise_away_from_call_site_still_callable():

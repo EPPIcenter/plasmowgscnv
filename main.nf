@@ -91,9 +91,11 @@ workflow {
     // in-run cohorting for covscan/delbreak so `--run_cluster true` cohorts in a single pass
     // rather than only writing a manifest for a later one.
     def ch_cluster_manifest = null
+    def ch_cluster_centroids = null
     if (run_cluster) {
         COVERAGE_CLUSTER_WF(ch_bams, params.regions_class_fnp)
         ch_cluster_manifest = COVERAGE_CLUSTER_WF.out.manifest
+        ch_cluster_centroids = COVERAGE_CLUSTER_WF.out.centroids
     }
 
     // Cohorting for the per-group nulls, in precedence order: an explicitly supplied manifest,
@@ -250,8 +252,21 @@ workflow {
         // true only when the assignment is a REAL clustering shared with covscan/delbreak_cohort,
         // not the single-'all' fallback -- BUILD LIBRARY reuses it only then.
         def cohort_is_shared = (params.cohort_manifest_fnp as boolean) || (ch_cluster_cohort != null)
+        // Centroids may only accompany the library when the SHARED assignment is the one this run
+        // computed. A supplied --cohort_manifest_fnp wins over --run_cluster for ch_cohort above, so
+        // if both are given the de-novo centroids describe DIFFERENT groups than the models --
+        // publishing them would mis-route every future APPLY LIBRARY sample. Empty is correct there.
+        def ch_gcnv_centroids = (!params.cohort_manifest_fnp && ch_cluster_centroids)
+            ? ch_cluster_centroids
+            : channel.empty()
+        if (params.gcnv_build_library && cohort_is_shared && params.cohort_manifest_fnp) {
+            log.warn("gCNV build-library: the cohort manifest was SUPPLIED, so no cluster centroids " +
+                     "ship with the library. Its models stay usable via --cohort_manifest_fnp, but " +
+                     "APPLY LIBRARY cannot centroid-match NEW samples against it. Use --run_cluster " +
+                     "true (without --cohort_manifest_fnp) to build a self-describing library.")
+        }
         COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort,
-                      cohort_is_shared)
+                      cohort_is_shared, ch_gcnv_centroids)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {

@@ -57,6 +57,12 @@ workflow COVERAGE_GCNV {
                      //   --cohort_manifest_fnp, or the manifest --run_cluster produced), rather
                      //   than the 'all' fallback. When true, BUILD LIBRARY reuses it instead of
                      //   clustering again -- see below.
+    ch_centroids     // channel: the shared clustering's cluster_centroids.tsv, or empty. Only
+                     //   populated when --run_cluster produced the assignment; a SUPPLIED
+                     //   --cohort_manifest_fnp carries no centroids, and neither does the 'all'
+                     //   fallback. BUILD LIBRARY publishes whichever centroids defined its
+                     //   clusters, so this is the shared-clustering counterpart of
+                     //   LIB_CLUSTER.out.centroids.
 
     main:
     def case_supplied = params.gcnv_model_dir as boolean
@@ -160,6 +166,10 @@ workflow COVERAGE_GCNV {
             // only cluster de novo when there is none.
             if (cohort_is_shared) {
                 ch_cluster_of = ch_cohort
+                // LIB_CLUSTER is NOT invoked on this branch, so its centroids do not exist --
+                // take them from the clustering that actually defined these groups. Empty when
+                // the manifest was supplied rather than computed (main.nf warns in that case).
+                ch_lib_centroids = ch_centroids
                 log.info("gCNV build-library: reusing the pipeline's cluster manifest " +
                          "(covscan/delbreak_cohort use the same groups)")
             } else {
@@ -168,6 +178,7 @@ workflow COVERAGE_GCNV {
                 ).windows.first()
                 ch_regions = LIB_MOSDEPTH(ch_bams, ch_windows).regions
                 LIB_CLUSTER(ch_regions.collect())
+                ch_lib_centroids = LIB_CLUSTER.out.centroids
                 ch_cluster_of = LIB_CLUSTER.out.manifest
                     .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }
                 log.info("gCNV build-library: clustering de novo (no --cohort_manifest_fnp and " +
@@ -216,7 +227,11 @@ workflow COVERAGE_GCNV {
             ch_lib_models = ch_lg.map { cl, g, calls, ploidy -> tuple(cl, g) }
                 .join(ch_lp.map { cl, m, calls -> tuple(cl, m) })
             PUBLISH_LIBRARY_MODEL(ch_lib_models)
-            PUBLISH_CENTROIDS(LIB_CLUSTER.out.centroids)
+            // Whichever clustering defined the models -- LIB_CLUSTER's own, or the pipeline's
+            // shared one. Referencing LIB_CLUSTER.out directly here was a composition error on
+            // the shared branch (the process is never invoked): `Access to LIB_CLUSTER.out is
+            // undefined`, at workflow-composition time, before any task runs.
+            PUBLISH_CENTROIDS(ch_lib_centroids)
 
             if (!train_only) {
                 // re-count ALL samples over the FILTERED intervals (the models' intervals), then feed
