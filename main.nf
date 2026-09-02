@@ -8,6 +8,7 @@ include { HET_EVIDENCE      } from './subworkflows/local/hetblock/main.nf'
 include { COVERAGE_GCNV     } from './subworkflows/local/coverage_gcnv/main.nf'
 include { COVERAGE_CLUSTER_WF } from './subworkflows/local/cluster/main.nf'
 include { COVSCAN_WF } from './subworkflows/local/covscan/main.nf'
+include { EVERTEDSCAN_WF } from './subworkflows/local/evertedscan/main.nf'
 include { FWS_WF            } from './subworkflows/local/fws/main.nf'
 include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
@@ -86,6 +87,7 @@ workflow {
     def run_fws      = params.run_fws.toString().toBoolean()
     def run_delly    = params.run_delly.toString().toBoolean()
     def run_covscan  = params.run_covscan.toString().toBoolean()
+    def run_evertedscan = params.run_evertedscan.toString().toBoolean()
 
     // De-novo coverage-bias clustering -- produces a cohort manifest for gCNV, and (below) an
     // in-run cohorting for covscan/delbreak so `--run_cluster true` cohorts in a single pass
@@ -170,6 +172,10 @@ workflow {
     // covscan's per-locus table feeds integrate as two evidence lines (a footprint aggregate and
     // an unsupervised segment), gated on covscan's OWN QC tier -- see load_covscan.
     def ch_covscan_loci = channel.value(file("${projectDir}/etc/NO_CS.txt"))
+    // Shared-schema block BEDs, accumulated from whichever coverage lines actually ran. These are
+    // the search space for de-novo everted junction discovery (EVERTEDSCAN_WF, below).
+    def ch_block_beds = channel.empty()
+    def ch_covscan_samples = channel.value(file(params.empty_file_fnp))
     if (run_covscan) {
         COVSCAN_WF(ch_bams, params.regions_class_fnp,
                    file(params.covscan_control_bed_fnp, checkIfExists: true),
@@ -194,6 +200,9 @@ workflow {
         // takes precedence for delbreak.
         ch_prep = COVSCAN_WF.out.covclass
         ch_covscan_loci = COVSCAN_WF.out.loci
+        ch_block_beds = ch_block_beds.mix(COVSCAN_WF.out.blocks, COVSCAN_WF.out.discovery_blocks)
+        // per-sample coverage_class (uniform | swga_like) -- the sWGA gate for everted discovery
+        ch_covscan_samples = COVSCAN_WF.out.samples
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
@@ -214,6 +223,7 @@ workflow {
     if (run_naivecov && params.genome_fnp) {
         NAIVECOV_WF(ch_bams, params.regions_class_fnp, params.call_regions_fnp, params.genome_fnp)
         ch_naivecov = NAIVECOV_WF.out.summary
+        ch_block_beds = ch_block_beds.mix(NAIVECOV_WF.out.blocks)
     } else if (run_naivecov) {
         log.warn "NAIVECOV_WF skipped: --genome_fnp not provided"
     }
@@ -279,6 +289,7 @@ workflow {
             // Fold the per-sample gCNV dup/del segment BEDs into one cohort track (each row's BED
             // name carries `sample|CN..|..`); replaces the per-sample blocks/gcnv/*.gcnv_blocks.bed.
             COLLATE_GCNV_BLOCKS('gcnv_blocks.bed', GENOTYPE.out.gcnv_bed.collect())
+            ch_block_beds = ch_block_beds.mix(COLLATE_GCNV_BLOCKS.out)
             COLLATE_GCNV_BLOCKS_LOW('gcnv_blocks.lowqual.bed',
                                     GENOTYPE.out.gcnv_bed_lowqual.collect())
             INTEGRATE(
@@ -298,5 +309,17 @@ workflow {
         }
     } else if (run_gcnv) {
         log.warn "COVERAGE_GCNV skipped: --genome_fnp not provided"
+    }
+
+    // De-novo everted-junction discovery (OPTIONAL, standalone -- like Delly, it is NOT wired
+    // into integrate). Searches the blocks the coverage lines found for a tandem junction, which
+    // is the gap the curated-breakpoint faceaway line cannot close: scored against gCNV copy
+    // number it reaches ~42% recall, and 8 of its 14 missed carriers have ZERO everted evidence
+    // at any catalogued breakpoint. Candidates from covscan `swga_like` libraries are reported
+    // with discovery_call=0 rather than dropped.
+    if (run_evertedscan) {
+        EVERTEDSCAN_WF(ch_bams, ch_block_beds.collect(), ch_covscan_samples,
+                       params.het_artifact_blacklist_fnp, params.breakpoints_tandem_fnp,
+                       params.covscan_paralog_bed_fnp ?: "${projectDir}/assets/paralog_genes.bed")
     }
 }

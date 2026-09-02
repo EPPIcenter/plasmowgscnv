@@ -768,6 +768,24 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             if call_type == "dup" and coverage_qc == "hyperamplified" and cov == 1:
                 conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
 
+            # Coverage-QC downgrade, the LOW tail. A HYPOAMPLIFIED sample's dCR track sits near the
+            # floor genome-wide, so every region reads as depleted and NO coverage-derived verdict
+            # on it is worth much -- for dups either, since the same failure destroys the dynamic
+            # range an elevation would need. Measured on the 74-sample IMMERSE SS cohort: the six
+            # samples under 0.7 are also the six noisiest by covscan dispersion (1.42-2.48 against a
+            # 0.57 cohort median), so this is a sample-quality axis confirmed on a metric computed
+            # from raw depth, independent of gCNV's dCR.
+            #
+            # Corroboration from a NON-coverage line survives the downgrade. delbreak's breakpoint
+            # is split-read evidence and faceaway's everted pairs are read-pair evidence; neither is
+            # scaled by a global coverage floor, so a call one of them confirms keeps its confidence
+            # and only the coverage-only calls drop. This is the point of the rule: a poor sample
+            # cannot give a good coverage-based call, but corroboration can still carry it.
+            corroborated = ((call_type == "del" and db_confirmed)
+                            or (call_type == "dup" and (fa_call == 1 or het_colocated)))
+            if coverage_qc == "hypoamplified" and not corroborated:
+                conf = {"high": "moderate", "moderate": "low", "low": "low"}[conf]
+
             # Unconfirmed-by-covscan downgrade. On IMMERSE Uganda's QC-pass samples covscan called
             # 12 CRT dups and every one was true, while a gCNV dup that covscan did NOT second was
             # 8 true against 6 false -- PPV 100% vs 57%. So covscan's silence on a sample it is

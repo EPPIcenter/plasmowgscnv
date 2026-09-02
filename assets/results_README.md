@@ -60,6 +60,7 @@ cannot be merged.
 | `covscan/` | model-free coverage scan | `covscan_loci.tsv` (one row per sample × gene: footprint aggregate + sliding-window `segment_call`, with covscan's own `covscan_qc` / `null_weight` / `null_source`), `covscan_segments.bed`, `covscan_samples.tsv`, `covscan_coverage_class.tsv`, `covscan_track.tsv.gz` (see below), and `covscan_discovered.tsv` (also copied into `integrate/`) |
 | `delbreak/` | hrp2/hrp3 deletion breakpoints | `delbreak.tsv` (one row per sample × gene: `deletion_present`, `deletion_type`, `breakpoint_region`) — integrate's deletion line, published so a results dir can be re-integrated without the BAMs |
 | `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_status.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv`; `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
+| `everted/` | de-novo tandem-junction **discovery report** (never a call) | `everted_junctions.tsv` |
 | `blocks/` | — | one BED6 track per line on a common coordinate system, **all sharing one name schema** (below): `gcnv/gcnv_blocks.bed`, `het/het_blocks.bed`, `naivecov/naivecov_blocks.bed`, `covscan/covscan_blocks.bed`, `covscan_discovery/covscan_discovery_blocks.bed`, `delly/delly_blocks.bed`, `gcnv_lowqual/gcnv_blocks.lowqual.bed` |
 
 **BED6 `score` column (column 5) — NOT capped at the usual 1000.** Each track's score is the raw
@@ -75,6 +76,53 @@ labelled in the `name` column (column 4) so its meaning is always explicit:
 | `blocks/delly/` | supporting reads (PE + SR) |
 
 The `name` column follows one schema across every track — see below.
+
+### `everted/` — de-novo junction discovery (a REPORT, not a call)
+
+`everted_junctions.tsv` lists tandem junctions found by clustering everted read pairs inside the
+blocks the coverage lines already found. **Nothing here feeds `integrate/calls.tsv`** — it is
+standalone, like Delly. Treat every row as a lead needing follow-up: there is no truth set for
+novel boundaries, and scored against gCNV copy number this line reached only 16.7% recall on its
+own (the curated `faceaway` line reaches 41.7%), so it is a tool for *locating and characterising*
+a junction, not for deciding a sample carries one.
+
+Each row carries the evidence it was found on, so it can be judged without re-running anything:
+
+| column | meaning |
+|---|---|
+| `n_pairs` | coordinate-unique everted pairs supporting this junction |
+| `span` | apparent amplicon size (right anchor − left anchor) |
+| `left_spread` / `right_spread` | how tight each anchor is — a real junction is tight on **both** |
+| `median_mapq` | 60 for a clean junction; a low value hints at repeat-driven mismapping |
+| `block_everted_total` | every everted pair in that block — the background this was picked out of |
+| `frac_block_everted` | this cluster's share of that background |
+| `known_breakpoint` / `novelty` | catalogued row matched within `everted_known_tol` (3 kb), else `novel` |
+| (rejected rows) | not published; a cluster failing span / tightness / blacklist / **same-paralog-family** never reaches the table |
+| `discovery_call` | 1 only for `coverage_class=uniform` libraries; see below |
+| `coverage_class` / `status` | `swga_like` rows are reported with `discovery_call=0`, `status=swga_suppressed` |
+
+> **sWGA rows are reported, not called.** Everted background is 2.4× higher on sWGA-like libraries
+> (0.935% of clean reads vs 0.386%), so candidates from a covscan `swga_like` sample carry
+> `discovery_call=0` rather than being hidden. Filter on `discovery_call=1` for the conservative
+> set; read the `swga_suppressed` rows when you want everything.
+
+> **Why a `novel` row is rare, and what killed the ones that were not.** Reads mismapping between
+> two members of one multigene family produce a *textbook* everted cluster -- reciprocal, tight,
+> high-count -- so count and tightness cannot separate them from a real junction, and neither can
+> blacklist proximity (real Pf amplicons arise by NAHR at repeats and sit *closer* to blacklisted
+> sequence, median 3 bp, than the artifacts do at 111 bp). What separates them is that a real
+> tandem duplication joins two **arbitrary** points while paralog mismapping joins **family member
+> to family member**. A junction whose two anchors both sit within `everted_paralog_win` of the
+> same family in `paralog_genes.bed` is therefore rejected. On the 94-sample reference cohort this
+> removed **10 of 10** novel candidates -- every one was chr07:521-577 kb with anchors on
+> PfEMP1 <-> PfEMP1, rifin <-> rifin or RUF6 <-> RUF6 -- while keeping **11 of 11** junctions that
+> match a curated boundary.
+
+The intended use is **intersection with covscan's de-novo findings** (`covscan_discovered.tsv`) and
+attention to `novelty=novel` rows that recur across samples. As a sanity check that the method
+works, it independently re-discovers catalogued boundaries — on the 94-sample reference cohort it
+recovered `PfGCH1_dup_2` in 8 samples and placed FCR3-UCSF's GCH1 junction within ~20 bp of
+`PfGCH1_dup_10`.
 
 > **`delly_status.tsv` — read this before concluding Delly found nothing for a sample.** One row
 > per sample, always: `ok`, or `no_call_timeout` when that sample exceeded `--delly_timeout`

@@ -49,6 +49,11 @@ PARALOG_PATTERNS = [
     # "RESA2 blacklist hole" that fractured the chr11 divergence block.
     r"ring-infected erythrocyte surface antigen",
     r"\bRESA\b",
+    # RUF6: a multi-copy ncRNA family in the var-gene clusters. Added 2026-09-01 -- every
+    # de-novo everted "novel junction" in the 94-sample cohort sat in chr07:521-577 kb with
+    # anchors on PfEMP1 / rifin / RUF6 family members, i.e. collapsed-paralog mismapping.
+    r"RNA of unknown function RUF6",
+    r"\bRUF6\b",
 ]
 
 #: GFF gene-level feature types. GFF3 flavours differ: some write a plain `gene`, PlasmoDB/VEuPathDB

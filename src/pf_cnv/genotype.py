@@ -17,8 +17,8 @@ A per-sample coverage-QC label (hypoamplified / pass / marginal / hyperamplified
 the genome-wide median dCR (haploid ref -> ~1.0). Hyperamplified samples (median dCR >= 1.3) carry
 scattered sWGA over-amplification that the bias model cannot remove; their calls are flagged so
 downstream (integrate) can downgrade confidence. Hypoamplified samples (median dCR < 0.5) are the
-other tail: the whole dCR track sits near the floor, so every region reads as depleted. The label
-is REPORTING ONLY -- it does not itself change a call.
+other tail: the whole dCR track sits near the floor, so every region reads as depleted, and
+integrate downgrades any call on them that no NON-coverage line corroborates.
 
 Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
 else pass segments with QS >= qs_dup (QA is informational only, as GATK treats it -- the old
@@ -46,14 +46,18 @@ from pf_cnv.amplicon import read_candidates, score_sample
 
 
 def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float,
-                         hypoamp: float = 0.5) -> str:
+                         hypoamp: float = 0.7) -> str:
     """Per-sample coverage quality from the genome-wide median dCR (haploid ref ~1.0).
 
-    The LOW tail is a failure mode in its own right, not just "less coverage". dCR is normalised
-    so a haploid genome sits at ~1.0 and the median runs over every bin, so a genome-wide median
-    under `hypoamp` says the MEDIAN bin looks sub-haploid -- which cannot be biology in a haploid
-    organism. It means the library or the normalisation failed, and because the whole dCR track
-    then sits near the floor, every target region reads as depleted.
+    The LOW tail is a failure mode in its own right, not just "less coverage": dCR normalises a
+    haploid genome to ~1.0, so a genome-wide median well under 1.0 means the whole track sits near
+    the floor and every target region reads as depleted.
+
+    `hypoamp` mirrors `hyperamp` (1/1.3 = 0.77, rounded to 0.7) rather than being fitted to any one
+    cohort. It is inert on normal data: across 1,236 sample-runs in six cohorts the lowest median
+    dCR observed is 0.933. The only cohort that trips it is IMMERSE SS, where the six samples below
+    0.7 are also the six noisiest by covscan dispersion (1.42-2.48 vs a 0.57 cohort median) -- so
+    the bar selects degraded samples on a metric independent of dCR itself.
     """
     if median_dcr is None:
         return "unknown"
@@ -292,10 +296,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="median dCR at/above this = 'marginal' coverage QC")
     p.add_argument("--qc-hyperamp", type=float, default=1.3,
                    help="median dCR at/above this = 'hyperamplified' (scattered sWGA over-amplification)")
-    p.add_argument("--qc-hypoamp", type=float, default=0.5,
+    p.add_argument("--qc-hypoamp", type=float, default=0.7,
                    help="median dCR BELOW this = 'hypoamplified' (failed/under-amplified library). "
-                        "A haploid genome normalises to ~1.0, so a genome-wide median under 0.5 "
-                        "means the median bin looks sub-haploid -- not biology, a coverage failure")
+                        "Roughly the mirror of --qc-hyperamp (1/1.3 = 0.77); across 1,236 sample-runs "
+                        "in six other cohorts the lowest median dCR ever seen is 0.933, so this bar "
+                        "is inert everywhere except on genuinely degraded samples")
     p.add_argument("--breakpoints-tandem", help="candidate amplicons for amplicon-region scoring")
     p.add_argument("--breakpoints-dtd")
     p.add_argument("--amplicon-ef-min", type=float, default=0.6,
