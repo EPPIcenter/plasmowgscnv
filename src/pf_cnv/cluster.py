@@ -91,8 +91,13 @@ def build_matrix(
     region_files: list[str | Path],
     min_callable_frac: float = 0.9,
     min_window_depth: float = 1.0,
-    exclude: dict | None = None,
     use_median: bool = False,
+    # NEW PARAMETERS GO AFTER use_median. covscan.main calls this POSITIONALLY with four arguments
+    # (..., args.median_callable), so inserting anything before use_median silently rebinds that
+    # bool -- which is exactly what happened when `exclude` was added in the middle: covscan died
+    # with "'bool' object has no attribute 'get'", and had it not died, use_median would have
+    # quietly reverted to False and taken the median callability rule with it.
+    exclude: dict | None = None,
 ) -> tuple[list[str], list[tuple], np.ndarray]:
     """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth.
 

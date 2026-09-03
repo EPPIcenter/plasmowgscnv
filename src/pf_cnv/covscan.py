@@ -1535,8 +1535,11 @@ def main(argv: list[str] | None = None) -> int:
     if not files:
         p.error("no region files found")
 
+    # keyword form on purpose: this used to pass median_callable positionally, and a parameter
+    # added ahead of it in build_matrix rebound it without a word from the type checker.
     samples, windows, matrix = build_matrix(files, args.min_callable_frac,
-                                            args.min_window_depth, args.median_callable)
+                                            args.min_window_depth,
+                                            use_median=args.median_callable)
 
     # A sliding window of N tiles spans N*step + (window - step) bp, so OVERLAPPING windows shrink
     # the genomic span of every --tiles setting. Rescale rather than making the caller do it: the

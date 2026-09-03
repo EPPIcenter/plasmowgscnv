@@ -173,3 +173,39 @@ def test_a_cutoff_that_would_empty_the_cohort_fails_loudly(tmp_path):
     r, *_ = _run_cluster(tmp_path, "--min-median-depth", "500")
     assert r.returncode != 0
     assert "removed EVERY sample" in r.stderr, r.stderr
+
+
+# --------------------------------------------------------------------------- #
+# signature contract: covscan calls build_matrix POSITIONALLY
+# --------------------------------------------------------------------------- #
+def test_build_matrix_positional_contract():
+    """REGRESSION: `exclude` was inserted BEFORE `use_median`, so covscan's fourth positional
+    argument (args.median_callable, a bool) silently rebound to `exclude` and the run died with
+    "'bool' object has no attribute 'get'". Had it not died, use_median would have reverted to
+    False and taken the median callability rule with it -- the rule that exists because
+    min_callable_frac hid hrp3 entirely. Any new parameter must go AFTER use_median."""
+    import inspect
+    from pf_cnv.cluster import build_matrix
+    params = list(inspect.signature(build_matrix).parameters)
+    assert params[:4] == ["region_files", "min_callable_frac", "min_window_depth", "use_median"], (
+        f"first four parameters are a positional contract with covscan.main; got {params}")
+    assert params.index("exclude") > params.index("use_median")
+
+
+def test_fourth_positional_is_use_median_not_exclude(tmp_path):
+    """The behavioural half of the same contract: passing True fourth must select the MEDIAN
+    callability rule, not be mistaken for an exclusion map."""
+    from pf_cnv.cluster import build_matrix
+    for nm, d in (("a", 40.0), ("b", 40.0)):
+        _depth_file(tmp_path, nm, d)
+    files = [str(p) for p in tmp_path.glob("*.regions.bed.gz")]
+    _s, win, _m = build_matrix(files, 0.9, 1.0, True)      # must not raise
+    assert len(win) > 0
+
+
+def test_covscan_calls_build_matrix_by_keyword():
+    """Belt and braces: the call site itself should not rely on position."""
+    import pathlib, re
+    src = pathlib.Path("src/pf_cnv/covscan.py").read_text()
+    m = re.search(r"build_matrix\((.*?)\)", src, re.S)
+    assert m and "use_median=" in m.group(1), "covscan must pass use_median by keyword"
