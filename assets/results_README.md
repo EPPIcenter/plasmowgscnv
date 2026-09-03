@@ -97,6 +97,9 @@ Each row carries the evidence it was found on, so it can be judged without re-ru
 | `block_everted_total` | every everted pair in that block — the background this was picked out of |
 | `frac_block_everted` | this cluster's share of that background |
 | `known_breakpoint` / `novelty` | catalogued row matched within `everted_known_tol` (3 kb), else `novel` |
+| `anchor_context` | what the two anchors sit on: `same_gene` / `same_paralog_family` / `cross_gene` / `intergenic` / `unknown`. **Annotation only — it never rejects.** Needs `--everted_gff_fnp`; `unknown` without it |
+| `covscan_qc` / `dispersion` | that sample's covscan library QC — **`coverage_class` alone does not catch hybrid capture** (see below) |
+| `n_novel_in_sample` | how many novel junctions this sample contributed — two samples produced 89 of 171 in the 2,204-sample cohort, so an outlier is visible without being suppressed |
 | (rejected rows) | not published; a cluster failing span / tightness / blacklist / **same-paralog-family** never reaches the table |
 | `discovery_call` | 1 only for `coverage_class=uniform` libraries; see below |
 | `coverage_class` / `status` | `swga_like` rows are reported with `discovery_call=0`, `status=swga_suppressed` |
@@ -117,6 +120,29 @@ Each row carries the evidence it was found on, so it can be judged without re-ru
 > removed **10 of 10** novel candidates -- every one was chr07:521-577 kb with anchors on
 > PfEMP1 <-> PfEMP1, rifin <-> rifin or RUF6 <-> RUF6 -- while keeping **11 of 11** junctions that
 > match a curated boundary.
+
+> **`coverage_class=uniform` does NOT mean the library is clean.** The sWGA gate keys on
+> `coverage_class`, and a **hybrid-capture** library reads as `uniform`. In the 2,204-sample cohort
+> the four `OHP*` capture samples were all `uniform` — yet all four were `covscan_qc=noisy` with
+> dispersion ~0.79 against a cohort median of 0.159, and they produced **24.2 novel junctions per
+> sample against 0.027 for ordinary samples, a ~900x enrichment**. They are still called (gating on
+> QC would also drop ordinary noisy-but-real samples), so `covscan_qc` and `dispersion` ride along
+> in the table: **check them before believing a novel junction.**
+
+> **Triage with `anchor_context`, don't assume it is a filter.** On the 2,204-sample cohort 102 of
+> 171 novel junctions had both anchors in one gene — usually an intragenic tandem repeat. But so did
+> **5 junctions matching the curated `PfGCH1_promoter_dup_1`** (spans 1.3–2.4 kb): a duplication
+> *shorter than a gene* is `same_gene` by construction, so rejecting on it would delete the whole
+> short-dup class. It is therefore reported, not filtered. A reasonable first pass is
+> `discovery_call=1 && novelty=novel && anchor_context=cross_gene && n_novel_in_sample<10`.
+
+> **`everted_confirm.tsv` — the coverage verdict.** `EVERTED_CONFIRM` re-measures each candidate
+> against the per-sample mosdepth coverage the same run produced, and writes `cr_in`,
+> `cohort_pct`, `n_plateau`, `footprint_verdict` and the window `profile`. A duplication must be a
+> **contiguous** elevation that is **unusual for the cohort** — `spike_not_plateau` is one hot
+> window, `locus_effect` is elevation hundreds of samples share. On the 2,204-sample cohort this
+> discounted 9 of 11 pass-quality candidates, including the two with the largest flank ratios.
+> **Read this before chasing anything in `everted_junctions.tsv`.**
 
 The intended use is **intersection with covscan's de-novo findings** (`covscan_discovered.tsv`) and
 attention to `novelty=novel` rows that recur across samples. As a sanity check that the method

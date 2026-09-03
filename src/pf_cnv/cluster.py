@@ -245,6 +245,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--k", type=int, help="number of clusters (mutually exclusive with --distance-threshold)")
     p.add_argument("--distance-threshold", type=float, help="correlation-distance cut height")
     p.add_argument("--linkage", default="ward", choices=["ward", "average", "complete", "single"])
+    p.add_argument("--min-median-depth", type=float, default=0.0,
+                   help="drop samples whose RAW median depth over the clustering windows is below "
+                        "this, and report them. 0 = off. Nearly every line in this pipeline is a "
+                        "coverage measure, so a sample too shallow to call is not merely uncallable "
+                        "-- it is a liability: it joins a cluster, enters that cluster's null, and "
+                        "degrades the samples around it. But excluding is NOT free. Measured on the "
+                        "2204-sample cohort, cutoff -> (dropped, known carriers, carriers CURRENTLY "
+                        "called): 1 -> (37, 15, 3); 2 -> (62, 20, 4); 3 -> (79, 24, 7); "
+                        "5 -> (120, 42, 22). The knee is between 3 and 5, so prefer 1-2 and treat 5 "
+                        "as aggressive. Read the --out-excluded report before raising it.")
+    p.add_argument("--out-excluded",
+                   help="TSV of the samples --min-median-depth removed, with the depth that got "
+                        "them removed and the cutoff, so the cutoff can be revisited without a "
+                        "re-run. Written (header-only) even when nothing is dropped.")
     p.add_argument("--exclude-regions", nargs="*", default=None,
                    help="call_regions.tsv / extra_regions.tsv whose call_start..call_end windows are "
                         "DROPPED before clustering. Clustering is meant to group by library bias, "
@@ -280,6 +294,38 @@ def main(argv: list[str] | None = None) -> int:
 
     samples, windows, mat = build_matrix(files, args.min_callable_frac, args.min_window_depth,
                                          exclude=read_exclude_regions(args.exclude_regions))
+    # Per-sample raw median depth for --out-profile, captured BEFORE normalise(): with
+    # `inplace=True` that call OVERWRITES `mat` with log2 ratios, and the median of a per-sample
+    # median-normalised log2 ratio is log2(1) = 0 by construction -- so reading it afterwards wrote
+    # 0.00 for every sample and the column was silently useless as the depth sanity check it is
+    # meant to be.
+    raw_median_depth = np.median(mat, axis=1)
+
+    # Depth gate BEFORE clustering, so a too-shallow sample never joins a cluster and never
+    # reaches that cluster's null. Dropping it from the manifest alone would not be enough:
+    # covscan maps an unlisted sample to an "unassigned" group rather than ignoring it.
+    dropped: list[tuple[str, float]] = []
+    if args.min_median_depth > 0:
+        keep_s = raw_median_depth >= args.min_median_depth
+        dropped = [(s, float(d)) for s, d, k in zip(samples, raw_median_depth, keep_s) if not k]
+        if dropped:
+            print(f"cluster: dropping {len(dropped)} of {len(samples)} samples below "
+                  f"--min-median-depth {args.min_median_depth} "
+                  f"(shallowest {min(d for _s, d in dropped):.2f}x, "
+                  f"deepest dropped {max(d for _s, d in dropped):.2f}x)", file=sys.stderr)
+        if not keep_s.any():
+            raise SystemExit(f"cluster: --min-median-depth {args.min_median_depth} removed EVERY "
+                             f"sample (max depth {raw_median_depth.max():.2f}x) -- lower it")
+        samples = [s for s, k in zip(samples, keep_s) if k]
+        mat = mat[keep_s]
+        raw_median_depth = raw_median_depth[keep_s]
+
+    if args.out_excluded:
+        with open(args.out_excluded, "w") as fo:
+            fo.write("sample\tmedian_depth\tcutoff\treason\n")
+            for s, d in dropped:
+                fo.write(f"{s}\t{d:.2f}\t{args.min_median_depth:g}\tbelow_min_median_depth\n")
+
     logrel = normalise(mat, inplace=True)   # the CLI owns `mat`; see normalise()
     labels, _ = cluster(logrel, args.k, args.distance_threshold, args.linkage)
 
@@ -289,11 +335,10 @@ def main(argv: list[str] | None = None) -> int:
             fo.write(f"{s}\t{args.cohort_prefix}{lab}\n")
 
     if args.out_profile:
-        med = np.median(mat, axis=1)
         with open(args.out_profile, "w") as fo:
             fo.write("sample\tmedian_depth\tn_windows\tcohort\n")
-            for s, m, lab in zip(samples, med, labels):
-                fo.write(f"{s}\t{m:.2f}\t{mat.shape[1]}\t{args.cohort_prefix}{lab}\n")
+            for s, m, lab in zip(samples, raw_median_depth, labels):
+                fo.write(f"{s}\t{m:.2f}\t{len(windows)}\t{args.cohort_prefix}{lab}\n")
 
     if args.out_centroids:
         cents = centroids(logrel, labels)

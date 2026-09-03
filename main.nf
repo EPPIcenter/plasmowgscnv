@@ -98,6 +98,23 @@ workflow {
         COVERAGE_CLUSTER_WF(ch_bams, params.regions_class_fnp)
         ch_cluster_manifest = COVERAGE_CLUSTER_WF.out.manifest
         ch_cluster_centroids = COVERAGE_CLUSTER_WF.out.centroids
+        // --cluster_min_median_depth removes a too-shallow sample from EVERY line, not just from
+        // the manifest: almost every module here is a coverage measure, and such a sample would
+        // otherwise still be scored (badly) and still sit in a per-group null. Dropping it from the
+        // manifest alone does not do that -- covscan maps an unlisted sample to an 'unassigned'
+        // group rather than ignoring it. Applied here, after clustering has measured the depth and
+        // before any consumer of ch_bams. The names are published in
+        // cluster/cluster_excluded_samples.tsv with the depth and cutoff that removed them.
+        if ((params.cluster_min_median_depth as double) > 0) {
+            ch_excluded_ids = COVERAGE_CLUSTER_WF.out.excluded
+                .splitCsv(header: true, sep: '\t')
+                .map { row -> row.sample }
+                .collect()
+                .ifEmpty([])
+            ch_bams = ch_bams.combine(ch_excluded_ids.map { [it] })
+                .filter { sid, bam, bai, drop -> !(sid in drop) }
+                .map { sid, bam, bai, _drop -> tuple(sid, bam, bai) }
+        }
     }
 
     // Cohorting for the per-group nulls, in precedence order: an explicitly supplied manifest,
@@ -176,6 +193,8 @@ workflow {
     // the search space for de-novo everted junction discovery (EVERTEDSCAN_WF, below).
     def ch_block_beds = channel.empty()
     def ch_covscan_samples = channel.value(file(params.empty_file_fnp))
+    // per-sample mosdepth coverage, for EVERTED_CONFIRM's footprint test (covscan's 500 bp pass)
+    def ch_cov_regions = channel.empty()
     if (run_covscan) {
         COVSCAN_WF(ch_bams, params.regions_class_fnp,
                    file(params.covscan_control_bed_fnp, checkIfExists: true),
@@ -203,6 +222,7 @@ workflow {
         ch_block_beds = ch_block_beds.mix(COVSCAN_WF.out.blocks, COVSCAN_WF.out.discovery_blocks)
         // per-sample coverage_class (uniform | swga_like) -- the sWGA gate for everted discovery
         ch_covscan_samples = COVSCAN_WF.out.samples
+        ch_cov_regions = COVSCAN_WF.out.regions
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
@@ -321,6 +341,6 @@ workflow {
         EVERTEDSCAN_WF(ch_bams, ch_block_beds.collect(), ch_covscan_samples,
                        params.het_artifact_blacklist_fnp, params.breakpoints_tandem_fnp,
                        params.covscan_paralog_bed_fnp ?: "${projectDir}/assets/paralog_genes.bed",
-                       params.everted_gff_fnp)
+                       params.everted_gff_fnp, ch_cov_regions)
     }
 }

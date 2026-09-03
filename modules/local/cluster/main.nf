@@ -66,6 +66,7 @@ process COVERAGE_CLUSTER {
     path 'cohort_manifest.tsv', emit: manifest
     path 'cluster_profile.tsv', emit: profile
     path 'cluster_centroids.tsv', emit: centroids
+    path 'cluster_excluded_samples.tsv', emit: excluded
 
     script:
     // Windows overlapping a KNOWN CNV locus are dropped before clustering. Clustering groups by
@@ -78,11 +79,16 @@ process COVERAGE_CLUSTER {
         : ''
 
     def k_arg = params.cluster_k ? "--k ${params.cluster_k}" : "--distance-threshold ${params.cluster_distance_threshold}"
+    // Depth gate. Off by default: excluding is not free -- on the 2204-sample cohort a 5x cut
+    // would have removed 42 known carriers, 22 of which the pipeline currently calls.
+    def depth_arg = "--min-median-depth ${params.cluster_min_median_depth} " +
+                    "--out-excluded cluster_excluded_samples.tsv"
     """
     python -m pf_cnv.cluster --regions ${regions.join(' ')} ${excl} \\
         ${k_arg} --linkage ${params.cluster_linkage} \\
         --min-callable-frac ${params.cluster_min_callable_frac} \\
         --out cohort_manifest.tsv --out-profile cluster_profile.tsv \\
+        ${depth_arg} \\
         --out-centroids cluster_centroids.tsv
     """
 }

@@ -112,13 +112,13 @@ def test_read_blocks_filters_by_sample_and_merges_across_tracks(tmp_path):
     b = tmp_path / "covscan_blocks.bed"
     b.write_text("c1\t1800\t3000\tSAMP|GENE|dup|len=1200\n")
     got = read_blocks([str(a), str(b)], "SAMP", pad=0)
-    assert got == [("c1", 1000, 3000, "covscan_blocks,gcnv_blocks")]
+    assert got == [("c1", 1000, 3000, "covscan_blocks,gcnv_blocks", "dup")]
 
 
 def test_read_blocks_pads_and_never_goes_negative(tmp_path):
     f = tmp_path / "b.bed"
     f.write_text("c1\t10\t20\tSAMP|G|dup\n")
-    assert read_blocks([str(f)], "SAMP", pad=5000) == [("c1", 0, 5020, "b")]
+    assert read_blocks([str(f)], "SAMP", pad=5000) == [("c1", 0, 5020, "b", "dup")]
 
 
 # --- the sWGA gate --------------------------------------------------------------------------
@@ -371,3 +371,61 @@ def test_load_genes_reads_veupathdb_feature_types(tmp_path):
     assert [x[2] for x in g["c1"]] == ["G1", "G2"]
     assert g["c1"][0][3] == "rifin"
     assert load_genes(None) == {}
+
+
+# --- covscan QC is carried as annotation: coverage_class alone misses hybrid capture ----------
+from pf_cnv.evertedscan import sample_qc_for  # noqa: E402
+
+
+def test_sample_qc_carries_class_qc_and_dispersion(tmp_path):
+    f = tmp_path / "covscan_samples.tsv"
+    f.write_text("sample\tcoverage_class\tcovscan_qc\tdispersion\n"
+                 "OHP1525\tuniform\tnoisy\t0.7843\n"
+                 "GOOD\tuniform\tpass\t0.1554\n")
+    ohp = sample_qc_for(str(f), "OHP1525")
+    assert ohp == {"coverage_class": "uniform", "covscan_qc": "noisy", "dispersion": "0.7843"}
+    assert sample_qc_for(str(f), "GOOD")["covscan_qc"] == "pass"
+    assert sample_qc_for(str(f), "MISSING")["coverage_class"] == "unknown"
+    assert sample_qc_for(None, "GOOD")["coverage_class"] == "unknown"
+
+
+def test_hybrid_capture_still_CALLS_but_is_flagged(tmp_path):
+    """A capture library reads as `uniform`, so the sWGA gate does not suppress it -- by design,
+    since suppressing on QC would also drop ordinary noisy-but-real samples. The QC columns are
+    what make it triageable: OHP* ran 24.2 novel junctions/sample vs 0.027 for ordinary samples."""
+    f = tmp_path / "covscan_samples.tsv"
+    f.write_text("sample\tcoverage_class\tcovscan_qc\tdispersion\nOHP1525\tuniform\tnoisy\t0.7843\n")
+    qc = sample_qc_for(str(f), "OHP1525")
+    out = tmp_path / "o.tsv"
+    assert write_tsv(_one_candidate(), out, qc["coverage_class"], qc=qc) == 1   # still called
+    body = out.read_text().strip().split("\n")
+    hdr, row = body[0].split("\t"), body[1].split("\t")
+    assert row[hdr.index("covscan_qc")] == "noisy"
+    assert row[hdr.index("dispersion")] == "0.7843"
+
+
+# --- coverage_direction: a tandem dup MUST elevate coverage -----------------------------------
+def test_coverage_direction_is_carried_from_the_block(tmp_path):
+    """The DBLMSP<->DBLMSP2 lesson: 21/21 carriers had a covscan de-novo DELETION and no dup
+    anywhere in 2,204 samples, yet every junction was MAPQ 60 with tight reciprocal anchors.
+    Everted pairs sitting in a `del` block are mismapping, whatever the MAPQ says."""
+    from pf_cnv.evertedscan import Pair, call_junctions, write_tsv
+    js = call_junctions([Pair(1000 + i * 10, 20000 + i * 10, 60) for i in range(30)],
+                        sample="S", chrom="c1", block=(0, 99999), block_source="covscan_discovery",
+                        block_kind="del", blacklist={}, min_pairs=5, min_span=1000,
+                        anchor_tol=500, max_spread=2000)
+    assert js[0].coverage_direction == "del"
+    out = tmp_path / "o.tsv"
+    write_tsv(js, out, "uniform")
+    hdr, row = [ln.split("\t") for ln in out.read_text().strip().split("\n")]
+    assert row[hdr.index("coverage_direction")] == "del"
+    # reported, not rejected -- the caller decides
+    assert row[hdr.index("status")] == "candidate"
+
+
+def test_read_blocks_merges_directions_across_tracks(tmp_path):
+    f = tmp_path / "covscan_discovery_blocks.bed"
+    f.write_text("c1\t1000\t2000\tS|outside_target|del|len=1000\n"
+                 "c1\t1900\t3000\tS|outside_target|dup|len=1100\n")
+    got = read_blocks([str(f)], "S", pad=0)
+    assert got == [("c1", 1000, 3000, "covscan_discovery_blocks", "del,dup")]

@@ -54,6 +54,15 @@ PARALOG_PATTERNS = [
     # anchors on PfEMP1 / rifin / RUF6 family members, i.e. collapsed-paralog mismapping.
     r"RNA of unknown function RUF6",
     r"\bRUF6\b",
+    # DBLMSP / DBLMSP2 only (Pf3D7_10_v3:1,412,641-1,416,363 and 1,432,498-1,434,786). Added
+    # 2026-09-03 (NJH): these two are true paralogs of each other with well-known cross-mapping.
+    # The rest of the chr10 MSP3 cluster (MSP3/6/11) is the same CLASS but diverged long ago, and
+    # measurement agreed -- all 20 anchored junctions were DBLMSP<->DBLMSP2 and none touched
+    # MSP3/6/11, so they are deliberately left out. Also deliberately NOT the bare "merozoite
+    # surface protein", which matches 15 genes and would swallow MSP1/2/4/5 on other contigs.
+    # This pair produced the most recurrent de-novo everted "novel junction" in the 2,204-sample
+    # cohort (21 samples, MAPQ 60) -- see the memory note: coverage proves it is NOT a duplication.
+    r"duffy binding-like merozoite surface protein",
 ]
 
 #: GFF gene-level feature types. GFF3 flavours differ: some write a plain `gene`, PlasmoDB/VEuPathDB

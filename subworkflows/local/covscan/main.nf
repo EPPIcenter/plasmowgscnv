@@ -39,6 +39,7 @@ workflow COVSCAN_WF {
 
     emit:
     segments = COVSCAN.out.segments
+    regions  = ch_regions
     blocks   = COVSCAN.out.blocks
     discovery_blocks = COVSCAN.out.discovery_blocks
     loci     = COVSCAN.out.loci

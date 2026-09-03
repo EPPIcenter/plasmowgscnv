@@ -356,7 +356,12 @@ _CONFIRMED_DEL_TYPES = {
 # gene -> (sidecar region name in het_extra_regions.tsv, call_source / evidence-line token). The
 # token travels WITH the mapping so calls.tsv and evidence.tsv cannot drift apart -- this file's
 # contract is that a call=1 evidence line always has a matching call_source token.
-HET_SIDECAR = {"hrp3": ("chr11dup", "hetblock_chr11_divergence")}
+# gene -> [(add-on region, call_source/evidence token), ...]. A LIST because one call can have
+# several corroborating regions -- the 05-/07++ rearrangement has both arms.
+HET_SIDECAR = {
+    "hrp3": [("chr11dup", "hetblock_chr11_divergence")],
+    "chr05_chr07_rearrangement": [("chr07dup", "hetblock_chr07_divergence")],
+}
 
 # The same add-on region, read by covscan instead of hetblock: pooled z over the duplicated span.
 # gene -> (region name in extra_regions.tsv, call_source / evidence-line token, direction expected).
@@ -368,7 +373,16 @@ HET_SIDECAR = {"hrp3": ("chr11dup", "hetblock_chr11_divergence")}
 # alone 87% (55/48), and where the two AGREE, 94% (51/48). It reaches far more samples than the het
 # sidecar -- admissible on 1236/1617, where het divergence exists in only 19% of carriers -- so the
 # two are complementary in reach as well as in mechanism (het is coverage-independent, this is not).
-COVSCAN_SIDECAR = {"hrp3": ("chr11dup", "covscan_chr11_elevation", "dup")}
+# gene -> [(region, token, expected direction), ...]. chr05/chr07 gets BOTH arms: measured on the
+# 2204 run, in a cluster whose null is not carrier-dominated the chr05 deletion reads z -17 to -47
+# (cohort2 -17.5, cohort8 -25.0, cohort10 -46.8) -- far stronger corroboration than the chr11 arm
+# ever gave hrp3. It read 0.10 in the carrier-dominated cohort12 (91% carriers), which is the
+# clustering pathology, not a property of the locus.
+COVSCAN_SIDECAR = {
+    "hrp3": [("chr11dup", "covscan_chr11_elevation", "dup")],
+    "chr05_chr07_rearrangement": [("chr05del", "covscan_chr05_depletion", "del"),
+                                  ("chr07dup", "covscan_chr07_elevation", "dup")],
+}
 
 
 def sidecar_covscan_supports(cs: dict | None, direction: str, min_null_weight: float = 0.8) -> bool:
@@ -455,7 +469,8 @@ def _iv_overlap(a, b, flank=0):
     return a[0] - flank <= b[1] and b[0] - flank <= a[1]
 
 
-def _rearrangement_row(sample: str, gene: str, rr: dict) -> dict:
+def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None = None,
+                       covscan: dict | None = None, covscan_min_null_weight: float = 0.8) -> dict:
     """One calls.tsv row for an add-on rearrangement locus (chr05/chr07 05-/07++).
 
     Same evidence contract as everywhere else: a call needs coverage AND a mechanism, and a depleted
@@ -479,6 +494,22 @@ def _rearrangement_row(sample: str, gene: str, rr: dict) -> dict:
     else:
         cls, final, conf = "no_rearrangement", "no_call", "moderate"
 
+    # Corroborating add-on regions. delbreak_rrna reads raw depth against its OWN local baseline,
+    # so it is immune to a carrier-contaminated cluster null -- which is exactly why it kept working
+    # on run A while covscan's view of the same arms was flattened (chr05del carrier z 0.10 in a
+    # 91%-carrier cluster vs -17 to -47 in clean ones). These lines therefore ADD independent
+    # coverage evidence rather than duplicating delbreak_rrna's.
+    hetblock = hetblock or {}
+    covscan = covscan or {}
+    side = []
+    for region, token, direction in COVSCAN_SIDECAR.get(gene, []):
+        cs = covscan.get((sample, region))
+        if sidecar_covscan_supports(cs, direction, covscan_min_null_weight):
+            side.append(token)
+    for region, token in HET_SIDECAR.get(gene, []):
+        if sidecar_het_supports(hetblock.get((sample, region))):
+            side.append(token)
+
     sources = []
     if rr.get("chr05_del_ratio") not in ("", None) and not uncallable:
         try:
@@ -490,6 +521,11 @@ def _rearrangement_row(sample: str, gene: str, rr: dict) -> dict:
         sources.append("delbreak_rrna_chr07_duplication")
     if confirmed and str(rr.get("tare1_reads", "")).isdigit() and int(rr["tare1_reads"]) >= 1:
         sources.append("tare1_telomere_healing")
+    sources += side
+    # An independent coverage line agreeing lifts a tentative call, exactly as at hrp3 -- it never
+    # decides one, since delbreak_rrna owns the mechanism.
+    if side and final == "rearrangement_tentative":
+        conf = "moderate"
 
     return {
         "sample": sample, "gene": gene, "call_type": "rearrangement",
@@ -529,7 +565,8 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # duplicated one, so neither truth table applies and it gets its own branch.
             rr = delbreak_rrna.get((s, gene))
             if rr is not None or (s, gene) in delbreak_rrna:
-                rows.append(_rearrangement_row(s, gene, rr))
+                rows.append(_rearrangement_row(s, gene, rr, hetblock, covscan,
+                                               covscan_min_null_weight))
                 continue
 
             gt = genotype.get((s, gene))
@@ -587,11 +624,13 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 het_val = bool(het_block_ivs)
 
             # divergence at a sidecar region that corroborates THIS gene (hrp3 <- chr11dup).
-            sidecar_region, sidecar_line = HET_SIDECAR.get(gene, ("", ""))
+            het_sc = HET_SIDECAR.get(gene, [])
+            sidecar_region, sidecar_line = (het_sc[0] if het_sc else ("", ""))
             sidecar = hetblock.get((s, sidecar_region)) if sidecar_region else None
             sidecar_het = sidecar_het_supports(sidecar)
 
-            cs_region, cs_line, cs_dir = COVSCAN_SIDECAR.get(gene, ("", "", ""))
+            cov_sc = COVSCAN_SIDECAR.get(gene, [])
+            cs_region, cs_line, cs_dir = (cov_sc[0] if cov_sc else ("", "", ""))
             cs_side = covscan.get((s, cs_region)) if cs_region else None
             sidecar_cov = sidecar_covscan_supports(cs_side, cs_dir, covscan_min_null_weight)
 
@@ -953,6 +992,14 @@ def evidence_rows(row: dict) -> list[dict]:
     # exactly -- so the rearrangement gets its own itemisation and returns before the hrp branch.
     if row.get("call_type") == "rearrangement":
         toks = set(str(row.get("call_source", "")).split("+"))
+        # add-on corroboration (covscan on both arms, hetblock on the duplicated one). Emitted only
+        # when it FIRED, since a row carries no per-region detail for the ones that did not.
+        for _region, tok, _dir in COVSCAN_SIDECAR.get(row.get("gene", ""), []):
+            if tok in toks:
+                add(tok, 1, "", "add-on region corroborates the rearrangement")
+        for _region, tok in HET_SIDECAR.get(row.get("gene", ""), []):
+            if tok in toks:
+                add(tok, 1, "", "divergent copies at the duplicated arm")
         add("delbreak_rrna_chr05_depletion",
             1 if "delbreak_rrna_chr05_depletion" in toks else 0,
             row.get("rrna_chr05_del_ratio", ""), "chr05 arm vs local baseline")

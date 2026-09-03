@@ -12,8 +12,7 @@ divergent copies. So it lifts confidence and never decides.
 from pf_cnv.integrate import HET_SIDECAR, evidence_rows, integrate, sidecar_het_supports
 
 GENES = ["hrp3"]
-SIDECAR = HET_SIDECAR["hrp3"][0]        # "chr11dup"
-TOKEN = HET_SIDECAR["hrp3"][1]          # "hetblock_chr11_divergence"
+SIDECAR, TOKEN = HET_SIDECAR["hrp3"][0]   # ("chr11dup", "hetblock_chr11_divergence")
 
 
 def _het(blocks, monoclonal="True"):
@@ -94,8 +93,7 @@ def test_sidecar_het_supports_predicate():
 # --------------------------------------------------------------------------- #
 from pf_cnv.integrate import COVSCAN_SIDECAR, sidecar_covscan_supports
 
-CS_REGION = COVSCAN_SIDECAR["hrp3"][0]
-CS_TOKEN = COVSCAN_SIDECAR["hrp3"][1]
+CS_REGION, CS_TOKEN, _CS_DIR = COVSCAN_SIDECAR["hrp3"][0]
 
 
 def _cs(call="dup", qc="pass", weight="1.0", segment_call=""):
@@ -204,3 +202,35 @@ def test_ambiguous_and_indeterminate_do_not_become_calls():
         rows = integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
                          delbreak_rrna=_rrna(rtype="", status=status, dup_ratio="0.0", tare1="0"))
         assert next(iter(rows))["final_call"] == expect, status
+
+
+def test_rearrangement_row_takes_covscan_on_BOTH_arms():
+    """chr05/chr07 corroborates from two regions. On run A, in a cluster whose null was not
+    carrier-dominated, the chr05 deletion read z -17 to -47 -- stronger than the chr11 arm ever gave
+    hrp3 -- while reading 0.10 in the 91%-carrier cluster. delbreak_rrna is immune to that (own local
+    baseline), so these lines add genuinely independent coverage evidence."""
+    cs = {("S", "chr05del"): _cs(call="del"), ("S", "chr07dup"): _cs(call="dup")}
+    row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                              delbreak_rrna=_rrna(), covscan=cs)))
+    toks = row["call_source"].split("+")
+    assert "covscan_chr05_depletion" in toks and "covscan_chr07_elevation" in toks
+    ev = {e["line"]: e for e in evidence_rows(row)}
+    assert ev["covscan_chr05_depletion"]["call"] == 1
+
+
+def test_wrong_direction_on_an_arm_is_not_corroboration():
+    cs = {("S", "chr05del"): _cs(call="dup"), ("S", "chr07dup"): _cs(call="del")}
+    row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                              delbreak_rrna=_rrna(), covscan=cs)))
+    assert "covscan_chr05_depletion" not in row["call_source"]
+    assert "covscan_chr07_elevation" not in row["call_source"]
+
+
+def test_a_corroborated_tentative_is_lifted_but_never_decided():
+    cs = {("S", "chr05del"): _cs(call="del")}
+    ind = _rrna(rtype="", status="indeterminate (chr05 depleted, no chr07 mechanism)",
+                dup_ratio="0.0", tare1="0")
+    row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                              delbreak_rrna=ind, covscan=cs)))
+    assert row["final_call"] == "rearrangement_tentative", "corroboration must not decide"
+    assert row["confidence"] == "moderate", "but it should lift"

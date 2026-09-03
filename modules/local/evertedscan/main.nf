@@ -49,3 +49,34 @@ process EVERTEDSCAN {
         ${extra_args}
     """
 }
+
+
+/*
+ * Coverage confirmation for the junctions EVERTEDSCAN proposed. Consumes the per-sample mosdepth
+ * COVERAGE the run already produced -- not covscan's calls -- so there is no DAG cycle even though
+ * evertedscan itself consumes covscan's blocks. Writes a verdict column; changes no call.
+ */
+process EVERTED_CONFIRM {
+    tag 'everted_confirm'
+    label 'process_single'
+
+    conda params.conda_pf_cnv
+    container params.container_pf_cnv
+
+    input:
+    path junctions
+    path regions, stageAs: 'cov/*'
+
+    output:
+    path 'everted_confirm.tsv', emit: confirm
+
+    script:
+    def extra_args = task.ext.args ?: ''
+    """
+    python -m pf_cnv.footprint_confirm \\
+        --junctions ${junctions} \\
+        --regions cov/* \\
+        --out everted_confirm.tsv \\
+        ${extra_args}
+    """
+}

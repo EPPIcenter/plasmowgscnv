@@ -24,6 +24,7 @@ workflow COVERAGE_CLUSTER_WF {
     COVERAGE_CLUSTER(ch_regions.collect(), ch_excl)
 
     emit:
+    excluded  = COVERAGE_CLUSTER.out.excluded
     manifest  = COVERAGE_CLUSTER.out.manifest
     profile   = COVERAGE_CLUSTER.out.profile
     // Needed by gCNV BUILD LIBRARY: a published library is only re-usable on NEW samples if the

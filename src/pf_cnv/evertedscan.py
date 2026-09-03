@@ -93,6 +93,11 @@ class Junction:
     # how much was LOOKED AT to find it, so a reader can weigh the evidence without rerunning:
     block_everted_total: int = 0      # every everted pair harvested in this block
     frac_block_everted: float = 0.0   # this cluster's share of that pool
+    # Direction of the COVERAGE block this junction sits in. A real tandem duplication MUST
+    # elevate coverage, so `del` (or nothing) beside an everted cluster is the mismapping
+    # signature -- this is what unmasked the DBLMSP<->DBLMSP2 case, where 21/21 carriers had a
+    # covscan de-novo DELETION and no dup anywhere in 2,204 samples despite MAPQ 60 throughout.
+    coverage_direction: str = ""      # dup | del | del,dup | "" (no directional block)
     known_breakpoint: str = ""        # catalogued breakpoint id matched within --known-tol
     novelty: str = "novel"            # known | novel
     anchor_context: str = "unknown"   # same_gene | same_paralog_family | cross_gene | intergenic
@@ -180,6 +185,7 @@ def call_junctions(
     chrom: str,
     block: tuple[int, int],
     block_source: str,
+    block_kind: str = "",
     blacklist: Blacklist,
     min_pairs: int,
     min_span: int,
@@ -206,6 +212,7 @@ def call_junctions(
             n_pairs=len(c), span=span,
             left_spread=max(lefts) - min(lefts), right_spread=max(rights) - min(rights),
             median_mapq=float(median([p.mapq for p in c])),
+            coverage_direction=block_kind,
             block_everted_total=len(pairs),
             frac_block_everted=(len(c) / len(pairs)) if pairs else 0.0,
         )
@@ -344,6 +351,11 @@ def anchor_context(j: "Junction", genes: dict, fams: dict, win: int) -> str:
     return "cross_gene"
 
 
+def coverage_class_for(covscan_samples: str | None, sample: str) -> str:
+    """Back-compat shim: just the gating label. See :func:`sample_qc_for`."""
+    return sample_qc_for(covscan_samples, sample)["coverage_class"]
+
+
 def load_known_boundaries(tandem_fn: str | None) -> list[tuple]:
     """Catalogued tandem boundaries as (chrom, left_lo, left_hi, right_lo, right_hi, id).
 
@@ -393,51 +405,70 @@ def read_blocks(paths: list[str], sample: str, pad: int) -> list[tuple[str, int,
                 f = line.rstrip("\n").split("\t")
                 if len(f) < 4 or f[3].split("|", 1)[0] != sample:
                     continue
-                raw.setdefault(f[0], []).append((max(0, int(f[1]) - pad), int(f[2]) + pad, src))
-    out: list[tuple[str, int, int, str]] = []
+                parts = f[3].split("|")
+                kind = parts[2] if len(parts) > 2 else ""
+                raw.setdefault(f[0], []).append(
+                    (max(0, int(f[1]) - pad), int(f[2]) + pad, src, kind))
+    out: list[tuple[str, int, int, str, str]] = []
     for chrom, ivs in raw.items():
         ivs.sort()
-        cur_s, cur_e, srcs = ivs[0][0], ivs[0][1], {ivs[0][2]}
-        for s, e, src in ivs[1:]:
+        cur_s, cur_e, srcs, kinds = ivs[0][0], ivs[0][1], {ivs[0][2]}, {ivs[0][3]}
+        for s, e, src, kind in ivs[1:]:
             if s <= cur_e:
                 cur_e = max(cur_e, e)
                 srcs.add(src)
+                kinds.add(kind)
             else:
-                out.append((chrom, cur_s, cur_e, ",".join(sorted(srcs))))
-                cur_s, cur_e, srcs = s, e, {src}
-        out.append((chrom, cur_s, cur_e, ",".join(sorted(srcs))))
+                out.append((chrom, cur_s, cur_e, ",".join(sorted(srcs)),
+                            ",".join(sorted(k for k in kinds if k))))
+                cur_s, cur_e, srcs, kinds = s, e, {src}, {kind}
+        out.append((chrom, cur_s, cur_e, ",".join(sorted(srcs)),
+                    ",".join(sorted(k for k in kinds if k))))
     return out
 
 
-def coverage_class_for(covscan_samples: str | None, sample: str) -> str:
-    """Per-sample ``coverage_class`` from covscan (uniform | swga_like), or 'unknown'.
+def sample_qc_for(covscan_samples: str | None, sample: str) -> dict:
+    """Per-sample covscan QC: ``coverage_class`` (uniform | swga_like), ``covscan_qc``, ``dispersion``.
 
-    Validated on the 94-BAM cohort against an independent depth-CV classification: 53/53 standard
-    WGS labelled ``uniform`` (no false swga_like), 37/41 sWGA-like labelled ``swga_like``.
-    'unknown' (covscan not run) stays callable -- silently suppressing everything would be worse.
+    ``coverage_class`` gates calling and was validated on the 94-BAM cohort against an independent
+    depth-CV classification: 53/53 standard WGS labelled ``uniform`` (no false swga_like), 37/41
+    sWGA-like labelled ``swga_like``. 'unknown' (covscan not run) stays callable -- silently
+    suppressing everything would be worse.
+
+    ``covscan_qc``/``dispersion`` are carried as ANNOTATION because coverage_class alone has a
+    blind spot: **hybrid-capture libraries read as `uniform`**. In the 2,204-sample cohort the four
+    `OHP*` capture samples were all `uniform` yet all `covscan_qc=noisy` with dispersion ~0.79
+    against a cohort median of 0.159, and they produced **24.2 novel junctions per sample against
+    0.027 for ordinary samples -- a ~900x enrichment**. Emitting these two columns makes that
+    self-evident in the table instead of requiring a cross-reference.
     """
+    out = {"coverage_class": "unknown", "covscan_qc": "", "dispersion": ""}
     if not covscan_samples:
-        return "unknown"
+        return out
     p = Path(covscan_samples)
     if not p.exists():
-        return "unknown"
+        return out
     import csv
     with p.open(newline="") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             if r.get("sample") == sample:
-                return r.get("coverage_class", "unknown") or "unknown"
-    return "unknown"
+                out["coverage_class"] = r.get("coverage_class") or "unknown"
+                out["covscan_qc"] = r.get("covscan_qc", "") or ""
+                out["dispersion"] = r.get("dispersion", "") or ""
+                break
+    return out
 
 
 _COLS = ["sample", "coverage_class", "chrom", "block_start", "block_end", "block_source",
          "left_start", "left_end", "right_start", "right_end", "n_pairs", "span",
          "left_spread", "right_spread", "median_mapq",
          "block_everted_total", "frac_block_everted", "known_breakpoint", "novelty",
-         "anchor_context", "n_novel_in_sample", "discovery_call", "status", "reason"]
+         "anchor_context", "coverage_direction", "n_novel_in_sample", "covscan_qc", "dispersion",
+         "discovery_call", "status", "reason"]
 
 
 def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str,
-              emit_rejected: bool = False) -> int:
+              emit_rejected: bool = False, qc: dict | None = None) -> int:
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
     # how many NOVEL junctions this sample contributes -- two samples produced 89 of the 171 in
@@ -462,7 +493,9 @@ def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str
                 j.left_start, j.left_end, j.right_start, j.right_end, j.n_pairs, j.span,
                 j.left_spread, j.right_spread, f"{j.median_mapq:.1f}",
                 j.block_everted_total, f"{j.frac_block_everted:.4f}",
-                j.known_breakpoint, j.novelty, j.anchor_context, n_novel, call, status,
+                j.known_breakpoint, j.novelty, j.anchor_context, j.coverage_direction, n_novel,
+                (qc or {}).get("covscan_qc", ""), (qc or {}).get("dispersion", ""),
+                call, status,
                 "; ".join(reasons),
             ]) + "\n")
     return n_called
@@ -524,7 +557,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pad", type=int, default=5000, help="bp added each side of a block")
     args = p.parse_args(argv)
 
-    cls = coverage_class_for(args.covscan_samples, args.sample)
+    qc = sample_qc_for(args.covscan_samples, args.sample)
+    cls = qc["coverage_class"]
     known = load_known_boundaries(args.tandem)
     families = load_paralog_families(args.paralog_genes)
     gene_ivs = load_genes(args.genes)
@@ -534,19 +568,20 @@ def main(argv: list[str] | None = None) -> int:
     junctions: list[Junction] = []
     with pysam.AlignmentFile(args.bam, "rb") as af:
         refs = set(af.references)
-        for chrom, lo, hi, src in blocks:
+        for chrom, lo, hi, src, kind in blocks:
             if chrom not in refs:
                 continue
             pairs = harvest(af, chrom, lo, hi, args.min_mapq)
             junctions += call_junctions(
                 pairs, sample=args.sample, chrom=chrom, block=(lo, hi), block_source=src,
+                block_kind=kind,
                 blacklist=bl, min_pairs=args.min_pairs, min_span=args.min_span,
                 anchor_tol=args.anchor_tol, max_spread=args.max_spread,
                 known=known, known_tol=args.known_tol,
                 families=families, family_win=args.paralog_family_win,
                 genes=gene_ivs, anchor_win=args.anchor_win)
 
-    n_called = write_tsv(junctions, args.out, cls, emit_rejected=args.emit_rejected)
+    n_called = write_tsv(junctions, args.out, cls, emit_rejected=args.emit_rejected, qc=qc)
     kept = [j for j in junctions if j.status != "rejected"]
     n_known = sum(1 for j in kept if j.novelty == "known")
     print(f"evertedscan: {args.sample} [{cls}] {len(blocks)} block(s) -> {len(junctions)} "
