@@ -177,7 +177,10 @@ workflow COVERAGE_GCNV {
                     Channel.value(file(params.regions_class_fnp, checkIfExists: true))
                 ).windows.first()
                 ch_regions = LIB_MOSDEPTH(ch_bams, ch_windows).regions
-                LIB_CLUSTER(ch_regions.collect())
+                LIB_CLUSTER(ch_regions.collect(), Channel.fromPath(
+                    [params.call_regions_fnp] +
+                    (params.extra_regions_fnp ? [params.extra_regions_fnp] : []),
+                    checkIfExists: true).collect())
                 ch_lib_centroids = LIB_CLUSTER.out.centroids
                 ch_cluster_of = LIB_CLUSTER.out.manifest
                     .splitCsv(header: true, sep: '\t').map { row -> tuple(row.sample, row.cohort) }

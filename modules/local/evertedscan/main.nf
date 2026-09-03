@@ -25,6 +25,7 @@ process EVERTEDSCAN {
     path blacklist
     path tandem
     path paralog_genes
+    path gff
 
     output:
     tuple val(sample_id), path("${sample_id}.everted.tsv"), emit: junctions
@@ -33,6 +34,7 @@ process EVERTEDSCAN {
     def extra_args = task.ext.args ?: ''
     def cov = covscan_samples.name == 'EMPTY_FILE.txt' ? '' : "--covscan-samples ${covscan_samples}"
     def bl  = blacklist.name == 'EMPTY_FILE.txt' ? '' : "--blacklist ${blacklist}"
+    def gf  = gff.name == 'EMPTY_FILE.txt' ? '' : "--genes ${gff}"
     """
     python -m pf_cnv.evertedscan \\
         --sample ${sample_id} \\
@@ -42,6 +44,7 @@ process EVERTEDSCAN {
         ${bl} \\
         --tandem ${tandem} \\
         --paralog-genes ${paralog_genes} \\
+        ${gf} \\
         --out ${sample_id}.everted.tsv \\
         ${extra_args}
     """

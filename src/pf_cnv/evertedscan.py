@@ -95,6 +95,7 @@ class Junction:
     frac_block_everted: float = 0.0   # this cluster's share of that pool
     known_breakpoint: str = ""        # catalogued breakpoint id matched within --known-tol
     novelty: str = "novel"            # known | novel
+    anchor_context: str = "unknown"   # same_gene | same_paralog_family | cross_gene | intergenic
     status: str = "candidate"
     reasons: list[str] = field(default_factory=list)
 
@@ -188,6 +189,8 @@ def call_junctions(
     known_tol: int = 3000,
     families: dict | None = None,
     family_win: int = 3000,
+    genes: dict | None = None,
+    anchor_win: int = 2000,
 ) -> list[Junction]:
     """Turn clustered everted pairs into junction candidates, with the reasons for any rejection."""
     out: list[Junction] = []
@@ -208,6 +211,7 @@ def call_junctions(
         )
         j.known_breakpoint = match_known(j, known or [], known_tol)
         j.novelty = "known" if j.known_breakpoint else "novel"
+        j.anchor_context = anchor_context(j, genes or {}, families or {}, anchor_win)
         if j.n_pairs < min_pairs:
             j.status, _ = "rejected", j.reasons.append(f"n_pairs<{min_pairs}")
         # The dominant everted background is SHORT-RANGE: 18,264 of 28,670 pairs in the audit
@@ -279,6 +283,65 @@ def same_paralog_family(j: "Junction", fams: dict, win: int) -> str:
     right = {k for s, e, k in ivs if s - win <= j.right_end <= e + win}
     shared = left & right
     return sorted(shared)[0] if shared else ""
+
+
+#: GFF3 gene-level feature types. VEuPathDB writes protein_coding_gene / ncRNA_gene / pseudogene
+#: rather than a plain `gene`; matching only `gene` silently annotates nothing.
+GENE_FEATURES = {"gene", "protein_coding_gene", "ncRNA_gene", "pseudogene"}
+
+
+def load_genes(gff_fn: str | None) -> dict[str, list[tuple[int, int, str, str]]]:
+    """GFF3 -> {chrom: [(start, end, gene_id, family_key)]}, for the anchor_context annotation."""
+    out: dict[str, list[tuple[int, int, str, str]]] = {}
+    if not gff_fn or not Path(gff_fn).exists():
+        return out
+    import urllib.parse
+    with open(gff_fn) as fh:
+        for line in fh:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9 or f[2] not in GENE_FEATURES:
+                continue
+            at = {}
+            for kv in f[8].split(";"):
+                if "=" in kv:
+                    k, v = kv.split("=", 1)
+                    at[k] = urllib.parse.unquote(v)
+            out.setdefault(f[0], []).append(
+                (int(f[3]), int(f[4]), at.get("ID", ""), _family_key(at.get("description", ""))))
+    return out
+
+
+def anchor_context(j: "Junction", genes: dict, fams: dict, win: int) -> str:
+    """What the two anchors sit on -- an ANNOTATION, never a filter.
+
+    Deliberately not a rejection rule. Measured on the 2,204-sample cohort, 102 of 171 novel
+    junctions had both anchors in one gene -- but rejecting those would delete the SHORT-dup class
+    outright: 5 junctions matching the curated `PfGCH1_promoter_dup_1` (spans 1.3-2.4 kb) are
+    same-gene by construction, because a duplication shorter than a gene cannot be anything else.
+    So the column lets a reader filter on it while nothing is hidden.
+
+    Values: ``same_gene`` (intragenic repeat is the usual explanation),
+    ``same_paralog_family``, ``cross_gene``, ``intergenic``, ``unknown`` (no --genes supplied).
+    """
+    shared_fam = same_paralog_family(j, fams, win)
+    if shared_fam:
+        return "same_paralog_family"
+    ivs = genes.get(j.chrom, [])
+    if not genes:
+        return "unknown"
+    left = {(g[2], g[3]) for g in ivs if g[0] - win <= j.left_start <= g[1] + win}
+    right = {(g[2], g[3]) for g in ivs if g[0] - win <= j.right_end <= g[1] + win}
+    if {g for g, _ in left} & {g for g, _ in right}:
+        return "same_gene"
+    lf = {f for _, f in left if f}
+    rf = {f for _, f in right if f}
+    if lf & rf:
+        return "same_paralog_family"
+    if not left and not right:
+        return "intergenic"
+    return "cross_gene"
 
 
 def load_known_boundaries(tandem_fn: str | None) -> list[tuple]:
@@ -370,13 +433,17 @@ _COLS = ["sample", "coverage_class", "chrom", "block_start", "block_end", "block
          "left_start", "left_end", "right_start", "right_end", "n_pairs", "span",
          "left_spread", "right_spread", "median_mapq",
          "block_everted_total", "frac_block_everted", "known_breakpoint", "novelty",
-         "discovery_call", "status", "reason"]
+         "anchor_context", "n_novel_in_sample", "discovery_call", "status", "reason"]
 
 
 def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str,
               emit_rejected: bool = False) -> int:
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
+    # how many NOVEL junctions this sample contributes -- two samples produced 89 of the 171 in
+    # the 2,204-sample cohort, so a per-sample count makes that visible without suppressing it
+    n_novel = sum(1 for j in junctions
+                  if j.status != "rejected" and j.novelty == "novel")
     n_called = 0
     with out_fn.open("w") as fo:
         fo.write("\t".join(_COLS) + "\n")
@@ -395,7 +462,7 @@ def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str
                 j.left_start, j.left_end, j.right_start, j.right_end, j.n_pairs, j.span,
                 j.left_spread, j.right_spread, f"{j.median_mapq:.1f}",
                 j.block_everted_total, f"{j.frac_block_everted:.4f}",
-                j.known_breakpoint, j.novelty, call, status,
+                j.known_breakpoint, j.novelty, j.anchor_context, n_novel, call, status,
                 "; ".join(reasons),
             ]) + "\n")
     return n_called
@@ -415,6 +482,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-mapq", type=int, default=20,
                    help="MAPQ floor (default 20 -- what separated real junctions from the "
                         "MAPQ~48 phi29 chimera in this project)")
+    p.add_argument("--genes", help="GFF3 of gene features -- populates the `anchor_context` "
+                                   "ANNOTATION column (same_gene / same_paralog_family / "
+                                   "cross_gene / intergenic). Purely informational: it never "
+                                   "rejects a junction, because a duplication SHORTER than a gene "
+                                   "is same-gene by construction and filtering on it would delete "
+                                   "the short-dup class (5 curated PfGCH1_promoter_dup_1 matches "
+                                   "in the 2,204-sample cohort are same_gene).")
+    p.add_argument("--anchor-win", type=int, default=2000,
+                   help="how near a gene an anchor must fall to be annotated with it")
     p.add_argument("--paralog-genes",
                    help="assets/paralog_genes.bed -- reject a junction whose two anchors sit in "
                         "the SAME multigene family (PfEMP1<->PfEMP1 etc). This is the only filter "
@@ -451,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     cls = coverage_class_for(args.covscan_samples, args.sample)
     known = load_known_boundaries(args.tandem)
     families = load_paralog_families(args.paralog_genes)
+    gene_ivs = load_genes(args.genes)
     blocks = read_blocks(args.blocks, args.sample, args.pad)
     bl = load_blacklist(args.blacklist) if args.blacklist else {}
 
@@ -466,7 +543,8 @@ def main(argv: list[str] | None = None) -> int:
                 blacklist=bl, min_pairs=args.min_pairs, min_span=args.min_span,
                 anchor_tol=args.anchor_tol, max_spread=args.max_spread,
                 known=known, known_tol=args.known_tol,
-                families=families, family_win=args.paralog_family_win)
+                families=families, family_win=args.paralog_family_win,
+                genes=gene_ivs, anchor_win=args.anchor_win)
 
     n_called = write_tsv(junctions, args.out, cls, emit_rejected=args.emit_rejected)
     kept = [j for j in junctions if j.status != "rejected"]

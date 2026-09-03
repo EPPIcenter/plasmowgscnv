@@ -15,6 +15,7 @@ workflow EVERTEDSCAN_WF {
     blacklist_fnp       // path
     tandem_fnp          // path: curated breakpoints, for the known/novel annotation
     paralog_fnp         // path: paralog_genes.bed -- the collapsed-paralog rejection
+    gff_fnp             // path or null: GFF3 for the anchor_context annotation (optional)
 
     main:
     ch_bl = blacklist_fnp
@@ -23,7 +24,8 @@ workflow EVERTEDSCAN_WF {
 
     EVERTEDSCAN(ch_bams, ch_blocks, ch_covscan_samples, ch_bl,
                 file(tandem_fnp, checkIfExists: true),
-                file(paralog_fnp, checkIfExists: true))
+                file(paralog_fnp, checkIfExists: true),
+                gff_fnp ? file(gff_fnp, checkIfExists: true) : file(params.empty_file_fnp))
 
     // Each row already carries `sample`, so one cohort table is the useful artefact.
     COLLATE_EVERTED('everted_junctions.tsv',

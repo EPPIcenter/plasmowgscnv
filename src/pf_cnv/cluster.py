@@ -20,6 +20,7 @@ distance is correlation-based (shape, not magnitude).
 from __future__ import annotations
 
 import argparse
+import csv
 import gzip
 import sys
 from pathlib import Path
@@ -55,10 +56,42 @@ def sample_id_from_path(fn: str | Path) -> str:
     return Path(fn).stem
 
 
+def read_exclude_regions(paths) -> dict:
+    """call_regions.tsv / extra_regions.tsv -> {chrom: [(start, end), ...]} to drop from clustering.
+
+    WHY CLUSTERING MUST NOT SEE THE CALL REGIONS. The clustering exists to group samples by LIBRARY
+    BIAS, but it is computed on depth, and a CNV is a depth signal too -- a far bigger one. Measured
+    on the 2204-sample run: 4 windows of 2083 (0.19% of the genome scanned) explained **60.7%** of
+    the centroid separation between the chr05/chr07 carrier cluster and its nearest neighbour, and
+    the two biggest contributors were the chr05 deletion windows at |diff| 8.0 and 7.6 against a
+    genuine between-cluster bias difference of ~1.0. A COMPLETE deletion is an order of magnitude
+    larger in log-depth than any prep effect, so a handful of windows outweighs the other 2079.
+
+    The consequence is self-segregation: carriers cluster with each other, that cluster is then
+    neutral-poor, and gCNV cannot train on it. On this run 92% of chr05/chr07 carriers landed in one
+    cluster with 8 neutrals (skipped by gcnv_min_cluster_neutrals), 51% of hrp3 and 43% of hrp2
+    likewise. Excluding these windows costs ~1% of the genome and removes the mechanism.
+    """
+    out: dict[str, list] = {}
+    for path in paths or ():
+        with open(path, newline="") as fh:
+            rdr = csv.DictReader(fh, delimiter="\t")
+            for r in rdr:
+                if not r.get("chrom") or not r.get("call_start"):
+                    continue
+                try:
+                    a, b = int(r["call_start"]), int(r["call_end"])
+                except (ValueError, TypeError):
+                    continue
+                out.setdefault(r["chrom"], []).append((a, b))
+    return out
+
+
 def build_matrix(
     region_files: list[str | Path],
     min_callable_frac: float = 0.9,
     min_window_depth: float = 1.0,
+    exclude: dict | None = None,
     use_median: bool = False,
 ) -> tuple[list[str], list[tuple], np.ndarray]:
     """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth.
@@ -107,6 +140,15 @@ def build_matrix(
         keep = callable_frac >= min_callable_frac
     windows = [w for w, k in zip(windows, keep) if k]
     mat = mat[:, keep]
+    if exclude:
+        drop = np.array([any(b > w[1] and a < w[2] for a, b in exclude.get(w[0], ()))
+                         for w in windows], dtype=bool)
+        if drop.any():
+            print(f"cluster: dropping {int(drop.sum())} of {len(windows)} windows overlapping "
+                  f"known CNV loci -- a complete deletion there outweighs every bias difference "
+                  f"and makes carriers cluster with each other", file=sys.stderr)
+            windows = [w for w, d in zip(windows, drop) if not d]
+            mat = mat[:, ~drop]
     return samples, windows, mat
 
 
@@ -203,6 +245,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--k", type=int, help="number of clusters (mutually exclusive with --distance-threshold)")
     p.add_argument("--distance-threshold", type=float, help="correlation-distance cut height")
     p.add_argument("--linkage", default="ward", choices=["ward", "average", "complete", "single"])
+    p.add_argument("--exclude-regions", nargs="*", default=None,
+                   help="call_regions.tsv / extra_regions.tsv whose call_start..call_end windows are "
+                        "DROPPED before clustering. Clustering is meant to group by library bias, "
+                        "but it runs on depth and a complete deletion is ~8x larger there than any "
+                        "bias difference -- on the 2204-sample run 4 windows (0.19%% of the genome) "
+                        "explained 60.7%% of one cluster's separation, so carriers self-segregated "
+                        "into a cluster with too few neutrals for gCNV to train on.")
     p.add_argument("--min-callable-frac", type=float, default=0.9)
     p.add_argument("--min-window-depth", type=float, default=1.0)
     p.add_argument("--cohort-prefix", default="cohort", help="cohort label prefix (e.g. cohort1)")
@@ -229,7 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("provide --k or --distance-threshold (a distance cut generalises across "
                 "projects, where the number of biases varies)")
 
-    samples, windows, mat = build_matrix(files, args.min_callable_frac, args.min_window_depth)
+    samples, windows, mat = build_matrix(files, args.min_callable_frac, args.min_window_depth,
+                                         exclude=read_exclude_regions(args.exclude_regions))
     logrel = normalise(mat, inplace=True)   # the CLI owns `mat`; see normalise()
     labels, _ = cluster(logrel, args.k, args.distance_threshold, args.linkage)
 

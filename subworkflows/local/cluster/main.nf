@@ -15,7 +15,13 @@ workflow COVERAGE_CLUSTER_WF {
     main:
     ch_windows = MAKE_CORE_WINDOWS(file(regions_class_fnp, checkIfExists: true)).windows
     ch_regions = MOSDEPTH_WINDOWS(ch_bams, ch_windows).regions
-    COVERAGE_CLUSTER(ch_regions.collect())
+    // Known CNV loci are excluded from the clustering windows -- see COVERAGE_CLUSTER's script
+    // comment. Both assets, since an add-on region (chr05del/chr07dup) segregates carriers just as
+    // hard as a call_regions one.
+    ch_excl = Channel.fromPath(
+        [params.call_regions_fnp] + (params.extra_regions_fnp ? [params.extra_regions_fnp] : []),
+        checkIfExists: true).collect()
+    COVERAGE_CLUSTER(ch_regions.collect(), ch_excl)
 
     emit:
     manifest  = COVERAGE_CLUSTER.out.manifest

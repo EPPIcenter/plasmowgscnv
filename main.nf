@@ -320,6 +320,7 @@ workflow {
     if (run_evertedscan) {
         EVERTEDSCAN_WF(ch_bams, ch_block_beds.collect(), ch_covscan_samples,
                        params.het_artifact_blacklist_fnp, params.breakpoints_tandem_fnp,
-                       params.covscan_paralog_bed_fnp ?: "${projectDir}/assets/paralog_genes.bed")
+                       params.covscan_paralog_bed_fnp ?: "${projectDir}/assets/paralog_genes.bed",
+                       params.everted_gff_fnp)
     }
 }

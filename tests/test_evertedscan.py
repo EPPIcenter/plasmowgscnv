@@ -299,3 +299,75 @@ def test_paralog_bed_is_parsed_with_family_keys(tmp_path):
     got = load_paralog_families(str(f))
     assert got["c1"][0][2] == "erythrocyte membrane protein 1 pfemp1"
     assert got["c1"][1][2] == "rifin"
+
+
+# --- anchor_context is an ANNOTATION, never a filter -----------------------------------------
+from pf_cnv.evertedscan import anchor_context, load_genes  # noqa: E402
+
+GENES = {"c1": [(900, 1100, "G_A", "kinase"), (19900, 20100, "G_B", "phosphatase"),
+                (500, 30000, "G_BIG", "big gene"),
+                (40000, 40200, "G_C", "rifin"), (60000, 60200, "G_D", "rifin")]}
+
+
+def test_same_gene_is_annotated_not_rejected():
+    """A dup SHORTER than a gene is same-gene by construction -- 5 curated
+    PfGCH1_promoter_dup_1 matches in the 2,204-sample cohort are exactly this, so this must
+    label rather than reject."""
+    j = _j(ls=1000, le=1100, rs=20000, re_=20100)   # both inside G_BIG
+    assert anchor_context(j, GENES, {}, win=0) == "same_gene"
+
+
+def test_cross_gene_when_the_two_anchors_are_different_genes():
+    g = {"c1": [(900, 1100, "G_A", "kinase"), (19900, 20100, "G_B", "phosphatase")]}
+    assert anchor_context(_j(), g, {}, win=100) == "cross_gene"
+
+
+def test_same_family_wins_over_cross_gene():
+    g = {"c1": [(900, 1100, "G_C", "rifin"), (19900, 20100, "G_D", "rifin")]}
+    assert anchor_context(_j(), g, {}, win=100) == "same_paralog_family"
+
+
+def test_intergenic_when_no_gene_is_near_either_anchor():
+    g = {"c1": [(500000, 500100, "G_X", "kinase")]}
+    assert anchor_context(_j(), g, {}, win=100) == "intergenic"
+
+
+def test_unknown_without_a_gff():
+    assert anchor_context(_j(), {}, {}, win=100) == "unknown"
+
+
+def test_anchor_context_never_changes_the_status():
+    """The whole point: annotating same_gene must leave the junction callable."""
+    from pf_cnv.evertedscan import Pair, call_junctions
+    js = call_junctions([Pair(1000 + i * 10, 20000 + i * 10, 60) for i in range(30)],
+                        sample="S", chrom="c1", block=(0, 99999), block_source="t",
+                        blacklist={}, min_pairs=5, min_span=1000, anchor_tol=500,
+                        max_spread=2000, genes=GENES, anchor_win=0)
+    assert js[0].anchor_context == "same_gene"
+    assert js[0].status == "candidate"          # annotated, NOT rejected
+
+
+def test_n_novel_in_sample_is_reported(tmp_path):
+    from pf_cnv.evertedscan import Pair, call_junctions, write_tsv
+    js = call_junctions([Pair(1000 + i * 10, 20000 + i * 10, 60) for i in range(30)]
+                        + [Pair(80000 + i * 10, 95000 + i * 10, 60) for i in range(30)],
+                        sample="S", chrom="c1", block=(0, 999999), block_source="t",
+                        blacklist={}, min_pairs=5, min_span=1000, anchor_tol=500, max_spread=2000)
+    out = tmp_path / "o.tsv"
+    write_tsv(js, out, "uniform")
+    body = [ln.split("\t") for ln in out.read_text().strip().split("\n")]
+    i = body[0].index("n_novel_in_sample")
+    assert {r[i] for r in body[1:]} == {"2"}
+
+
+def test_load_genes_reads_veupathdb_feature_types(tmp_path):
+    """VEuPathDB writes protein_coding_gene, not `gene` -- matching only `gene` annotates nothing."""
+    f = tmp_path / "t.gff"
+    f.write_text("##gff-version 3\n"
+                 "c1\tdb\tprotein_coding_gene\t100\t200\t.\t+\t.\tID=G1;description=rifin\n"
+                 "c1\tdb\tmRNA\t100\t200\t.\t+\t.\tID=G1.1\n"
+                 "c1\tdb\tncRNA_gene\t300\t400\t.\t+\t.\tID=G2;description=RUF6\n")
+    g = load_genes(str(f))
+    assert [x[2] for x in g["c1"]] == ["G1", "G2"]
+    assert g["c1"][0][3] == "rifin"
+    assert load_genes(None) == {}

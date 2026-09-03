@@ -199,3 +199,39 @@ def test_the_neighbouring_break_is_genuinely_rejected_not_merely_untied():
     for bs in (2000, 1000, 500):
         end, _r, _c, _s = choose_extent(KH02Bam(), "Pf3D7_07_v3", ANCHOR, 50.0, bin_size=bs)
         assert end == 1118221, f"bin_size={bs} drifted to {end}"
+
+
+# --------------------------------------------------------------------------- #
+# threshold calibration (2204 samples, 107 known carriers -- run A)
+# --------------------------------------------------------------------------- #
+def test_minimal_call_needs_more_than_one_tare1_read():
+    """`tare1 >= 1` was far too lenient: 774 of 2097 non-carriers carry >=1 TARE1 read, so a call
+    resting on TARE1 alone must clear a real bar. The 19 known minimal-duplication carriers have
+    3,6,6,13,15,17,54..194 reads, so 3 keeps every one of them."""
+    # 2 reads: below the bar, and nothing measurably duplicated -> not a call
+    present, _t, status, _r = classify(0.02, 0.0, 0, tare1=2, chr07_del_ratio=1.0)
+    assert not present
+    # and it must say WHY -- "below the bar" is different from "no mechanism", since these are the
+    # samples a recalibration would move
+    assert "below the 3-read bar" in status
+    # 3 reads: the calibrated floor -- the weakest known carrier
+    present, rtype, _s, _r = classify(0.02, 0.0, 0, tare1=3, chr07_del_ratio=1.0)
+    assert present and rtype.endswith("(minimal duplication)")
+
+
+def test_the_tare1_bar_does_not_gate_a_measurable_duplication():
+    # 87 of the 107 known carriers are carried by the chr07 duplication; 5 have ZERO TARE1 and 4 of
+    # those were still correctly called. TARE1 must stay decoration on that path.
+    present, rtype, _s, region = classify(0.02, 2.2, 1116355, tare1=0, chr07_del_ratio=2.2)
+    assert present and rtype == "Chromosome 5/7 recombination"
+    assert "no TARE1 cap seen" in region
+
+
+def test_chr05_gate_admits_a_fully_deleted_arm():
+    # ratio EXACTLY 0.0 is the commonest carrier value; a falsy-zero bug in analysis code once hid
+    # 33 of 107 carriers, so pin the boundary behaviour here.
+    for r in (0.0, 0.05, 0.10):
+        present, _t, _s, _r = classify(r, 2.0, 1116355, tare1=5, chr07_del_ratio=2.0)
+        assert present, f"chr05 ratio {r} must pass the gate"
+    present, _t, _s, _r = classify(0.11, 2.0, 1116355, tare1=5, chr07_del_ratio=2.0)
+    assert not present, "0.11 is above the calibrated del_frac 0.10"

@@ -265,7 +265,7 @@ def sample_dispersion(lr: np.ndarray, cols=None) -> np.ndarray:
 
 
 def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n: int,
-                      neutral: "np.ndarray | None" = None):
+                      neutral: "np.ndarray | None" = None, neutral_floor: int = 10):
     """Boolean mask of samples clean enough to define the null, within one group.
 
     Absolute threshold first so the same setting means the same thing across cohorts;
@@ -278,10 +278,22 @@ def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n:
     where 21 carried the same duplication built 70% of its "reference" set from carriers. Where the
     caller can say which samples are neutral, intersecting is strictly better.
 
-    It is a PREFERENCE, not a filter. If the intersection cannot supply `want` samples the mask
-    falls back to dispersion alone, because a starved null is the worse failure -- on a 24-sample
-    sWGA set an over-inclusive reference set drove all three known CRT positives to z=0.00, and an
-    under-sized one fails the same way from the other direction.
+    It is a PREFERENCE, not a filter -- but the fallback has a FLOOR. Requiring the neutral
+    intersection to supply the full `want` was wrong, and the 2204-sample run shows why: hrp3
+    carriers self-segregated into a 94-sample cluster that was 78% carriers with only 17 neutrals.
+    17 < want (ref_min_n 50), so selection fell back to dispersion alone, took 89 of 94 samples --
+    carriers included, since carriers are not noisy -- and the carriers' own chr11 duplication
+    BECAME the baseline: their z median was 0.21 against 8.8 under a cleaner clustering, and only 19
+    of 104 Pattern-1 carriers reached z>=4.
+
+    The counterfactual is in the same run: cohort19 was equally carrier-dominated (76%) but its
+    reference set was only 5 samples, effectively its neutrals, and its carriers scored z median
+    6.53. A SMALL CLEAN null beats a large contaminated one.
+
+    So neutrals are used whenever they can supply `neutral_floor` (default 10), even when that is
+    fewer than `want`; only below the floor does it fall back to dispersion. The floor still guards
+    the original failure -- a 24-sample sWGA set whose over-inclusive reference drove all three known
+    CRT positives to z=0.00 -- because a handful of samples is a worse null than a noisy one.
     """
     n = len(disp)
     ref = disp <= max_disp
@@ -298,7 +310,7 @@ def reference_samples(disp: np.ndarray, max_disp: float, min_frac: float, min_n:
         ref = disp <= np.sort(disp)[want - 1]
     if neutral is not None:
         clean = ref & neutral
-        if clean.sum() >= want:
+        if clean.sum() >= min(want, max(neutral_floor, 2)):
             return clean
     return ref
 
@@ -1182,6 +1194,12 @@ def main(argv: list[str] | None = None) -> int:
                         "21 carriers built 70%% of its reference set from them). Preference, not "
                         "filter -- a group whose neutrals cannot supply --ref-min-n falls back to "
                         "dispersion alone rather than starving the null. Same list gCNV trains on.")
+    p.add_argument("--ref-neutral-floor", type=int, default=10,
+                   help="minimum known-neutral samples for the null to be built from neutrals ONLY, "
+                        "even when that is fewer than --ref-min-n. A small clean null beats a large "
+                        "contaminated one: on the 2204-sample run a 94-sample cluster that was 78%% "
+                        "hrp3 carriers took 89 references and drove its carriers' chr11 z to 0.21, "
+                        "while a 21-sample cluster with a 5-sample reference set scored 6.53.")
     p.add_argument("--extra-regions",
                    help="assets/extra_regions.tsv -- ADD-ON loci scored by covscan but absent from "
                         "call_regions.tsv, each also scored as a footprint over its own span. Rows "
@@ -1689,7 +1707,8 @@ def main(argv: list[str] | None = None) -> int:
         sub = lr[gi]
         d = sample_dispersion(sub, ctrl_all)
         neu_g = neutral_mask[gi] if neutral_mask is not None else None
-        r = reference_samples(d, args.ref_max_disp, args.ref_min_frac, args.ref_min_n, neu_g)
+        r = reference_samples(d, args.ref_max_disp, args.ref_min_frac, args.ref_min_n, neu_g,
+                              args.ref_neutral_floor)
         if neu_g is not None:
             print(f"covscan: group {g}: {int(neu_g.sum())}/{len(gi)} known-neutral; "
                   f"null uses {int(r.sum())} reference sample(s)"

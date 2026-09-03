@@ -60,6 +60,7 @@ process COVERAGE_CLUSTER {
 
     input:
     path regions
+    path exclude_regions, stageAs: 'exclude/*'
 
     output:
     path 'cohort_manifest.tsv', emit: manifest
@@ -67,9 +68,18 @@ process COVERAGE_CLUSTER {
     path 'cluster_centroids.tsv', emit: centroids
 
     script:
+    // Windows overlapping a KNOWN CNV locus are dropped before clustering. Clustering groups by
+    // library bias, but it runs on depth, and a complete deletion is ~8x larger there than any bias
+    // difference -- measured on the 2204-sample run, 4 windows (0.19% of the genome) explained 60.7%
+    // of one cluster's separation, so carriers self-segregated into a cluster with 8 neutrals and
+    // gCNV skipped it. Costs ~1% of the genome.
+    def excl = exclude_regions.name != 'NO_EXCLUDE.txt'
+        ? "--exclude-regions ${exclude_regions instanceof List ? exclude_regions.join(' ') : exclude_regions}"
+        : ''
+
     def k_arg = params.cluster_k ? "--k ${params.cluster_k}" : "--distance-threshold ${params.cluster_distance_threshold}"
     """
-    python -m pf_cnv.cluster --regions ${regions.join(' ')} \\
+    python -m pf_cnv.cluster --regions ${regions.join(' ')} ${excl} \\
         ${k_arg} --linkage ${params.cluster_linkage} \\
         --min-callable-frac ${params.cluster_min_callable_frac} \\
         --out cohort_manifest.tsv --out-profile cluster_profile.tsv \\

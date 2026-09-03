@@ -688,3 +688,43 @@ def test_del_reach_is_subtelomeric_only(gene, gs, ge, chrom_len, expect_reach):
     telo_dist = min(gs, chrom_len - ge)
     assert (telo_dist <= 150000) is expect_reach, (
         f"{gene} sits {telo_dist/1000:.0f} kb from the nearer contig end")
+
+
+# --------------------------------------------------------------------------- #
+# neutral floor: a small CLEAN null beats a large contaminated one
+# --------------------------------------------------------------------------- #
+def test_neutral_null_is_used_even_below_ref_min_n():
+    """Measured on the 2204-sample run: hrp3 carriers self-segregated into a 94-sample cluster that
+    was 78% carriers with 17 neutrals. Requiring the full `want` made selection fall back to
+    dispersion alone, take 89 of 94 (carriers are not noisy), and the carriers' own chr11
+    duplication became the baseline -- z median 0.21 vs 8.8 under a cleaner clustering, and only
+    19 of 104 Pattern-1 carriers reached z>=4. An equally carrier-dominated cluster whose reference
+    set was just 5 samples scored 6.53."""
+    import numpy as np
+    from pf_cnv.covscan import reference_samples
+    disp = np.full(94, 0.1)                 # every sample is clean by dispersion
+    neutral = np.zeros(94, dtype=bool); neutral[:17] = True
+    r = reference_samples(disp, 0.35, 0.25, 50, neutral, neutral_floor=10)
+    assert r.sum() == 17, "17 neutrals must be preferred over 89 dispersion-selected"
+    # r implies neutral: no sample is a reference without being neutral. NB `(r & neutral).all()`
+    # is the wrong predicate -- it asks about every POSITION, and positions outside both are False.
+    assert not bool((r & ~neutral).any()), "every reference must be neutral"
+
+
+def test_below_the_floor_it_still_falls_back():
+    """The floor guards the original failure -- a handful of references is a worse null than a
+    contaminated one (a 24-sample sWGA set with an over-inclusive reference drove all three known
+    CRT positives to z=0.00)."""
+    import numpy as np
+    from pf_cnv.covscan import reference_samples
+    disp = np.full(20, 0.1)
+    neutral = np.zeros(20, dtype=bool); neutral[:4] = True
+    r = reference_samples(disp, 0.35, 0.25, 50, neutral, neutral_floor=10)
+    assert r.sum() == 20, "4 neutrals is below the floor -> dispersion-only fallback"
+
+
+def test_no_neutral_list_is_unchanged_behaviour():
+    import numpy as np
+    from pf_cnv.covscan import reference_samples
+    disp = np.array([0.1, 0.1, 0.1, 0.5, 0.5])
+    assert list(reference_samples(disp, 0.35, 0.25, 2)) == [True, True, True, False, False]

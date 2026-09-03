@@ -7,6 +7,40 @@
  *       -> COLLATE_CALLS -> POSTPROCESS_CALLS (per sample).
  */
 
+// ------------------------------------------------------------------ thread clamp
+// Every GATK step below is a JVM tool, and the gcnvkernel ones additionally fork a Python
+// (Theano/numpy) CHILD. Both sides size their thread pools from the processors they can SEE,
+// which is the whole machine -- not `task.cpus` -- on a bare/conda run and under `docker`
+// without a cpu quota. So each concurrently-scheduled task quietly claimed ~nproc GC/JIT
+// threads plus ~nproc BLAS/OpenMP threads, and a full box of tasks drove the load average
+// into the hundreds while Nextflow still believed it was inside its cpu pool (the pool only
+// accounts for what a task REQUESTS). Clamp both sides to the task's allocation:
+//   * -XX:ActiveProcessorCount pins Runtime.availableProcessors(), which is what sizes the
+//     GC and JIT thread counts and ForkJoinPool.commonPool -- see gatkJavaOpts().
+//   * the env vars below pin whichever BLAS numpy was linked against (MKL in the broad
+//     image, OpenBLAS in the conda env) plus numexpr/Accelerate; OMP_THREAD_LIMIT is the
+//     hard ceiling no nested parallel region can exceed, and *_DYNAMIC=FALSE stops the
+//     runtime re-expanding a team it was told to shrink.
+// conf/base.config adds a real cgroup cpu quota on top of this for docker/podman.
+def gatkThreadClamp(cpus) {
+    [ "export OMP_NUM_THREADS=${cpus} OMP_THREAD_LIMIT=${cpus} OMP_DYNAMIC=FALSE",
+      "export MKL_NUM_THREADS=${cpus} MKL_DYNAMIC=FALSE OPENBLAS_NUM_THREADS=${cpus}",
+      "export NUMEXPR_NUM_THREADS=${cpus} NUMEXPR_MAX_THREADS=${cpus} VECLIB_MAXIMUM_THREADS=${cpus}",
+    ].join('\n    ')
+}
+
+// JVM options common to every GATK call: the heap the caller sized, plus the processor pin.
+// Measured in the broad image on an 18-core box: unpinned the JVM ergonomically picks G1 with
+// ParallelGCThreads=14, ConcGCThreads=4 and CICompilerCount=12 -- ~30 threads per JVM, times
+// however many tasks are in flight. Pinned to 6 it is 6/2/3; pinned to 1 the JVM also switches
+// G1 -> SerialGC (ParallelGCThreads=0, CICompilerCount=2), which only affects the cpus=1 steps
+// (PreprocessIntervals, AnnotateIntervals, and Postprocess -- whose JVM side is a thin wrapper
+// around the Python child anyway). cpus=2 keeps G1, so COLLECT_READ_COUNTS/FILTER_INTERVALS are
+// unchanged apart from a right-sized GC thread count.
+def gatkJavaOpts(xmx, cpus) {
+    "-Xmx${xmx}m -XX:ActiveProcessorCount=${cpus}"
+}
+
 // ------------------------------------------------------------------ stage 01
 
 process BUILD_GCNV_AUX {
@@ -73,7 +107,7 @@ process PREPROCESS_INTERVALS {
     // Exclusion happens before binning, so no bin straddles an excluded boundary.
     def xl_flags = ([exclude_beds].flatten()).collect { "--exclude-intervals ${it}" }.join(' ')
     """
-    gatk PreprocessIntervals --java-options "-Xmx${xmx}m" \\
+    gatk PreprocessIntervals --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
         --reference ${ref} \\
         --intervals ${intervals_of_interest} \\
         ${xl_flags} \\
@@ -100,7 +134,7 @@ process ANNOTATE_INTERVALS {
     script:
     def xmx = task.memory.toMega().intValue() - 512
     """
-    gatk AnnotateIntervals --java-options "-Xmx${xmx}m" \\
+    gatk AnnotateIntervals --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
         --reference ${ref} \\
         --intervals ${intervals} \\
         --interval-merging-rule OVERLAPPING_ONLY \\
@@ -138,7 +172,7 @@ process COLLECT_READ_COUNTS {
         in_bam=reheadered.bam
     fi
 
-    gatk CollectReadCounts --java-options "-Xmx${xmx}m" \\
+    gatk CollectReadCounts --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
         --intervals ${intervals} \\
         --input \$in_bam \\
         --format TSV \\
@@ -176,7 +210,7 @@ process FILTER_INTERVALS {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    gatk FilterIntervals --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    gatk FilterIntervals --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --intervals ${intervals} \\
         --annotated-intervals ${annotated} \\
         ${input_flags} \\
@@ -214,7 +248,10 @@ process DETERMINE_PLOIDY {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    THEANO_FLAGS="base_compiledir=tmp" gatk DetermineGermlineContigPloidy --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
+    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    ${gatkThreadClamp(task.cpus)}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk DetermineGermlineContigPloidy --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         ${input_flags} \\
         --intervals ${filtered} \\
         --contig-ploidy-priors ${priors} \\
@@ -249,10 +286,8 @@ process GERMLINE_CNV {
     # gCNV inference is Theano/ADVI (Python), not the JVM. Let its BLAS/OpenMP ops use the
     # cores this task was allocated (process_high). Speedup is modest and workload-dependent
     # -- COHORT mode with many samples / few intervals benefits most; measure before trusting.
-    export OMP_NUM_THREADS=${task.cpus}
-    export MKL_NUM_THREADS=${task.cpus}
-    export OPENBLAS_NUM_THREADS=${task.cpus}
-    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    ${gatkThreadClamp(task.cpus)}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --run-mode COHORT \\
         --contig-ploidy-calls ${ploidy_calls} \\
         --intervals ${filtered} \\
@@ -351,7 +386,10 @@ process DETERMINE_PLOIDY_CASE {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    THEANO_FLAGS="base_compiledir=tmp" gatk DetermineGermlineContigPloidy --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
+    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    ${gatkThreadClamp(task.cpus)}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk DetermineGermlineContigPloidy --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --model ${ploidy_model} \\
         ${input_flags} \\
         --output . \\
@@ -382,10 +420,8 @@ process GERMLINE_CNV_CASE {
     // come from the model; we pass only the calling + ADVI inference params (matched to COHORT).
     """
     mkdir -p tmp
-    export OMP_NUM_THREADS=${task.cpus}
-    export MKL_NUM_THREADS=${task.cpus}
-    export OPENBLAS_NUM_THREADS=${task.cpus}
-    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    ${gatkThreadClamp(task.cpus)}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --run-mode CASE \\
         --model ${gcnv_model} \\
         --contig-ploidy-calls ${ploidy_calls} \\
@@ -533,7 +569,10 @@ process POSTPROCESS_CALLS {
     def xmx = Math.min(task.memory.toMega().intValue().intdiv(2), 2048)
     """
     mkdir -p tmp
-    THEANO_FLAGS="base_compiledir=tmp" gatk PostprocessGermlineCNVCalls --java-options "-Xmx${xmx}m" --tmp-dir tmp \\
+    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
+    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    ${gatkThreadClamp(task.cpus)}
+    THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk PostprocessGermlineCNVCalls --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --calls-shard-path ${calls} \\
         --model-shard-path ${model} \\
         --contig-ploidy-calls ${ploidy_calls} \\

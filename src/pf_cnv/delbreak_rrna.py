@@ -208,10 +208,11 @@ def classify(
     tare1: int,
     *,
     anchor: int = CHR07_ANCHOR[1],
-    del_frac: float = 0.15,
+    del_frac: float = 0.10,
     dup_frac: float = 1.5,
     chr07_del_ratio: float | None = None,
     chr07_del_frac: float = 0.6,
+    min_tare1_reads: int = 3,
     subtelomere_covered: bool = True,
 ) -> tuple[bool, str, str, str]:
     """(present, type, call_status, breakpoint_region) from the measured pieces.
@@ -245,7 +246,7 @@ def classify(
         # library looks like, and the reciprocal 05+/07- has never been observed (cf. chr11del/
         # chr13dup, seen once in FCR3). Uncallable.
         return (False, "", "indeterminate (chr07 segment depleted, not a called pattern)", "")
-    if tare1 >= 1:
+    if tare1 >= min_tare1_reads:
         # chr05 arm gone + TARE1, but nothing measurably duplicated. This is a REAL call: the break
         # healed so close to the rRNA that the duplicated segment is shorter than a coverage bin
         # (the 1,091,789 break leaves 1.4 kb). TARE1 is highly specific to telomere healing, so it
@@ -259,6 +260,13 @@ def classify(
         return (True, "Chromosome 5/7 recombination (minimal duplication)", "called",
                 f"Pf3D7_07_v3 healed near the rRNA, TARE1 cap ({tare1} reads); "
                 f"duplicated segment too short to measure")
+    if tare1 >= 1:
+        # TARE1 present but under the calling bar. Distinguished from "no mechanism at all" on
+        # purpose: these are the samples a future recalibration would move, and reporting them as
+        # mechanism-free would hide that.
+        return (False, "",
+                f"indeterminate (chr05 depleted, TARE1 {tare1} read(s) below the "
+                f"{min_tare1_reads}-read bar, no measurable chr07 dup)", "")
     return (False, "", "indeterminate (chr05 depleted, no chr07 mechanism)", "")
 
 
@@ -269,10 +277,11 @@ def analyze(
     del_window=CHR05_DEL_WINDOW,
     anchor=CHR07_ANCHOR,
     bin_size: int = 2000,
-    del_frac: float = 0.15,
+    del_frac: float = 0.10,
     dup_frac: float = 1.5,
     min_covered_frac: float = 0.5,
     min_tare1: int = 2,
+    min_tare1_reads: int = 3,
     baseline_chrom: str | None = None,
     baseline_start: int = 0,
     baseline_end: int = 0,
@@ -320,7 +329,7 @@ def analyze(
     present, rtype, status, region = classify(
         del_ratio, dup_ratio, dup_end, tare1, anchor=apos,
         del_frac=del_frac, dup_frac=dup_frac, chr07_del_ratio=chr07_del_ratio,
-        subtelomere_covered=subtelo)
+        min_tare1_reads=min_tare1_reads, subtelomere_covered=subtelo)
 
     return RrnaResult(
         sample=sample, gene="chr05_chr07_rearrangement",
@@ -343,10 +352,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--chr07-anchor", default="Pf3D7_07_v3:1090384",
                    help="invariant left edge of the chr07 duplication (end of the A-type paralogy)")
     p.add_argument("--bin-size", type=int, default=2000)
-    p.add_argument("--del-frac", type=float, default=0.15)
+    p.add_argument("--del-frac", type=float, default=0.10,
+                   help="chr05 arm ratio at or below which the arm counts as lost. CALIBRATED on "
+                        "2204 samples incl. 107 known carriers: 0.10 admits ALL 107 while dropping "
+                        "29 non-carriers relative to 0.15 (80 -> 51), so the tightening is free.")
     p.add_argument("--dup-frac", type=float, default=1.5)
     p.add_argument("--min-covered-frac", type=float, default=0.5)
-    p.add_argument("--min-tare1", type=int, default=2)
+    p.add_argument("--min-tare1", type=int, default=2,
+                   help="TARE1 repeat UNITS required within one read for it to count (not a read "
+                        "count -- see --min-tare1-reads)")
+    p.add_argument("--min-tare1-reads", type=int, default=3,
+                   help="TARE1-carrying READS required to call the minimal-duplication case, where "
+                        "nothing is measurably duplicated and TARE1 is the whole mechanism. 1 is far "
+                        "too lenient: on 2204 samples 774 non-carriers have >=1 read. CALIBRATED at "
+                        "3 -- the 19 known minimal-duplication carriers have 3,6,6,13,15,17,54..194, "
+                        "so >=3 keeps ALL of them while dropping 7 of 21 unverified TARE1-only "
+                        "candidates. Irrelevant to calls a measurable chr07 duplication carries.")
     p.add_argument("--scan-to", type=int, default=None,
                    help="right limit of the FALLBACK free scan (default: catalogued breaks only). "
                         "Set e.g. 1125415 (the end of PF3D7_0726400) to admit an uncatalogued "
@@ -366,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         anchor=_region(args.chr07_anchor),
         bin_size=args.bin_size, del_frac=args.del_frac, dup_frac=args.dup_frac,
         min_covered_frac=args.min_covered_frac, min_tare1=args.min_tare1,
+        min_tare1_reads=args.min_tare1_reads,
         scan_to=args.scan_to,
     )
     row = asdict(res)
