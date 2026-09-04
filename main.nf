@@ -146,42 +146,6 @@ workflow {
     ch_delbreak = channel.value(file("${projectDir}/etc/NO_DB.txt"))
     ch_delbreak_rrna = channel.value(file("${projectDir}/etc/NO_DB_RRNA.txt"))
 
-    // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
-    if (run_integrate) {
-        def no_prep = file("${projectDir}/etc/NO_PREP.txt")
-        DELBREAK(ch_bams, file(params.call_regions_fnp),
-                 params.delbreak_prep_manifest_fnp
-                     ? file(params.delbreak_prep_manifest_fnp, checkIfExists: true) : no_prep)
-        ch_delbreak = DELBREAK.out.delbreak.collect()
-        // Fold the per-sample files into one cohort TSV and PUBLISH it. The per-sample outputs are
-        // otherwise integrate-only and never leave work/, which makes the deletion evidence the one
-        // line that cannot be replayed from a published results dir (every other line -- gCNV
-        // segments + dCR, faceaway, naivecov, hetblock sites, amplicon scores -- already is).
-        COLLATE_DELBREAK('delbreak.tsv', ch_delbreak)
-
-        // Re-score the chr11 mechanism against a same-prep reference. The per-sample step compares
-        // a duplication window to a local baseline, which is threshold-fragile across libraries of
-        // different depth: HB3-02 (a known hrp3 deletion) scored 1.445 against a 1.5 cut and was
-        // left indeterminate. Only promotes indeterminates, so it is safe to run unconditionally;
-        // with no manifest, or fewer than 3 scorable intact samples in a group, it passes through.
-        if (params.run_delbreak_cohort.toString().toBoolean()) {
-            DELBREAK_COHORT(ch_delbreak, ch_cohorting)
-            ch_delbreak = DELBREAK_COHORT.out.delbreak
-        }
-
-        // chr05/chr07 A-type rRNA rearrangement (05-/07++) -- the counterpart of DELBREAK's
-        // chr11/chr13 S-type work, and the only line that calls it. Unlike the hrp loci this one
-        // resolves the duplication's extent per sample, because only its LEFT edge is fixed.
-        if (params.run_delbreak_rrna.toString().toBoolean()) {
-            DELBREAK_RRNA(ch_bams)
-            ch_delbreak_rrna = DELBREAK_RRNA.out.rrna.map { _s, f -> f }.collect()
-            // published for the same reason as delbreak.tsv: the per-sample files are otherwise
-            // integrate-only and never leave work/, which would make this the one evidence line
-            // that cannot be replayed from a results dir.
-            COLLATE_DELBREAK_RRNA('delbreak_rrna.tsv', ch_delbreak_rrna)
-        }
-    }
-
     // Coverage-scan evidence line. Independent of gCNV: it builds its own null from the coverage
     // alone, so it needs no trained model and no CNV-negative sample list. Runs its own 500 bp
     // mosdepth pass rather than sharing the clustering windows (different resolution needs).
@@ -215,14 +179,64 @@ workflow {
                        : file("${projectDir}/etc/NO_BLACKLIST.txt"),
                    ch_cohorting, params.genome_fnp)
         // covscan classifies coverage UNIFORMITY from shape (lag-1 autocorrelation), so the label
-        // that gates Delly is derived, not supplied. It names a phenotype, not a protocol. An explicit --delbreak_prep_manifest_fnp still
-        // takes precedence for delbreak.
+        // that gates Delly and relaxes delbreak's chr11 threshold is derived, not supplied. It
+        // names a phenotype, not a protocol -- hybrid capture or a degraded library look the same
+        // to it, and the same coverage damage is what flattens the chr11 ratio either way. An
+        // explicit --delbreak_prep_manifest_fnp still takes precedence for delbreak (below).
         ch_prep = COVSCAN_WF.out.covclass
         ch_covscan_loci = COVSCAN_WF.out.loci
         ch_block_beds = ch_block_beds.mix(COVSCAN_WF.out.blocks, COVSCAN_WF.out.discovery_blocks)
         // per-sample coverage_class (uniform | swga_like) -- the sWGA gate for everted discovery
         ch_covscan_samples = COVSCAN_WF.out.samples
         ch_cov_regions = COVSCAN_WF.out.regions
+    }
+
+    // hrp2/hrp3 deletion breakpoint classifier (coverage-pattern + TARE1) -- feeds integrate.
+    //
+    // Placed AFTER covscan so it can consume `ch_prep`, covscan's DERIVED prep label. delbreak's
+    // chr11 duplication threshold has to relax on sWGA-like coverage (matched strain pairs: chr11
+    // 1.737 -> 0.82, under the 1.5 WGS cut), and covscan already measures that from coverage shape
+    // and writes covscan_coverage_class.tsv in exactly --prep-manifest's format. Wiring it only to
+    // Delly meant an all-sWGA cohort silently kept the WGS threshold unless someone hand-wrote a
+    // manifest: on IMMERSE Uganda (374/374 classified swga_like) that left 9 of 10 clonal hrp3
+    // deletions -- chr13 window at 0.000, covscan cn 0.13-0.16 -- as `indeterminate_no_mechanism`.
+    if (run_integrate) {
+        // Prep label, in precedence order: an explicitly supplied manifest, else covscan's derived
+        // coverage_class ("swga_like" matches the default --swga-prep-pattern by design), else the
+        // NO_PREP sentinel, which keeps the WGS threshold for every sample. `ch_prep` is a value
+        // channel (covscan's inputs all are), so it fans out across the per-sample DELBREAK.
+        DELBREAK(ch_bams, file(params.call_regions_fnp),
+                 params.delbreak_prep_manifest_fnp
+                     ? channel.value(file(params.delbreak_prep_manifest_fnp, checkIfExists: true))
+                     : ch_prep)
+        ch_delbreak = DELBREAK.out.delbreak.collect()
+        // Fold the per-sample files into one cohort TSV and PUBLISH it. The per-sample outputs are
+        // otherwise integrate-only and never leave work/, which makes the deletion evidence the one
+        // line that cannot be replayed from a published results dir (every other line -- gCNV
+        // segments + dCR, faceaway, naivecov, hetblock sites, amplicon scores -- already is).
+        COLLATE_DELBREAK('delbreak.tsv', ch_delbreak)
+
+        // Re-score the chr11 mechanism against a same-prep reference. The per-sample step compares
+        // a duplication window to a local baseline, which is threshold-fragile across libraries of
+        // different depth: HB3-02 (a known hrp3 deletion) scored 1.445 against a 1.5 cut and was
+        // left indeterminate. Only promotes indeterminates, so it is safe to run unconditionally;
+        // with no manifest, or fewer than 3 scorable intact samples in a group, it passes through.
+        if (params.run_delbreak_cohort.toString().toBoolean()) {
+            DELBREAK_COHORT(ch_delbreak, ch_cohorting)
+            ch_delbreak = DELBREAK_COHORT.out.delbreak
+        }
+
+        // chr05/chr07 A-type rRNA rearrangement (05-/07++) -- the counterpart of DELBREAK's
+        // chr11/chr13 S-type work, and the only line that calls it. Unlike the hrp loci this one
+        // resolves the duplication's extent per sample, because only its LEFT edge is fixed.
+        if (params.run_delbreak_rrna.toString().toBoolean()) {
+            DELBREAK_RRNA(ch_bams)
+            ch_delbreak_rrna = DELBREAK_RRNA.out.rrna.map { _s, f -> f }.collect()
+            // published for the same reason as delbreak.tsv: the per-sample files are otherwise
+            // integrate-only and never leave work/, which would make this the one evidence line
+            // that cannot be replayed from a results dir.
+            COLLATE_DELBREAK_RRNA('delbreak_rrna.tsv', ch_delbreak_rrna)
+        }
     }
 
     // Breakpoint (faceaway) evidence -- needs no reference genome.
