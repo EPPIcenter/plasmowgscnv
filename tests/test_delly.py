@@ -170,3 +170,22 @@ def test_collate_recurrence_flags_shared_breakend(tmp_path):
     assert any("Pf3D7_11_v3" in ln for ln in rec[1:])
     cohort = open(ns.out_summary).read()
     assert "A" in cohort and "B" in cohort
+
+
+def test_a_translocation_mate_position_comes_from_POS2_not_END(tmp_path):
+    """For an intra-chromosomal event END is the far breakpoint, but for a BND Delly emits
+    END = POS+1 and carries the mate coordinate in POS2. Reading END would report the right mate
+    CHROMOSOME with the local POSITION -- a translocation silently landing in the wrong place, and
+    undetectable by eye because the value is plausible."""
+    vcf = (
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chrA\t100\tBND0\tT\t[chrB:5000[T\t60\tPASS\t"
+        "SVTYPE=BND;END=101;CHR2=chrB;POS2=5000;PE=9;MAPQ=60;CT=5to5\n"
+        "chrA\t200\tDEL0\tT\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=900;CHR2=chrA;PE=9;MAPQ=60;CT=3to5\n"
+    )
+    events = parse_vcf(_write(tmp_path / "bnd.vcf", vcf))
+    bnd = next(e for e in events if e.svtype == "BND")
+    dele = next(e for e in events if e.svtype == "DEL")
+    assert (bnd.chr2, bnd.end) == ("chrB", 5000), "BND mate must be POS2, not END"
+    assert dele.end == 900, "an intra-chromosomal event still uses END"

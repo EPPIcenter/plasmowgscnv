@@ -136,7 +136,12 @@ def parse_vcf(path: str | Path) -> list[Event]:
                 chrom=chrom,
                 pos=int(pos) if pos.isdigit() else 0,
                 chr2=info.get("CHR2", chrom),
-                end=_int(info, "END", 0),
+                # For an INTRA-chromosomal event END is the far breakpoint, but for a BND Delly sets
+                # END = POS+1 (the first breakend is a point) and carries the MATE coordinate in
+                # POS2. Reading END for a BND therefore reports the mate chromosome with the local
+                # position -- which silently makes every translocation land at the wrong place.
+                # Prefer POS2 when present; fall back to END for the intra-chromosomal types.
+                end=_int(info, "POS2", 0) or _int(info, "END", 0),
                 ct=info.get("CT", "NA"),
                 filt=filt,
                 pe=_int(info, "PE", 0),
