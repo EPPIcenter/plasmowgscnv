@@ -234,3 +234,17 @@ def test_a_corroborated_tentative_is_lifted_but_never_decided():
                               delbreak_rrna=ind, covscan=cs)))
     assert row["final_call"] == "rearrangement_tentative", "corroboration must not decide"
     assert row["confidence"] == "moderate", "but it should lift"
+
+
+def test_a_duplication_without_a_tare1_cap_is_downgraded_not_withdrawn():
+    """TARE1 marks the healed end of the duplication, so a call without a cap rests on the coverage
+    shape alone -- which a degraded subtelomere imitates. Cap detection is imperfect and uncapped
+    carriers are real, so the call stands at lower confidence rather than being withdrawn."""
+    capped = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                                 delbreak_rrna=_rrna(tare1="20"))))
+    bare = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                               delbreak_rrna=_rrna(tare1="0"))))
+    assert capped["confidence"] == "high" and capped["concordance_class"] == "rearrangement_duplication"
+    assert bare["final_call"] == "rearrangement", "still a call -- uncapped carriers are real"
+    assert bare["confidence"] == "moderate"
+    assert bare["concordance_class"] == "rearrangement_duplication_no_cap"

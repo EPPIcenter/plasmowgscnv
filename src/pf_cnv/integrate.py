@@ -483,10 +483,17 @@ def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None =
     uncallable = str(rr.get("call_status", "")).startswith("uncallable")
     tare1_only = rr["type"] in _TARE1_ONLY_RRNA_TYPES
 
+    tare1_n = int(rr["tare1_reads"]) if str(rr.get("tare1_reads", "")).isdigit() else 0
     if confirmed:
         cls = "rearrangement_minimal_dup" if tare1_only else "rearrangement_duplication"
         final = "rearrangement"
         conf = "moderate" if tare1_only else "high"
+        # TARE1 marks the healed end of the duplication, so a call without a cap rests on the
+        # coverage shape alone -- which a degraded subtelomere can imitate, and uncapped calls do
+        # skew noisy. But cap detection is imperfect (sWGA in particular loses it) and uncapped
+        # carriers are real, so this downgrades rather than withdraws.
+        if not tare1_only and tare1_n == 0:
+            cls, conf = "rearrangement_duplication_no_cap", "moderate"
     elif uncallable:
         cls, final, conf = "uncallable_provenance", "no_call", "low"
     elif indeterminate:
