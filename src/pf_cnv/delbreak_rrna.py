@@ -294,7 +294,24 @@ def analyze(
     with pysam.AlignmentFile(bam, "rb") as sf:
         refs = set(sf.references)
         if dchrom not in refs or achrom not in refs:
-            raise SystemExit(f"delbreak_rrna: {bam} lacks {dchrom}/{achrom} in its header")
+            # A BAM whose header lacks these contigs is a property of THAT SAMPLE's alignment
+            # (a different reference build, a hard-filtered BAM), and it fails the same way every
+            # time -- so raising here would kill an entire cohort run for one sample, and a retry
+            # would only burn attempts. Report it as an explicit uncallable row instead: the
+            # module already has that concept for a BAM whose subtelomere was stripped, and this
+            # is the stronger form of the same thing. The row still reaches calls.tsv, so the
+            # sample reads as "could not be assessed", never as a confident negative.
+            missing = ", ".join(sorted({dchrom, achrom} - refs))
+            return RrnaResult(
+                sample=sample, gene="chr05_chr07_rearrangement",
+                rearrangement_present=False, rearrangement_type="",
+                chr05_del_ratio=0.0, chr05_covered_frac=0.0,
+                chr07_dup_ratio=0.0, chr07_del_ratio=0.0, chr07_covered_frac=0.0,
+                chr07_dup_start=0, chr07_dup_end=0, chr07_extent_source="none",
+                tare1_reads=0, subtelomere_covered=False,
+                call_status="uncallable (contigs absent from BAM header)",
+                breakpoint_region=f"{missing} not in this BAM's header",
+            )
         # Baseline from a unique, retained window on the SAME chromosome as the deletion, so a
         # per-chromosome depth difference cannot masquerade as a deletion. Defaults to a
         # centromere-proximal span on chr05 well clear of both MDR1 and the rearrangement.

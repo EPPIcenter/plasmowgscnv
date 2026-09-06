@@ -35,4 +35,4 @@ dependencies:
       # moved: a develop commit changed read_ad_table()'s return type and broke pf_cnv.fws at
       # runtime. Bump this and pyproject.toml TOGETHER, and run tests/test_fws*.py against the new
       # tag before bumping -- those tests are what caught it.
-      - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.2.3"
+      - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.3.0"

@@ -1,7 +1,7 @@
 """Amplicon-region scoring -- rank candidate amplicon structures per target gene by coverage.
 
 For each sample and target gene, score every curated candidate amplicon (a breakpoint-defined span
-from ``breakpoints_tandem.tsv``, use=1) by how much of the span is elevated over a flanking Core
+from ``breakpoints_tandem.onebased.tsv``, use=1) by how much of the span is elevated over a flanking Core
 control on the same contig. The PRIMARY score is the ELEVATION FRACTION -- the fraction of the span's
 dCR bins above ``elevation_ratio`` x control -- because "how much of the candidate is elevated"
 distinguishes structures (a 100%-elevated span is a better fit than an 80%-elevated one). The median

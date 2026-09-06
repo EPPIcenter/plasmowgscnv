@@ -38,7 +38,7 @@ under conda but the container is the reliable path — see RUNNING_ON_SERVER.md 
 | trusted biallelic-SNP BED | `--het_trusted_sites_fnp` | Fws, hetblock (curated-panel mode) |
 | output directory | `--outdir` | all |
 
-`call_regions.tsv`, the region-class BED, and the curated breakpoints ship in `assets/` and are the
+`call_regions.onebased.tsv`, the region-class BED, and the curated breakpoints ship in `assets/` and are the
 defaults. Run only a subset of a messy BAM directory with `--sample_subset_fnp samples.txt` (1-column;
 each line reduced to the token before the first `.`).
 

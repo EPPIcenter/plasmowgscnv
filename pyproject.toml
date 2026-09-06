@@ -23,7 +23,7 @@ dependencies = [
     # AlleleDepths object, so `ref, alt = parse_ad_table(...)` in fws.py raised at RUNTIME -- and
     # because Fws gates hetblock's monoclonality, a run would quietly lose het evidence rather than
     # fail loudly. Keep this in lockstep with envs/pf_cnv.yml.
-    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.2.3",
+    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.3.0",
 ]
 
 [project.optional-dependencies]

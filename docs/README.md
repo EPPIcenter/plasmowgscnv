@@ -97,6 +97,53 @@ support (PE ≥ `delly_min_pe`)** — the split read (a precisely assembled junc
 discriminator, because the sWGA phantom DUP/INV floods carried `SR=0`. This collapses a clean
 isolate's ~650 PASS events to ~15 trusted, per the same skepticism the truth table encodes.
 
+### What Delly is worth in practice (measured, 2,204 samples)
+
+Delly was run cohort-wide with `--delly_svtype BND` to test whether it could see the **non-tandem
+MDR1 duplication** — the 13−/5++ hrp3 mechanism copies chr05 ~952,668–979,203 onto chr13, and that
+block *contains* MDR1, so the extra copy has **no tandem junction** and everted-pair evidence
+(`faceaway`) is structurally blind to it. The result decides where Delly belongs:
+
+| junction | sequence at the junction | delbreak carriers | Delly finds | overlap |
+|---|---|---|---|---|
+| **chr05→chr13 (MDR1 transposition)** | **unique both sides** | 27 | 15 | **14 (93%)** |
+| chr11↔chr13 (S-type rRNA, hrp3 13−/11++) | paralogous | 174 | 43 | 14 (8% of carriers) |
+| chr05↔chr07 (A-type rRNA, 05−/07++) | paralogous | 107 | 46 | **0** |
+
+**Delly independently confirms the MDR1 transposition and is not needed to call it.** The junction
+resolves to a single base (`Pf3D7_05_v3:979,210 ↔ Pf3D7_13_v3:2,835,593`, 0-based) at MAPQ 60 with
+PE 7–79, and 9 of the 10 externally-scoreable carriers are MalariaGEN Pf8 MDR1-positive. But
+`delbreak` already places the same junction from the hrp3 side, in every run, at no extra cost — and
+finds **more** carriers (27 vs 15), because it interrogates a known window rather than assembling a
+junction de novo. That evidence reaches the MDR1 call through the `DELBREAK_SIDECAR` in
+`pf_cnv.integrate` (evidence line `delbreak_chr5_transposition`), which lifted MDR1 recall against
+Pf8 from **45% to 56% with no false positives**. So Delly is corroboration for this mechanism, not
+the detector: **leave `--run_delly` off for routine MDR1 calling.**
+
+**Delly cannot see either rRNA-mediated rearrangement, and produces false junctions at both.** Where
+the junction sits inside a paralogous repeat, Delly cannot assign read pairs to the right copy: it
+misses the real event (0 of 107 known 05−/07++ carriers) and manufactures a recurrent artifact in
+samples that carry nothing. Note the artifact appears in the *cleanest* libraries — all 46 false
+chr05/chr07 carriers are `uniform` coverage class — because deep, well-behaved libraries are exactly
+the ones with enough mismapped reads to clear the trusted-event bar. `delbreak` / `delbreak_rrna`
+remain the only detectors for those loci.
+
+> **Rule of thumb:** a Delly BND is only trustworthy where **both** breakends sit in unique
+> sequence, and "unique" is the operative word — neither recurrence, MAPQ, nor repeat overlap
+> settles it on its own. A two-way paralogy yields high MAPQ and exactly one partner per breakend,
+> which is also what a real junction looks like. Check a candidate against an independent truth set
+> (the chr05/chr07 verdict above rests on 0/107 overlap with known carriers, not on where the
+> breakends sit) or on the number of *distinct partners* a breakend takes across the cohort — the
+> artifact hubs here reached 205.
+>
+> **Do not use repeat overlap as a filter.** A/AT/ATA microsatellite tracts are the recombination
+> substrate *Plasmodium actually uses* for transpositions and tandem duplications, so a real
+> junction is **expected** to sit in one — and a real junction inside a long low-complexity tract
+> also maps poorly, so low MAPQ is confounded in the same direction. With short reads the two
+> explanations are not separable in principle; a specific locus needs long reads or an assembly to
+> resolve. `delly_recurrent.tsv` is therefore a review list, not a blacklist, and it filters
+> nothing.
+
 ### Mixed-reference cohorts (the mitochondrion rename)
 
 Delly (like GATK gCNV and the het caller) requires every BAM `@SQ` contig to be present in

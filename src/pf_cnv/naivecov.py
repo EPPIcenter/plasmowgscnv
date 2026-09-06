@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     pr = sub.add_parser("profile", help="compute coverage ratios from mosdepth regions")
     pr.add_argument("--regions", nargs="+", required=True, help="mosdepth *.regions.bed.gz (dir/glob ok)")
     pr.add_argument("--manifest", help="cohort manifest (sample<TAB>cohort) for the within-cluster median")
-    pr.add_argument("--call-regions", help="call_regions.tsv; blocks must overlap a gene's call window to be called")
+    pr.add_argument("--call-regions", help="call_regions.onebased.tsv; blocks must overlap a gene's call window to be called")
     pr.add_argument("--dup-threshold", type=float, default=1.5)
     pr.add_argument("--del-threshold", type=float, default=0.5)
     pr.add_argument("--min-block-windows", type=int, default=3)

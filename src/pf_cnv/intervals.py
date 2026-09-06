@@ -1,4 +1,4 @@
-"""Build GATK gCNV auxiliary files from call_regions.tsv + the genome .fai.
+"""Build GATK gCNV auxiliary files from call_regions.onebased.tsv + the genome .fai.
 
 Two outputs (mirrors MalariaGEN's 01_intervals_of_interest.interval_list and
 03_contig_ploidy_priors.tsv), generated at runtime so nothing is hardcoded:

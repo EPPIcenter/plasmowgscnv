@@ -12,8 +12,8 @@ workflow COVSCAN_WF {
     regions_class_fnp // path
     control_bed       // path
     call_regions      // path
-    extra_regions     // path -- assets/extra_regions.tsv (NO_EXTRA_REGIONS.txt sentinel to skip)
-    footprints        // path -- breakpoints_tandem.tsv; REQUIRED for the per-locus table
+    extra_regions     // path -- assets/extra_regions.onebased.tsv (NO_EXTRA_REGIONS.txt sentinel to skip)
+    footprints        // path -- breakpoints_tandem.onebased.tsv; REQUIRED for the per-locus table
     neutral_samples   // path -- known CNV-negatives for the null (NO_NEUTRALS.txt sentinel to skip)
     paralogs          // path -- paralog_genes.bed (NO_PARALOGS.txt sentinel to skip)
     artifact_blacklist // path -- known-artifact loci (NO_BLACKLIST.txt sentinel to skip)

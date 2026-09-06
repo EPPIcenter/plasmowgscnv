@@ -21,7 +21,7 @@ workflow DELLY_SV {
     regions_class_fnp // path (Core/Subtelomeric/... classification -> non-Core exclude)
     genome_fnp        // path (reference FASTA; .fai derived)
     prep_manifest     // path (NO_PREP.txt sentinel when unlabelled)
-    call_regions      // path -- call_regions.tsv, so blocks can name their target locus
+    call_regions      // path -- call_regions.onebased.tsv, so blocks can name their target locus
 
     main:
     ch_orig_ref = Channel.value(tuple(
@@ -68,7 +68,11 @@ workflow DELLY_SV {
     // folded into the cohort delly_summary.tsv by DELLY_COLLATE, so they are not re-combined here.
     COLLATE_DELLY_SVS('delly_svs.tsv',             DELLY_SUMMARY.out.svs.map            { _s, f -> f }.collect())
     COLLATE_DELLY_TRANS('delly_translocations.tsv', DELLY_SUMMARY.out.translocations.map { _s, f -> f }.collect())
-    COLLATE_DELLY_EVENTS('delly_events.tsv',        DELLY_SUMMARY.out.events.map         { _s, f -> f }.collect())
+    // GZIPPED: this is the every-record audit trail, so it is by far the largest thing the line
+    // emits -- on a 2200-sample BND-only cohort it reached ~1 GB uncompressed, and an ALL-svtype
+    // run is bigger still. COLLATE_TSV gzips whenever the output name ends in `.gz`. The other
+    // delly tables stay plain: they are filtered down to trusted rows and are megabytes, not GB.
+    COLLATE_DELLY_EVENTS('delly_events.tsv.gz',     DELLY_SUMMARY.out.events.map         { _s, f -> f }.collect())
     COLLATE_DELLY_BLOCKS('delly_blocks.bed',        DELLY_SUMMARY.out.bed.map            { _s, f -> f }.collect())
 
     emit:

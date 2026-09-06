@@ -2,7 +2,7 @@
 """Build the het-artifact blacklist consumed by hetblock (params.het_artifact_blacklist_fnp).
 
 Whole-genome (NOT scoped to the current call windows) so that adding a new call region to
-call_regions.tsv needs no rebuild. Emits three assets:
+call_regions.onebased.tsv needs no rebuild. Emits three assets:
 
   assets/tandem_repeats.bed        -- INPUT, committed source: curated tandem-repeat mask (BED3).
   assets/paralog_genes.bed         -- OUTPUT: genes in known P. falciparum multigene / paralog

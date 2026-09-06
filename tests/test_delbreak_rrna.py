@@ -235,3 +235,33 @@ def test_chr05_gate_admits_a_fully_deleted_arm():
         assert present, f"chr05 ratio {r} must pass the gate"
     present, _t, _s, _r = classify(0.11, 2.0, 1116355, tare1=5, chr07_del_ratio=2.0)
     assert not present, "0.11 is above the calibrated del_frac 0.10"
+
+
+# --------------------------------------------------------------------------- #
+# per-sample data failures are REPORTED, never fatal
+# --------------------------------------------------------------------------- #
+def test_a_bam_missing_the_contigs_is_uncallable_not_a_crash():
+    """One sample aligned to a different reference must not kill a 2,000-sample run.
+
+    The failure is deterministic, so `errorStrategy = retry` would only burn attempts before taking
+    the run down -- the same shape as the Delly library-parameter failure. It reports instead, and
+    reports as UNCALLABLE so the sample never reads as a confident negative.
+    """
+    from pf_cnv.delbreak_rrna import analyze
+
+    class NoContigs:
+        references = ("Pf3D7_01_v3",)
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    import pf_cnv.delbreak_rrna as m
+    real = m.pysam.AlignmentFile
+    m.pysam.AlignmentFile = lambda *a, **k: NoContigs()
+    try:
+        res = analyze("x.bam", "S1")
+    finally:
+        m.pysam.AlignmentFile = real
+    assert res.sample == "S1" and res.rearrangement_present is False
+    assert res.call_status.startswith("uncallable")
+    assert "Pf3D7_05_v3" in res.breakpoint_region or "Pf3D7_07_v3" in res.breakpoint_region
+    assert res.subtelomere_covered is False

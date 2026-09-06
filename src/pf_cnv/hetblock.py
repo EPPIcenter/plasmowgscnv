@@ -987,7 +987,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--bam", required=True)
     p.add_argument("--ref", required=True, help="reference FASTA (indexed)")
     p.add_argument("--region", help="CHROM:START-END (1-based)")
-    p.add_argument("--call-regions", help="call_regions.tsv (use with --gene)")
+    p.add_argument("--call-regions", help="call_regions.onebased.tsv (use with --gene)")
     p.add_argument("--gene", help="gene row to look up in --call-regions")
     p.add_argument("--trusted-sites", help="OPTIONAL VCF/BED of trusted biallelic SNPs")
     p.add_argument("--blacklist", help="BED of known-artifact positions to hard-exclude")

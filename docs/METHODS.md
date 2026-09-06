@@ -40,15 +40,15 @@ These correct or confirm claims in the project brief against the actual files:
 | hrp3 | PF3D7_1372200 | Pf3D7_13_v3:2840727–2841703 |
 | K13 (kelch13) | PF3D7_1343700 | Pf3D7_13_v3:1724816–1726997 |
 
-`assets/call_regions.tsv` widens each gene's coverage window to the union of its curated
+`assets/call_regions.onebased.tsv` widens each gene's coverage window to the union of its curated
 breakpoint coordinates + 2 kb flank. **CRT is widened to 363968–442800** (brief directive: the
 divergence tract extends well distal of the gene; MalariaGEN's gene-only 402,385–406,341 is
 too narrow).
 
-**Genes without curated breakpoints.** A locus can be added to `assets/call_regions.tsv` with no
+**Genes without curated breakpoints.** A locus can be added to `assets/call_regions.onebased.tsv` with no
 entry in `breakpoints_{tandem,dtd}.tsv`: the coverage lines (gCNV, covscan's segment line,
 naivecov) and hetblock are
-driven entirely off `call_regions.tsv`, and the junction lines (faceaway, amplicon scoring) simply
+driven entirely off `call_regions.onebased.tsv`, and the junction lines (faceaway, amplicon scoring) simply
 contribute nothing for a gene they have no breakpoints for — `integrate` records `faceaway_call=0`
 and blank `amplicon_ef`, so the call rests on coverage ± het concordance (max confidence
 `moderate`; `high` needs a second independent line). **K13** is carried this way: with no
@@ -154,7 +154,7 @@ To calibrate a new locus: a normal run writes **`max_block_gap`** per (sample ×
 
 ### Add-on regions (`extra_regions_fnp`)
 
-`assets/extra_regions.tsv` uses the `call_regions.tsv` schema plus two optional columns —
+`assets/extra_regions.onebased.tsv` uses the `call_regions.onebased.tsv` schema plus two optional columns —
 `bridge_gap` (hetblock) and `lines`, a comma-separated opt-in naming which evidence lines consume
 the row (`hetblock`, `covscan`; blank = all). It is read by those lines and **nothing else**: a row
 here never becomes a call-regions locus — no gCNV interval, no naivecov footprint, no Fws exclusion,
@@ -200,6 +200,37 @@ sufficient* — the same zero arises from a real deletion, sWGA subtelomere drop
 positive mechanism signal (chr11-dup / chr5-junction / TARE1); a depleted window with no mechanism
 is uncallable, not a deletion.
 
+### The 13−5++ junction is also MDR1 evidence (`DELBREAK_SIDECAR`)
+
+The chr5 block that 13−5++ duplicates, `952,668–979,203`, **contains pfmdr1** (`957,890–962,149`).
+So the same delbreak junction that explains an hrp3 deletion also places the breakpoint for a
+**non-tandem MDR1 duplication** — an extra copy carried on chr13, with no tandem array at MDR1 and
+therefore nothing for `faceaway`'s everted pairs to see. `pf_cnv.integrate`'s `DELBREAK_SIDECAR`
+maps `MDR1 → (hrp3, "Chromosome 5 recombination")` and emits the evidence line
+`delbreak_chr5_transposition`, giving that junction a voice on the MDR1 row where it previously
+appeared only on hrp3's.
+
+It **lifts rather than decides**: coverage must already see the extra copy at MDR1 (`cov == 1`,
+class `coverage_only`), so a junction alone cannot manufacture a duplication out of another locus's
+evidence. The lifted class is `transposition_dup` at `moderate` confidence — not `high`, which the
+truth table reserves for two concordant *primary* lines. Measured on the 2,204-sample cohort:
+**17 MDR1 rows lift** from `amplification_tentative`/low, **13 of which are externally scoreable and
+all 13 are MalariaGEN Pf8 MDR1-positive (0 false positives)**, moving MDR1 confident recall against
+Pf8 from **45% → 56%**.
+
+**A tandem array and a transposition are independent and can co-occur** — 4 samples of 2,204 carry
+both — so `amplification_type` lists both rather than letting one overwrite the other, e.g.
+`PfMDR1_dup_28 + transposition from hrp3 (Chromosome 5 recombination)`.
+
+**Independently corroborated by Delly.** A cohort-wide `--delly_svtype BND` run resolves this exact
+junction to a single base (`Pf3D7_05_v3:979,210 ↔ Pf3D7_13_v3:2,835,593`, 0-based; MAPQ 60, PE 7–79)
+and **14 of its 15 carriers are delbreak carriers (93%)** — the two callers agree on a mechanism they
+detect by completely different means. Delly is **not required**: delbreak finds *more* carriers
+(27 vs 15) at no extra cost, because it interrogates a known window instead of assembling a junction
+de novo. This works for chr5↔chr13 precisely because **both breakends are in unique sequence**; the
+same Delly run is useless at the rRNA-mediated junctions (see `docs/README.md`, *What Delly is worth
+in practice*), which is why they stay delbreak's job.
+
 ### chr11 as sidecar evidence for hrp3 (`chr11dup`) — two independent lines
 
 The 13-11++ mechanism does two things: it deletes hrp3 on chr13 and it **duplicates** the chr11
@@ -226,7 +257,7 @@ presence supports the call, absence means nothing, since 81% of genuine carriers
 duplicates. HB3 sits at 40/382 — an existing delbreak validation strain doubling as a positive
 control.
 
-Wiring: `assets/het_extra_regions.tsv` adds the window `Pf3D7_11_v3:1,933,379–2,003,328` (mirroring
+Wiring: `assets/extra_regions.onebased.tsv` adds the window `Pf3D7_11_v3:1,933,379–2,003,328` (mirroring
 delbreak's `--chr11-dup-window`; all Core, core ends 2,003,328) as a **hetblock-only** region.
 `integrate.HET_SIDECAR` maps `hrp3 → chr11dup` and attaches the result to the **hrp3** row as
 `call_source` token `hetblock_chr11_divergence` — the sidecar never gets a row of its own. It

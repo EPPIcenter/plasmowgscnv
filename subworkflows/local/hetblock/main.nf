@@ -14,7 +14,7 @@ workflow HET_EVIDENCE {
 
     take:
     ch_bams          // channel: [ sample_id, bam, bai ]
-    call_regions_fnp // path to call_regions.tsv
+    call_regions_fnp // path to call_regions.onebased.tsv
     genome_fnp       // path to reference FASTA (with .fai beside it)
     ch_mono          // channel: [ sample_id, monoclonal, fws ] (monoclonality gate)
 
@@ -49,7 +49,7 @@ workflow HET_EVIDENCE {
         .splitCsv(header: true, sep: '\t')
         // `lines` is the shared asset's per-row opt-in (comma-separated consumer names). A row that
         // names consumers without naming hetblock is for covscan only -- e.g. a DELETED span, where
-        // there is no surviving second copy to be divergent from. call_regions.tsv has no such
+        // there is no surviving second copy to be divergent from. call_regions.onebased.tsv has no such
         // column, so its rows always pass.
         .filter { row -> !row.lines?.trim() ||
                          row.lines.split(',').collect { it.trim() }.contains('hetblock') }

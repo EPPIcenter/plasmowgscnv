@@ -61,7 +61,7 @@ def test_no_qualifying_block_reports_against_rather_than_silence():
 
 
 def test_sidecar_never_becomes_a_row_of_its_own():
-    # `genes` comes from call_regions.tsv, which does NOT contain the sidecar region
+    # `genes` comes from call_regions.onebased.tsv, which does NOT contain the sidecar region
     het = {("S", SIDECAR): _het([(1940000, 1990000, 40)])}
     rows = integrate({}, het, {}, {}, _indeterminate(), GENES, 0.025, 40)
     assert {r["gene"] for r in rows} == {"hrp3"}
@@ -248,3 +248,109 @@ def test_a_duplication_without_a_tare1_cap_is_downgraded_not_withdrawn():
     assert bare["final_call"] == "rearrangement", "still a call -- uncapped carriers are real"
     assert bare["confidence"] == "moderate"
     assert bare["concordance_class"] == "rearrangement_duplication_no_cap"
+
+
+# --------------------------------------------------------------------------- #
+# non-tandem transposition: MDR1 <- hrp3's "Chromosome 5 recombination"
+# --------------------------------------------------------------------------- #
+def _mdr1(cov_gt=1, region_dcr="1.98"):
+    """A coverage-supported MDR1 dup with NO tandem junction -- the coverage_only shape."""
+    return {("S", "MDR1"): {"gt": cov_gt, "call_type": "dup", "region_dcr": region_dcr,
+                            "coverage_method": "segment", "cov_start": 950000, "cov_end": 980000,
+                            "coverage_qc": "pass"}}
+
+
+def _hrp3_chr5():
+    return {("S", "hrp3"): {"deletion_present": True,
+                            "deletion_type": "Chromosome 5 recombination",
+                            "call_status": "called",
+                            "breakpoint_region": "Pf3D7_13_v3:2835587 -> Pf3D7_05_v3:979203"}}
+
+
+def test_a_placed_transposition_lifts_a_coverage_only_mdr1_dup():
+    """The moved chr05 block CONTAINS MDR1, so hrp3's junction is MDR1's breakpoint evidence.
+
+    Without it the row is coverage_only/tentative for want of a breakpoint line -- which was sitting
+    on the hrp3 row in the same run.
+    """
+    from pf_cnv.integrate import integrate
+    bare = next(r for r in integrate(_mdr1(), {}, {}, {}, {}, ["MDR1"], 0.025, 40))
+    lifted = next(r for r in integrate(_mdr1(), {}, {}, {}, _hrp3_chr5(), ["MDR1"], 0.025, 40))
+    assert bare["concordance_class"] == "coverage_only"
+    assert bare["final_call"] == "amplification_tentative" and bare["confidence"] == "low"
+    assert lifted["concordance_class"] == "transposition_dup"
+    assert lifted["final_call"] == "amplification" and lifted["confidence"] == "moderate"
+    assert "delbreak_chr5_transposition" in lifted["call_source"]
+
+
+def test_the_structure_is_named_not_folded_into_the_tandem_vocabulary():
+    from pf_cnv.integrate import integrate
+    r = next(iter(integrate(_mdr1(), {}, {}, {}, _hrp3_chr5(), ["MDR1"], 0.025, 40)))
+    assert "transposition" in r["amplification_type"] and "hrp3" in r["amplification_type"]
+
+
+def test_a_transposition_junction_never_calls_a_dup_on_its_own():
+    """It LIFTS, it does not DECIDE: the junction says the block moved, but with no elevation at
+    MDR1 there is nothing here to call -- otherwise one locus's evidence would create another's."""
+    from pf_cnv.integrate import integrate
+    r = next(iter(integrate(_mdr1(cov_gt=0, region_dcr="1.01"), {}, {}, {}, _hrp3_chr5(),
+                            ["MDR1"], 0.025, 40)))
+    assert not r["final_call"].startswith("amplification")
+
+
+def test_the_hrp3_row_must_carry_the_CONFIRMED_mechanism_not_just_depletion():
+    from pf_cnv.integrate import integrate
+    other = {("S", "hrp3"): {"deletion_present": True, "deletion_type": "Telomere healing",
+                             "call_status": "called", "breakpoint_region": ""}}
+    r = next(iter(integrate(_mdr1(), {}, {}, {}, other, ["MDR1"], 0.025, 40)))
+    assert r["concordance_class"] == "coverage_only", "a different mechanism moves no chr05 block"
+
+
+def test_the_evidence_line_is_emitted_as_zero_when_looked_for_and_absent():
+    """Contract: a line that was evaluated reports call=0, not silence -- so a reader can tell
+    'mechanism absent' from 'never checked'."""
+    from pf_cnv.integrate import integrate, evidence_rows
+    absent = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "", "call_status": "called",
+                              "breakpoint_region": ""}}
+    r = next(iter(integrate(_mdr1(), {}, {}, {}, absent, ["MDR1"], 0.025, 40)))
+    lines = {e["line"]: e for e in evidence_rows(r)}
+    assert lines["delbreak_chr5_transposition"]["call"] == 0
+    # and it is genuinely silent when delbreak never ran at all
+    r2 = next(iter(integrate(_mdr1(), {}, {}, {}, {}, ["MDR1"], 0.025, 40)))
+    assert "delbreak_chr5_transposition" not in {e["line"] for e in evidence_rows(r2)}
+
+
+def test_a_tandem_array_and_a_transposition_are_BOTH_reported():
+    """They are independent events found by different lines, and a sample can carry both -- so
+    neither may overwrite the other in amplification_type."""
+    from pf_cnv.integrate import integrate
+    gt = _mdr1()
+    gt[("S", "MDR1")].update({"coverage_method": "segment+amplicon",
+                              "amplicon_ef": "0.95",
+                              "amplicon_top_structure": "PfMDR1_dup_28"})
+    r = next(iter(integrate(gt, {}, {}, {}, _hrp3_chr5(), ["MDR1"], 0.025, 40)))
+    assert "PfMDR1_dup_28" in r["amplification_type"], "the tandem structure must survive"
+    assert "transposition" in r["amplification_type"], "and so must the transposition"
+
+
+def test_the_transposition_label_stands_alone_when_no_amplicon_was_scored():
+    from pf_cnv.integrate import integrate
+    r = next(iter(integrate(_mdr1(), {}, {}, {}, _hrp3_chr5(), ["MDR1"], 0.025, 40)))
+    assert r["amplification_type"] == "transposition from hrp3 (Chromosome 5 recombination)"
+
+
+def test_a_missing_tare1_cap_on_an_uneven_library_is_labelled_unobservable():
+    """sWGA destroys the TARE1 signal, so "no cap" there means the mechanism could not be SEEN --
+    a different statement from "the mechanism is absent". Confidence is the same; the class says
+    which, so a later recalibration knows which rows to revisit."""
+    from pf_cnv.integrate import integrate
+    cs_uni = {("S", "chr05_chr07_rearrangement"): {"coverage_class": "uniform"}}
+    cs_swga = {("S", "chr05_chr07_rearrangement"): {"coverage_class": "swga_like"}}
+    uni = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                              delbreak_rrna=_rrna(tare1="0"), covscan=cs_uni)))
+    swga = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
+                               delbreak_rrna=_rrna(tare1="0"), covscan=cs_swga)))
+    assert uni["concordance_class"] == "rearrangement_duplication_no_cap"
+    assert swga["concordance_class"] == "rearrangement_duplication_cap_unobservable"
+    assert uni["confidence"] == swga["confidence"] == "moderate"
+    assert uni["final_call"] == swga["final_call"] == "rearrangement"

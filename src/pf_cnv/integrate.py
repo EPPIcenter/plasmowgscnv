@@ -217,6 +217,7 @@ def load_covscan(spec) -> dict[tuple[str, str], dict]:
                     "z": r.get("z", ""),
                     "cn_est": r.get("cn_est", ""),
                     "footprint_id": r.get("footprint_id", ""),
+                    "coverage_class": r.get("coverage_class", ""),  # uniform | swga_like | unknown
                     "segment_call": r.get("segment_call", ""),   # dup/del/none
                     "segment_z": r.get("segment_z", ""),
                     "segment_start": r.get("segment_start", ""),
@@ -277,7 +278,7 @@ def covscan_usable(cs: dict | None, min_null_weight: float = 0.8) -> bool:
 
 
 def load_extra_regions(fn) -> tuple[list[str], dict[str, dict]]:
-    """assets/extra_regions.tsv -> (genes that emit a calls.tsv row, row metadata by gene).
+    """assets/extra_regions.onebased.tsv -> (genes that emit a calls.tsv row, row metadata by gene).
 
     `emit_call=1` is what promotes an add-on region to a first-class CALL. It is deliberately
     separate from `lines`: a region can supply evidence to another locus (chr11dup -> hrp3) without
@@ -348,12 +349,12 @@ _CONFIRMED_DEL_TYPES = {
     "Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing",
 }
 
-# A hetblock-only region (assets/het_extra_regions.tsv) whose divergence corroborates a call at a
+# A hetblock-only region (assets/extra_regions.onebased.tsv) whose divergence corroborates a call at a
 # DIFFERENT locus. hrp3 is deleted on chr13, but the 13-11++ mechanism duplicates a chr11 segment,
 # and when a cross has put a divergent chr11 opposite the chimera the two copies carry het SNPs.
-# The sidecar region is never a row of its own -- `genes` comes from call_regions.tsv, which does
+# The sidecar region is never a row of its own -- `genes` comes from call_regions.onebased.tsv, which does
 # not contain it -- so this map is the only thing that gives it a voice.
-# gene -> (sidecar region name in het_extra_regions.tsv, call_source / evidence-line token). The
+# gene -> (sidecar region name in extra_regions.onebased.tsv, call_source / evidence-line token). The
 # token travels WITH the mapping so calls.tsv and evidence.tsv cannot drift apart -- this file's
 # contract is that a call=1 evidence line always has a matching call_source token.
 # gene -> [(add-on region, call_source/evidence token), ...]. A LIST because one call can have
@@ -364,7 +365,7 @@ HET_SIDECAR = {
 }
 
 # The same add-on region, read by covscan instead of hetblock: pooled z over the duplicated span.
-# gene -> (region name in extra_regions.tsv, call_source / evidence-line token, direction expected).
+# gene -> (region name in extra_regions.onebased.tsv, call_source / evidence-line token, direction expected).
 #
 # Measured on the hrp cohort (1617) against the eLife Pattern-1 set, this is a CONFIRMATION line and
 # must never be wired as a calling one. It adds NO unique carriers over delbreak (4 covscan-only
@@ -383,6 +384,36 @@ COVSCAN_SIDECAR = {
     "chr05_chr07_rearrangement": [("chr05del", "covscan_chr05_depletion", "del"),
                                   ("chr07dup", "covscan_chr07_elevation", "dup")],
 }
+
+# A NON-TANDEM duplication: a segment excised from one chromosome and re-inserted on another. The
+# breakpoint is already placed -- by delbreak, on a DIFFERENT gene's row -- and this map is what
+# gives it a voice at the gene the moved segment actually contains.
+#
+# The 13-/5++ hrp3 mechanism copies chr05 ~952,668-979,203 onto chr13, and that block CONTAINS MDR1
+# (957,890-962,149). delbreak already detects it (it requires both a chr5 dup ratio and discordant
+# mates to chr5) and reports "Chromosome 5 recombination" on the **hrp3** row -- so the pipeline
+# knew the segment had moved but never said so at MDR1, leaving those samples at coverage-only
+# `amplification_tentative` for want of a breakpoint line that was sitting one row away.
+#
+# Why it cannot simply be fed to concordance() as the faceaway slot: everted pairs mean a TANDEM
+# junction, and this is the opposite -- there is no tandem array here, so borrowing that slot would
+# label the structure wrongly. It gets its own class instead.
+#
+# gene -> [(gene whose delbreak row carries the mechanism, deletion_type, call_source token), ...]
+DELBREAK_SIDECAR = {
+    "MDR1": [("hrp3", "Chromosome 5 recombination", "delbreak_chr5_transposition")],
+}
+
+
+def sidecar_delbreak_supports(db_src: dict | None, want_type: str) -> bool:
+    """Did delbreak confirm, on the SOURCE gene's row, the mechanism that moves this gene's block?
+
+    Requires the confirmed breakpoint type, not merely the coverage pattern: the whole value of this
+    line is that a junction was PLACED, which is what the coverage lines cannot do.
+    """
+    if not db_src:
+        return False
+    return db_src.get("deletion_type", "") == want_type and bool(db_src.get("deletion_present"))
 
 
 def sidecar_covscan_supports(cs: dict | None, direction: str, min_null_weight: float = 0.8) -> bool:
@@ -404,7 +435,7 @@ def sidecar_het_supports(het: dict | None) -> bool:
     infection ~0.5-VAF sites are strains, not copies) and at least one block must have QUALIFIED.
     No co-location test -- unlike the dup path there is no coverage interval at this locus to
     co-locate WITH; the whole sidecar region IS the event, which is why it gets its own row in
-    het_extra_regions.tsv with gene bounds spanning the window.
+    extra_regions.onebased.tsv with gene bounds spanning the window.
     """
     if not het or het.get("monoclonal") == "False":
         return False
@@ -469,6 +500,21 @@ def _iv_overlap(a, b, flank=0):
     return a[0] - flank <= b[1] and b[0] - flank <= a[1]
 
 
+def _sample_coverage_class(sample: str, covscan: dict | None) -> str:
+    """covscan's per-sample uniformity label, read off whichever locus row carries it.
+
+    It is a SAMPLE property, so any of that sample's covscan rows will do; the column rides along on
+    covscan_loci.tsv rather than arriving as a separate file, which is what keeps this a lookup
+    instead of another process input. "" when covscan did not run.
+    """
+    if not covscan:
+        return ""
+    for (s, _g), v in covscan.items():
+        if s == sample and v.get("coverage_class"):
+            return v["coverage_class"]
+    return ""
+
+
 def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None = None,
                        covscan: dict | None = None, covscan_min_null_weight: float = 0.8) -> dict:
     """One calls.tsv row for an add-on rearrangement locus (chr05/chr07 05-/07++).
@@ -490,10 +536,20 @@ def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None =
         conf = "moderate" if tare1_only else "high"
         # TARE1 marks the healed end of the duplication, so a call without a cap rests on the
         # coverage shape alone -- which a degraded subtelomere can imitate, and uncapped calls do
-        # skew noisy. But cap detection is imperfect (sWGA in particular loses it) and uncapped
-        # carriers are real, so this downgrades rather than withdraws.
+        # skew noisy. But cap detection is imperfect and uncapped carriers are real, so this
+        # downgrades rather than withdraws.
+        #
+        # On an UNEVEN library the absence is not informative at all: sWGA reliably destroys the
+        # TARE1 signal (matched lab-strain pairs: 163 reads -> 0), so "no cap" there means the
+        # mechanism could not have been seen, which is a different statement from "the mechanism is
+        # absent". Same confidence either way -- the sample is weak in both readings -- but the class
+        # says WHICH, so a reader can tell an uninformative sample from a genuinely uncapped one and
+        # a recalibration knows which rows to revisit.
         if not tare1_only and tare1_n == 0:
-            cls, conf = "rearrangement_duplication_no_cap", "moderate"
+            unobservable = _sample_coverage_class(sample, covscan) == "swga_like"
+            cls = ("rearrangement_duplication_cap_unobservable" if unobservable
+                   else "rearrangement_duplication_no_cap")
+            conf = "moderate"
     elif uncallable:
         cls, final, conf = "uncallable_provenance", "no_call", "low"
     elif indeterminate:
@@ -635,6 +691,12 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             sidecar_region, sidecar_line = (het_sc[0] if het_sc else ("", ""))
             sidecar = hetblock.get((s, sidecar_region)) if sidecar_region else None
             sidecar_het = sidecar_het_supports(sidecar)
+
+            # a non-tandem transposition confirmed on ANOTHER gene's delbreak row (MDR1 <- hrp3)
+            db_sc = DELBREAK_SIDECAR.get(gene, [])
+            tr_src, tr_type, tr_line = (db_sc[0] if db_sc else ("", "", ""))
+            tr_db = delbreak.get((s, tr_src)) if tr_src else None
+            sidecar_transposition = sidecar_delbreak_supports(tr_db, tr_type)
 
             cov_sc = COVSCAN_SIDECAR.get(gene, [])
             cs_region, cs_line, cs_dir = (cov_sc[0] if cov_sc else ("", "", ""))
@@ -784,6 +846,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                         sources.append("dcr_amplicon_elevation")
                 if het_colocated:       sources.append("baf_het")
                 if fa_call == 1:        sources.append("everted_pairs")
+                if sidecar_transposition: sources.append(tr_line)
                 if nc_supports:         sources.append("naive_dcr_block")
                 if cs_fp_supports:      sources.append("covscan_footprint_elevation")
                 if cs_seg_supports:     sources.append("covscan_segment")
@@ -802,6 +865,20 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # genuinely strong -- MDR1 96%/0.5%/PPV 96, plasmepsin 100%/0.2%/PPV 98 on the
             # 1,872-sample control cohort -- but "tentative" is the honest label for a call no
             # second line has seen.
+            # A placed transposition junction lifts a coverage-only dup out of `tentative`. It
+            # LIFTS rather than DECIDES, on the same principle as the het/covscan sidecars: coverage
+            # must already see the extra copy. The junction says the block MOVED; without an
+            # elevation at this gene there is nothing here to call, and a junction alone would be
+            # claiming a duplication from another locus's evidence.
+            #
+            # `moderate`, not `high`, and deliberately so: measured on the 2204-sample cohort only
+            # 15 samples carry the junction and just 10 of those have an external MDR1 call to score
+            # against (9 positive). That is a promising precision, not a validated one, and the
+            # class reserves `high` for two concordant PRIMARY lines. The structure is named rather
+            # than folded into the tandem vocabulary -- these copies are not in an array.
+            if call_type == "dup" and sidecar_transposition and cov == 1 and cls == "coverage_only":
+                cls, final, conf = "transposition_dup", "amplification", "moderate"
+
             if gt is None and call_type == "dup" and (cs_fp_supports or cs_seg_supports):
                 cls = "covscan_only"
                 final = "amplification_tentative"
@@ -851,7 +928,20 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # undeterminable or genuinely mixed (e.g. MDR1 can be a tandem duplication AND a complex
             # transposition onto chr13 at once), so it never overrides the simple call.
             copy_estimate = _copy_estimate(region_dcr)
-            amplification_type = amplicon_top_structure if final.startswith("amplification") else ""
+            # The two structures are INDEPENDENT and a sample can carry both: a tandem array at
+            # MDR1 *and* a copy of the surrounding block transposed onto another chromosome. They
+            # are detected by different lines (the amplicon scorer vs delbreak's junction on the
+            # source gene's row), so neither may overwrite the other -- both are listed, tandem
+            # first. Measured on the 2204 run: 4 samples carry both, and each has a real scored
+            # amplicon (PfMDR1_dup_28, PfMDR1_dup_16, "11kb around MDR1") that a single-value
+            # column would have silently discarded.
+            amp_parts = []
+            if final.startswith("amplification"):
+                if amplicon_top_structure:
+                    amp_parts.append(amplicon_top_structure)
+                if sidecar_transposition:
+                    amp_parts.append(f"transposition from {tr_src} ({tr_type})")
+            amplification_type = " + ".join(amp_parts)
 
             rows.append({
                 "covscan_call": cs_fp,
@@ -885,6 +975,12 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "sidecar_het_monoclonal": (sidecar["monoclonal"] if sidecar else ""),
                 "sidecar_het_median_vaf": (sidecar["median_vaf"] if sidecar else ""),
                 "sidecar_het_n_blocks": (len(sidecar["blocks"]) if sidecar else ""),
+                # non-tandem transposition confirmed on another gene's delbreak row (MDR1<-hrp3)
+                "sidecar_transposition_source": tr_src,
+                "sidecar_transposition_line": tr_line,
+                "sidecar_transposition": ("True" if sidecar_transposition else "False") if tr_db else "",
+                "sidecar_transposition_type": (tr_db.get("deletion_type", "") if tr_db else ""),
+                "sidecar_transposition_breakpoint": (tr_db.get("breakpoint_region", "") if tr_db else ""),
                 "sidecar_covscan_region": cs_region,
                 "sidecar_covscan_line": cs_line,
                 "sidecar_covscan": ("True" if sidecar_cov else "False") if cs_side else "",
@@ -962,6 +1058,15 @@ def evidence_rows(row: dict) -> list[dict]:
     # everted read pairs (faceaway) at the gene's best breakpoint
     if row["faceaway_prop"] != "" or row["faceaway_call"]:
         add("everted_pairs", row["faceaway_call"], row["faceaway_prop"], row["faceaway_breakpoint"])
+    # NON-TANDEM transposition: delbreak placed a junction on ANOTHER gene's row whose moved block
+    # contains this gene. Emitted whenever delbreak had an opinion on the source row, so a sample
+    # where the mechanism was looked for and NOT found reads as call=0 rather than silence.
+    if row.get("sidecar_transposition", "") != "":
+        add(row["sidecar_transposition_line"],
+            1 if row["sidecar_transposition"] == "True" else 0,
+            row.get("sidecar_transposition_type", ""),
+            f"source={row['sidecar_transposition_source']}; "
+            f"breakpoint={row.get('sidecar_transposition_breakpoint', '')}")
     # naive dCR-ratio block (naivecov)
     if row["naivecov_call"] != "":
         # call=1 must mean "this line SUPPORTED the call", so it mirrors nc_supports in integrate():
@@ -1093,7 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--amplicon", help="dir/file of *.amplicon_scores.tsv (collected into one table)")
     p.add_argument("--call-regions", required=True)
     p.add_argument("--extra-regions",
-                   help="assets/extra_regions.tsv -- add-on loci. Rows with emit_call=1 get their "
+                   help="assets/extra_regions.onebased.tsv -- add-on loci. Rows with emit_call=1 get their "
                         "own calls.tsv row WITHOUT being call_regions loci (no gCNV interval, no "
                         "naivecov footprint, no Fws exclusion).")
     p.add_argument("--delbreak-rrna",

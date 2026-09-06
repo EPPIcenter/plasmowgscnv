@@ -51,7 +51,7 @@ def _open_text(path: str | Path):
 
 
 def read_call_regions(fn):
-    """call_regions.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
+    """call_regions.onebased.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
     out = []
     with _open_text(fn) as fh:
         ix = {k: i for i, k in enumerate(fh.readline().rstrip("\n").split("\t"))}
@@ -450,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flag-max-pass", type=int, default=4000, dest="flag_max_pass",
                    help="raw backstop: flag if total PASS events exceed this")
     s.add_argument("--call-regions", dest="call_regions",
-                   help="call_regions.tsv -- OPTIONAL. Without it every block reports as "
+                   help="call_regions.onebased.tsv -- OPTIONAL. Without it every block reports as "
                         "`outside_target` with overlaps_gene=NA: honest, but far less useful than "
                         "naming the target locus each block lands in.")
     s.add_argument("--out-summary", required=True, dest="out_summary")

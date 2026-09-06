@@ -27,19 +27,29 @@ __all__ = ["load_exclude_regions", "parse_ad_table", "compute_fws", "main"]
 
 
 def parse_ad_table(fn, samples, exclude=None):
-    """Read a bcftools query AD table over biallelic **SNP** sites (see
-    :func:`plasgenomicsutils.lib.fws.read_ad_table`)."""
+    """Read a bcftools query AD table over biallelic **SNP** sites.
+
+    Returns plasgenomicsutils' :class:`AlleleDepths` (>=0.3.0), which carries the per-site/per-sample
+    ``ref``/``depth``/``sumsq`` arrays plus the population allele totals, and reports how many sites
+    were multiallelic or trimmed. It exposes ``.ref`` and ``.nonref`` (all non-reference
+    alleles summed, which at a biallelic SNP is simply the ALT depth), so the pair this pipeline
+    reasons about is still one attribute away.
+    """
     return read_ad_table(fn, samples, exclude, snps_only=True)
 
 
-def compute_fws(ref, alt, min_depth: int = 10, n_bins: int = 10,
+def compute_fws(depths, alt=None, min_depth: int = 10, n_bins: int = 10,
                 min_pop_alt_samples: int = 2):
     """Per-sample Fws via the wgs_cnv_workflow (ratio-of-sums) estimator.
 
     Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws` pinned to
     ``estimator="ratio"`` so the tuned monoclonality threshold stays valid.
+
+    Takes an :class:`AlleleDepths` (what ``parse_ad_table`` now returns), or the two
+    ``[n_sites, n_samples]`` biallelic matrices as ``(ref, alt)`` -- upstream accepts both and so
+    does this, which is what keeps the older two-matrix call sites working.
     """
-    return _compute_fws(ref, alt, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
+    return _compute_fws(depths, alt, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
                         min_alt_samples=min_pop_alt_samples)
 
 
@@ -54,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-pop-alt-samples", type=int, default=2)
     p.add_argument("--monoclonal-threshold", type=float, default=0.95)
     p.add_argument("--exclude-call-regions",
-                   help="call_regions.tsv whose CNV windows are EXCLUDED from Fws (a CNV there "
+                   help="call_regions.onebased.tsv whose CNV windows are EXCLUDED from Fws (a CNV there "
                         "would artificially depress Fws)")
     p.add_argument("--out", required=True, help="output TSV: sample, fws, n_sites, monoclonal")
     args = p.parse_args(argv)
@@ -66,10 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     exclude = load_exclude_regions(args.exclude_call_regions)
-    ref, alt = parse_ad_table(args.ad_table, samples, exclude)
-    if ref.size == 0:
+    depths = parse_ad_table(args.ad_table, samples, exclude)
+    n_sites = depths.n_sites
+    if n_sites == 0:
         raise SystemExit("no usable biallelic SNP sites parsed from the AD table")
-    fws, n_info = compute_fws(ref, alt, args.min_depth, args.n_bins, args.min_pop_alt_samples)
+    fws, n_info = compute_fws(depths, min_depth=args.min_depth, n_bins=args.n_bins,
+                              min_pop_alt_samples=args.min_pop_alt_samples)
 
     with open(args.out, "w") as fo:
         fo.write("sample\tfws\tn_sites\tmonoclonal\n")
@@ -80,8 +92,12 @@ def main(argv: list[str] | None = None) -> int:
 
     n_mono = int(np.sum(fws >= args.monoclonal_threshold))
     n_ok = int(np.sum(np.isfinite(fws)))
-    print(f"fws: {n_ok} samples scored over {ref.shape[0]} sites; "
-          f"{n_mono} monoclonal (Fws>={args.monoclonal_threshold})", file=sys.stderr)
+    # AlleleDepths.multiallelic_note() reports what the parser had to collapse or trim -- its own
+    # view of what it discarded, which used to be invisible. It is '' when nothing happened.
+    note = depths.multiallelic_note()
+    print(f"fws: {n_ok} samples scored over {n_sites} sites; "
+          f"{n_mono} monoclonal (Fws>={args.monoclonal_threshold})"
+          + (f"; {note}" if note else ""), file=sys.stderr)
     return 0
 
 

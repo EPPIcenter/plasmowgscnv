@@ -132,7 +132,7 @@ def _write_amplicon_inputs(tmp_path, elevated: bool):
             inside = AMP_START <= p and p + 500 <= AMP_END
             fo.write(f"{CHROM}\t{p}\t{p + 500}\t{2.0 if (inside and elevated) else 1.0}\n")
             p += 500
-    cr = tmp_path / "call_regions.tsv"
+    cr = tmp_path / "call_regions.onebased.tsv"
     cr.write_text("gene\tgene_id\tchrom\tgene_start\tgene_end\tstrand\tcall_start\tcall_end\tprovenance\n"
                   f"CRT\tPF3D7_0709000\t{CHROM}\t403222\t406317\t+\t363968\t442800\ttest\n")
     bp = tmp_path / "tandem.tsv"

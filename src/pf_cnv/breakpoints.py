@@ -2,12 +2,12 @@
 
 Two flavours:
 
-* tandem  (assets/breakpoints_tandem.tsv) -- everted-pair (faceaway) duplications. Columns:
+* tandem  (assets/breakpoints_tandem.onebased.tsv) -- everted-pair (faceaway) duplications. Columns:
     chrom, first_breakpoint_start, first_breakpoint_end,
     second_breakpoint_start, second_breakpoint_end,
     start_gene_id, end_gene_id, breakpoint_name, breakpoint_id, target_gene, use, note
 
-* dtd     (assets/breakpoints_dtd.tsv) -- dup-triplication-inverted-dup (same-direction).
+* dtd     (assets/breakpoints_dtd.onebased.tsv) -- dup-triplication-inverted-dup (same-direction).
     Four breakpoints (first..fourth), an inverted middle segment; columns:
     chrom, first_breakpoint_{start,end}, second_..., third_..., fourth_...,
     first_gene_id..fourth_gene_id, breakpoint_name, breakpoint_id, target_gene, use, note

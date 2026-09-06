@@ -745,7 +745,7 @@ def read_manifest(fn, samples):
 
 
 def read_footprints(fn):
-    """breakpoints_tandem.tsv -> [(id, gene, chrom, start, end)] for rows with use=1.
+    """breakpoints_tandem.onebased.tsv -> [(id, gene, chrom, start, end)] for rows with use=1.
 
     The FOOTPRINT is first_breakpoint_start..second_breakpoint_end -- the span the event actually
     duplicates. Scoring must aggregate over exactly this, because signal-to-noise scales with how
@@ -1102,7 +1102,7 @@ def classify_novelty(chrom, a, b, known, tol):
 
 
 def read_dup_l2r(fn) -> dict[str, float]:
-    """Optional per-gene `dup_l2r` column in call_regions.tsv -> {gene: l2r}.
+    """Optional per-gene `dup_l2r` column in call_regions.onebased.tsv -> {gene: l2r}.
 
     `dup_l2r` is the expected log2 ratio of the event, and it feeds dup_sep and hence the per-locus
     threshold. One global value is a claim that every locus amplifies by the same amount, which is
@@ -1131,9 +1131,9 @@ def read_dup_l2r(fn) -> dict[str, float]:
 
 
 def read_extra_regions(fn):
-    """assets/extra_regions.tsv -> (call_region rows, synthetic footprint rows) for covscan.
+    """assets/extra_regions.onebased.tsv -> (call_region rows, synthetic footprint rows) for covscan.
 
-    Add-on loci that are NOT call_regions.tsv entries: scored by covscan (and hetblock) but never
+    Add-on loci that are NOT call_regions.onebased.tsv entries: scored by covscan (and hetblock) but never
     given a gCNV interval, a naivecov footprint, an Fws exclusion or a `final_call` row of their own.
     The `lines` column is a comma-separated opt-in (this reader takes rows naming `covscan`); a row
     with no `lines` is taken by every consumer.
@@ -1165,7 +1165,7 @@ def read_extra_regions(fn):
 
 
 def read_call_regions(fn):
-    """call_regions.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
+    """call_regions.onebased.tsv -> [(gene, chrom, call_start, call_end, gene_start, gene_end)]."""
     out = []
     with _open(fn) as fh:
         hdr = fh.readline().rstrip("\n").split("\t")
@@ -1186,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="mosdepth *.regions.bed.gz over the covscan windows (dir, glob, or files)")
     p.add_argument("--control-bed", required=True,
                    help="control regions (assets/covscan_control_regions.bed or your own)")
-    p.add_argument("--call-regions", help="call_regions.tsv (kept for compatibility)")
+    p.add_argument("--call-regions", help="call_regions.onebased.tsv (kept for compatibility)")
     p.add_argument("--neutral-samples",
                    help="1-col file of sample ids KNOWN to be CNV-negative at the scored loci. The "
                         "per-group null prefers these: reference selection is otherwise on library "
@@ -1201,15 +1201,15 @@ def main(argv: list[str] | None = None) -> int:
                         "hrp3 carriers took 89 references and drove its carriers' chr11 z to 0.21, "
                         "while a 21-sample cluster with a 5-sample reference set scored 6.53.")
     p.add_argument("--extra-regions",
-                   help="assets/extra_regions.tsv -- ADD-ON loci scored by covscan but absent from "
-                        "call_regions.tsv, each also scored as a footprint over its own span. Rows "
+                   help="assets/extra_regions.onebased.tsv -- ADD-ON loci scored by covscan but absent from "
+                        "call_regions.onebased.tsv, each also scored as a footprint over its own span. Rows "
                         "opt in via the `lines` column. Use for an event a recurrence-based "
                         "discovery pass cannot reach: the chr11 13-11++ duplication is carried by "
                         "96/1617 samples but its per-sample bounds scatter, so no kilobase clears "
                         "the discovery floor -- while its 70 kb aggregate separates carriers at "
                         "median z 8.8 (cn~1.90) against -0.1 (cn~1.00) for everyone else.")
     p.add_argument("--footprints",
-                   help="breakpoints_tandem.tsv -- event spans to score by aggregate. Scoring a "
+                   help="breakpoints_tandem.onebased.tsv -- event spans to score by aggregate. Scoring a "
                         "locus by its call window or gene body instead costs 40-60 points of "
                         "recall; the footprint is what the event actually duplicates.")
     p.add_argument("--discover", action="store_true",
@@ -1668,7 +1668,7 @@ def main(argv: list[str] | None = None) -> int:
     fine_cols, fine_windows = [], []
     dup_l2r_of = read_dup_l2r(args.call_regions) if args.call_regions else {}
     if dup_l2r_of:
-        print(f"covscan: per-locus dup_l2r from call_regions.tsv: "
+        print(f"covscan: per-locus dup_l2r from call_regions.onebased.tsv: "
               f"{', '.join(f'{k}={v}' for k, v in sorted(dup_l2r_of.items()))}",
               file=sys.stderr)
     if args.call_regions:
@@ -2014,7 +2014,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- per-locus scoring --------------------------------------------------------------
     # Keyed on CALL-REGION genes, not on the footprint file's target_gene. The two disagree:
-    # breakpoints_tandem.tsv says "plasmepsin" where call_regions.tsv says plasmepsin2 and
+    # breakpoints_tandem.onebased.tsv says "plasmepsin" where call_regions.onebased.tsv says plasmepsin2 and
     # plasmepsin3, so a downstream join on (sample, gene) silently dropped every plasmepsin row.
     # Attaching footprints to call regions by OVERLAP fixes that and is biologically right --
     # pm2/pm3 amplification is one tandem event spanning both genes, so both genes legitimately
@@ -2083,10 +2083,23 @@ def main(argv: list[str] | None = None) -> int:
         # sample, not per cohort, because a locus can carry several distinct breakpoints within one
         # cohort (MDR1 and plasmepsin routinely do; CRT is the homogeneous exception) -- so the
         # winning span has to be a per-sample question, mirroring how amplicon.py ranks candidates.
+        # DIRECTION-AWARE. Ranking on |z| alone lets a strong DEPLETION win at a duplication locus
+        # (and vice versa), which then becomes the row the truth table reads -- a footprint pointing
+        # the wrong way is not "the best evidence for this call", it is evidence against it.
+        # Preference is lexicographic: a footprint pointing the RIGHT way always beats one pointing
+        # the wrong way, and |z| only breaks ties within a direction. The fallback is deliberate --
+        # when every footprint points the wrong way the strongest is still reported (so the row
+        # shows covscan disagreeing) rather than the sample silently losing its covscan line.
+        # Direction from the house convention shared with genotype/integrate/hetblock/delbreak.
+        def _pref(r_):
+            want_dup = not r_[2].lower().startswith("hrp")
+            z_ = r_[8]
+            return (1 if (z_ > 0) == want_dup else 0, abs(z_))
+
         best = {}
         for r_ in rows:
             key = (r_[0], r_[2])
-            if key not in best or abs(r_[8]) > abs(best[key][8]):
+            if key not in best or _pref(r_) > _pref(best[key]):
                 best[key] = r_
         # dup_sep per footprint, and from it the threshold this locus can actually support.
         # A fixed z does not transfer: z=6 gave PPV 93% on the clean global cohort and 67% on
@@ -2101,7 +2114,7 @@ def main(argv: list[str] | None = None) -> int:
             zs_ = np.array([r_[8] for r_ in rows if r_[3] == fid], dtype=float)
             sds = [r_[9] for r_ in rows if r_[3] == fid and np.isfinite(r_[9])]
             raw = float(np.median(sds)) if sds else float("nan")
-            # Per-locus dup_l2r when call_regions.tsv supplies one, else the global default.
+            # Per-locus dup_l2r when call_regions.onebased.tsv supplies one, else the global default.
             # NOTE this is INERT on a cohort with a tight null: dup_sep there runs 13-41 while
             # z_for_locus only deviates from z_call below z_call + min_headroom (5.5), so the
             # threshold stays 4.0 whatever dup_l2r says. It bites only where separation is already
@@ -2264,7 +2277,7 @@ def main(argv: list[str] | None = None) -> int:
                      "\tz\tcn_est\tdup_sep\tz_used\tcall"
                      "\tsegment_call\tsegment_z\tsegment_start\tsegment_end"
                      "\tcovscan_qc\tnull_quality\tnull_weight\tn_reference"
-                     "\tnull_source\tz_own\n")
+                     "\tnull_source\tz_own\tcoverage_class\n")
             for (s, gene), r_ in sorted(best.items()):
                 fid = r_[3]
                 zc = zcall_of.get(fid, args.z_call)
@@ -2276,9 +2289,12 @@ def main(argv: list[str] | None = None) -> int:
                 ss = str(sh[2]) if sh else ""
                 se = str(sh[3]) if sh else ""
                 zo = r_[11]
+                # coverage_class travels WITH the locus rows so integrate can reason about
+                # sample quality without a second file and a second process input. It is the same
+                # label written to _coverage_class.tsv, just carried where it is consumed.
                 qcols = (f"{sample_qc[si_]}\t{null_quality[si_]}\t{_weight(si_)}\t"
                          f"{n_ref_of[si_]}\t{null_source[si_]}\t"
-                         f"{'' if not np.isfinite(zo) else format(zo, '.2f')}")
+                         f"{'' if not np.isfinite(zo) else format(zo, '.2f')}\t{covclass[si_]}")
                 if not np.isfinite(z):
                     # Call region with no catalogued footprint (K13, hrp2, hrp3): the footprint
                     # line abstains -- "no_footprint", which is NOT "no_call" -- and the row

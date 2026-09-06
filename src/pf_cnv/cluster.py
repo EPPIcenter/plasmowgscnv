@@ -57,7 +57,7 @@ def sample_id_from_path(fn: str | Path) -> str:
 
 
 def read_exclude_regions(paths) -> dict:
-    """call_regions.tsv / extra_regions.tsv -> {chrom: [(start, end), ...]} to drop from clustering.
+    """call_regions.onebased.tsv / extra_regions.onebased.tsv -> {chrom: [(start, end), ...]} to drop from clustering.
 
     WHY CLUSTERING MUST NOT SEE THE CALL REGIONS. The clustering exists to group samples by LIBRARY
     BIAS, but it is computed on depth, and a CNV is a depth signal too -- a far bigger one. Measured
@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
                         "them removed and the cutoff, so the cutoff can be revisited without a "
                         "re-run. Written (header-only) even when nothing is dropped.")
     p.add_argument("--exclude-regions", nargs="*", default=None,
-                   help="call_regions.tsv / extra_regions.tsv whose call_start..call_end windows are "
+                   help="call_regions.onebased.tsv / extra_regions.onebased.tsv whose call_start..call_end windows are "
                         "DROPPED before clustering. Clustering is meant to group by library bias, "
                         "but it runs on depth and a complete deletion is ~8x larger there than any "
                         "bias difference -- on the 2204-sample run 4 windows (0.19%% of the genome) "

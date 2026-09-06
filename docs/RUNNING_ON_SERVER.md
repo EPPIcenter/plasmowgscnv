@@ -15,7 +15,7 @@ BAMs** (not core-filtered — see the hrp caveat in [METHODS.md](METHODS.md)).
 | the **reference FASTA** + `.fai` + `.dict` | must be a *superset* of the BAM header contigs |
 | the **trusted het-sites** BED | e.g. `trusted_snps.bed` (for hetblock + Fws) |
 
-`call_regions.tsv`, breakpoints, and region-classification assets are already in the repo (`assets/`).
+`call_regions.onebased.tsv`, breakpoints, and region-classification assets are already in the repo (`assets/`).
 
 ## 1. Get the code
 

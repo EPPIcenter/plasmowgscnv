@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
                         "populations -- and breakpoint spread cannot break the tie either, since "
                         "MAD is tight for an artifact AND for a single ancestral polymorphism. "
                         "The tie is broken on gene content, by hand, in this file.")
-    p.add_argument("--call-regions", default="assets/call_regions.tsv",
+    p.add_argument("--call-regions", default="assets/call_regions.onebased.tsv",
                    help="REFUSE to blacklist anything overlapping a catalogued call region. This "
                         "guard is the point: a blacklist that can silence MDR1 or hrp3 is worse "
                         "than no blacklist. Pass an empty string only if you know why.")

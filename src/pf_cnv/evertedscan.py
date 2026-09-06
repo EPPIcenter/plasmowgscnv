@@ -532,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
                         "at repeats and sit CLOSER to them than the artifacts do.")
     p.add_argument("--paralog-family-win", type=int, default=3000,
                    help="how near a family member an anchor must fall (default 3000)")
-    p.add_argument("--tandem", help="breakpoints_tandem.tsv -- annotates each junction with the "
+    p.add_argument("--tandem", help="breakpoints_tandem.onebased.tsv -- annotates each junction with the "
                                     "catalogued breakpoint it matches (within --known-tol), so a "
                                     "reader can tell a re-discovery from a genuinely new boundary")
     p.add_argument("--known-tol", type=int, default=3000,

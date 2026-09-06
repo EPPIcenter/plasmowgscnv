@@ -290,7 +290,7 @@ Scoped by default to the call regions ± `covscan_fine_pad`, which is what a loc
 
 `z_for_locus()` already sets each locus's threshold from `dup_sep` — the expected event signal over
 the null spread — rather than applying one z everywhere. `dup_sep` needs the expected event size,
-`dup_l2r`, which defaults to a single global 0.9 (≈2 copies). `call_regions.tsv` may carry an
+`dup_l2r`, which defaults to a single global 0.9 (≈2 copies). `call_regions.onebased.tsv` may carry an
 optional **`dup_l2r` column** to override that per gene; a blank cell means "use the default".
 
 Measured on **truth-confirmed carriers**, the loci genuinely differ:

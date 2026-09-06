@@ -82,7 +82,7 @@ cannot be merged.
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
 | `covscan/` | model-free coverage scan | `covscan_loci.tsv` (one row per sample × gene: footprint aggregate + sliding-window `segment_call`, with covscan's own `covscan_qc` / `null_weight` / `null_source`), `covscan_segments.bed`, `covscan_samples.tsv`, `covscan_coverage_class.tsv`, `covscan_track.tsv.gz` (see below), and `covscan_discovered.tsv` (also copied into `integrate/`) |
 | `delbreak/` | hrp2/hrp3 deletion breakpoints | `delbreak.tsv` (one row per sample × gene: `deletion_present`, `deletion_type`, `breakpoint_region`) — integrate's deletion line, published so a results dir can be re-integrated without the BAMs |
-| `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_status.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv`; `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
+| `delly/` | structural variants (optional) | `delly_summary.tsv`, `delly_status.tsv`, `delly_recurrent.tsv`, `delly_svs.tsv`, `delly_translocations.tsv`, `delly_events.tsv.gz` (every record — the largest output, gzipped); `vcf/` (per-sample `*.delly.vcf.gz` + `.tbi`) |
 | `everted/` | de-novo tandem-junction **discovery report** (never a call) | `everted_junctions.tsv` |
 | `blocks/` | — | one BED6 track per line on a common coordinate system, **all sharing one name schema** (below): `gcnv/gcnv_blocks.bed`, `het/het_blocks.bed`, `naivecov/naivecov_blocks.bed`, `covscan/covscan_blocks.bed`, `covscan_discovery/covscan_discovery_blocks.bed`, `delly/delly_blocks.bed`, `gcnv_lowqual/gcnv_blocks.lowqual.bed` |
 

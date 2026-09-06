@@ -119,7 +119,7 @@ process COVSCAN {
     // and never writes covscan_loci.tsv, which this process declares as an output.
     def disc = params.covscan_discover ? '--discover' : ''
     def par = paralogs.name != 'NO_PARALOGS.txt' ? "--paralog-bed ${paralogs}" : ''
-    // Add-on loci (assets/extra_regions.tsv, rows opting in via `lines`). Scored per-locus and as a
+    // Add-on loci (assets/extra_regions.onebased.tsv, rows opting in via `lines`). Scored per-locus and as a
     // footprint over their own span, but never promoted to call_regions -- see read_extra_regions.
     def xreg = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
     // Known CNV-negatives for the per-group null. Reference selection is otherwise on library

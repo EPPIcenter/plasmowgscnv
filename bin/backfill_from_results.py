@@ -294,7 +294,7 @@ def run_genotype(results: Path, workdir: Path, assets: Path, call_regions: Path,
     if dry:
         return gt_dir, amp_dir
 
-    dtd = assets / "breakpoints_dtd.tsv"
+    dtd = assets / "breakpoints_dtd.onebased.tsv"
 
     def one(s: str) -> str | None:
         seg_tsv = workdir / "dcr" / f"{s}.segments.tsv"
@@ -308,7 +308,7 @@ def run_genotype(results: Path, workdir: Path, assets: Path, call_regions: Path,
         cmd = [sys.executable, "-m", "pf_cnv.genotype", "--sample", s,
                "--segments", str(seg_tsv), "--dcr", str(dcrs[s]),
                "--call-regions", str(call_regions),
-               "--breakpoints-tandem", str(assets / "breakpoints_tandem.tsv"),
+               "--breakpoints-tandem", str(assets / "breakpoints_tandem.onebased.tsv"),
                "--out-amplicon", str(amp_dir / f"{s}.amplicon_scores.tsv"),
                "--out", str(gt_dir / f"{s}.gt.tsv")]
         if dtd.exists():
@@ -371,14 +371,14 @@ def delbreak_from_evidence(evidence: Path, out: Path) -> Path:
 
 # --------------------------------------------------------------------------- #
 def pin_call_regions(results: Path, assets: Path, workdir: Path) -> Path:
-    """Restrict call_regions.tsv to the genes this results dir ALREADY has.
+    """Restrict call_regions.onebased.tsv to the genes this results dir ALREADY has.
 
     A results dir is a snapshot of the assets as they were when it ran. Rebuilding with today's
-    call_regions.tsv would silently fold in regions added since (K13 was added 2026-08-24, long after
+    call_regions.onebased.tsv would silently fold in regions added since (K13 was added 2026-08-24, long after
     these cohorts ran), so the diff would no longer be attributable to the code change under test.
     Pinning keeps the rebuild comparable to the file it replaces. Drop --pin-regions to take the
     current asset as-is and genuinely add the new regions."""
-    src = assets / "call_regions.tsv"
+    src = assets / "call_regions.onebased.tsv"
     have: set[str] = set()
     for rel, col in (("integrate/calls.tsv", "gene"), ("hetblock/het_summary.tsv", "gene")):
         fn = results / rel
@@ -455,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         call_regions = (pin_call_regions(results, assets, workdir) if args.pin_regions
-                        else assets / "call_regions.tsv")
+                        else assets / "call_regions.onebased.tsv")
         regions = load_call_regions(call_regions)
         fws = load_fws(found.get("fws/fws.tsv"))
         log(f"Fws for {len(fws)} samples; monoclonal threshold {args.fws_monoclonal_threshold}")

@@ -115,10 +115,10 @@ def test_fws_identical_split_vs_full(tmp_path):
         "\t".join([c, p, r, a] + cells) for (c, p, r, a), cells in sorted(_merged_rows(tmp_path).items())
     ) + "\n")
 
-    rf, af = parse_ad_table(str(full), SAMPLES)
-    rm, am = parse_ad_table(str(merged), SAMPLES)
-    ff, nf = compute_fws(rf, af, min_depth=5, n_bins=5, min_pop_alt_samples=1)
-    fm, nm = compute_fws(rm, am, min_depth=5, n_bins=5, min_pop_alt_samples=1)
+    df = parse_ad_table(str(full), SAMPLES)
+    dm = parse_ad_table(str(merged), SAMPLES)
+    ff, nf = compute_fws(df, min_depth=5, n_bins=5, min_pop_alt_samples=1)
+    fm, nm = compute_fws(dm, min_depth=5, n_bins=5, min_pop_alt_samples=1)
     np.testing.assert_array_equal(np.nan_to_num(ff), np.nan_to_num(fm))
     np.testing.assert_array_equal(nf, nm)
 
