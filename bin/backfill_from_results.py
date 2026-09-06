@@ -267,6 +267,10 @@ def split_dcr(combined: Path, out_dir: Path) -> dict[str, Path]:
                 paths[s] = out_dir / f"{s}.dCR.tsv"
                 h = handles[s] = open(paths[s], "w")
                 h.write("CONTIG\tSTART\tEND\tLINEAR_COPY_RATIO\n")
+            # The published combined dCR is 0-based half-open (house rule); a per-sample
+            # .dCR.tsv is GATK's OWN format and its consumers read it in GATK space, so put the
+            # START back. See modules/local/gcnv/main.nf COMBINE_DCR.
+            f[1] = str(int(f[1]) + 1) if f[1].lstrip("-").isdigit() else f[1]
             h.write("\t".join(f[:4]) + "\n")
     for h in handles.values():
         h.close()

@@ -4,6 +4,29 @@ This directory holds the output of a `wgs_cnv_workflow` run (*P. falciparum* CNV
 sub-directories are present depends on which evidence lines were enabled (`--run_<x>`). See the
 repository `docs/` (`RUN_MODES.md`, `METHODS.md`) for full detail.
 
+## Coordinates — 0-based half-open, everywhere
+
+**Every coordinate in this directory is 0-based half-open**, `[start, end)`, the BED convention.
+That is deliberate: a covscan window, a gCNV bin, a het block, a naivecov block and a Delly
+breakend all sit on the same axis, so joining them is a plain interval test with no per-file
+conversion to remember.
+
+Two consequences worth knowing:
+
+- **Where a tool's native output is 1-based, we re-cut it** so it matches the rest. `gcnv/`'s
+  `combined_denoised_copy_ratios.tsv.gz` has GATK's `START` shifted by one (its `END` was already
+  correct), and `delly/`'s TSVs are converted from the VCF. Only the interval START moves: 1-based
+  inclusive `[s, e]` covers the same bases as 0-based half-open `[s-1, e)`, so `end - start` is the
+  true length. Files in a format that defines its own convention keep it — `*.vcf.gz` under
+  `delly/vcf/` stays 1-based per the VCF spec, and every `*.bed` is 0-based half-open per BED.
+- **Curated INPUT assets are a deliberate exception** and say so in their filename
+  (`regions-20130225.onebased.txt`). They are transcribed from GFF/publication coordinates, where
+  silently re-cutting at transcription time is exactly how an off-by-one gets in.
+
+Results published by earlier versions of the pipeline were NOT uniform — several tables echoed
+their source tool's convention — so do not mix coordinates across a run boundary without
+re-deriving.
+
 ## Start here — `integrate/`
 
 The fused, human-readable call set. Four tidy tables:
@@ -151,7 +174,9 @@ recovered `PfGCH1_dup_2` in 8 samples and placed FCR3-UCSF's GCH1 junction withi
 `PfGCH1_dup_10`.
 
 > **`delly_status.tsv` — read this before concluding Delly found nothing for a sample.** One row
-> per sample, always: `ok`, or `no_call_timeout` when that sample exceeded `--delly_timeout`
+> per sample, always: `ok`, `no_call_timeout` when that sample exceeded `--delly_timeout`, or
+> `no_call_insufficient_data` when Delly could not estimate insert-size parameters for that library
+> (too few properly-paired reads — a shallow/badly-paired sample, not a run error)
 > (default 3h). Delly's clustering scales with the number of anomalous read pairs and sWGA/phi29
 > libraries carry millions, so a pathological sample is bounded and reported rather than left to
 > jam the run. A timed-out sample produces no VCF and no summary row — this file is the only place

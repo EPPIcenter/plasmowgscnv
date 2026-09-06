@@ -16,8 +16,14 @@ dependencies = [
     "scipy>=1.11",
     # Fws lives in plasgenomicsutils; pf_cnv.fws is a thin adapter. The container installs
     # pf_cnv with --no-deps and gets this from envs/pf_cnv.yml instead; listed here so a
-    # plain `pip install .` for local dev also pulls it. Pin a tag/commit once released.
-    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@develop",
+    # plain `pip install .` for local dev also pulls it.
+    #
+    # PINNED TO A TAG, deliberately. This tracked @develop, which is not reproducible and broke
+    # silently: a develop commit changed read_ad_table() from returning a `(ref, alt)` tuple to an
+    # AlleleDepths object, so `ref, alt = parse_ad_table(...)` in fws.py raised at RUNTIME -- and
+    # because Fws gates hetblock's monoclonality, a run would quietly lose het evidence rather than
+    # fail loudly. Keep this in lockstep with envs/pf_cnv.yml.
+    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.2.3",
 ]
 
 [project.optional-dependencies]

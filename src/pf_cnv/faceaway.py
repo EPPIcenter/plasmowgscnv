@@ -24,6 +24,7 @@ Two evidence types:
 """
 
 from __future__ import annotations
+from pf_cnv.coords import interval0, pos0
 
 import argparse
 import sys
@@ -254,10 +255,10 @@ def write_tsv(sample: str, evidence: list[Evidence], out_fn: str | Path) -> None
                         e.breakpoint_id,
                         e.target_gene,
                         e.chrom,
-                        e.start_region[0],
-                        e.start_region[1],
-                        e.end_region[0],
-                        e.end_region[1],
+                        # regions derive from the 1-based breakpoint asset; the report is
+                        # 0-based half-open like every other output (pf_cnv.coords).
+                        *interval0(*e.start_region),
+                        *interval0(*e.end_region),
                         e.n_evidence,
                         e.n_reads,
                         prop,
@@ -304,7 +305,7 @@ def write_mate_landing(
                 rec["first_breakpoint_end"] - region_offset + region_size,
             )
             hist = mate_landing(samfile, rec["chrom"], start_region, min_mapq)
-            expected_pos = rec["second_breakpoint_start"]
+            expected_pos = pos0(rec["second_breakpoint_start"])   # asset is 1-based
             for rank, ((mchrom, mbin), count) in enumerate(hist.most_common(top_n), 1):
                 fo.write(
                     "\t".join(

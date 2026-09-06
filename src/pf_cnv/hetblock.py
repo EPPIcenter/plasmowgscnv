@@ -40,6 +40,7 @@ from pf_cnv import blockbed
 from statistics import median
 
 from scipy.stats import fisher_exact
+from pf_cnv.coords import interval0, pos0
 
 
 # --------------------------------------------------------------------------- #
@@ -837,7 +838,7 @@ def write_sites_tsv(sample: str, classified: list[HetSite], out_fn: str | Path) 
             s = h.site
             fo.write(
                 "\t".join(str(x) for x in [
-                    sample, s.chrom, s.pos, s.ref, s.alt, s.depth, f"{s.vaf:.4f}",
+                    sample, s.chrom, pos0(s.pos), s.ref, s.alt, s.depth, f"{s.vaf:.4f}",
                     f"{h.verdict.vaf_fwd:.4f}", f"{h.verdict.vaf_rev:.4f}",
                     f"{h.verdict.sb_phred:.1f}", f"{h.verdict.sor:.3f}",
                     *[("" if s.qc.get(t) is None else f"{s.qc[t]:.4g}") for t in QC_TAGS],
@@ -861,10 +862,16 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         if c == "blocks":
             # every qualifying block as "start-end:nsites", ';'-joined, coordinate order. Lets
             # integrate.py co-locate coverage against ANY block rather than only the primary one.
-            return ";".join(f"{a}-{b}:{n}" for a, b, n in result.blocks)
+            # blocks are held 1-based inclusive internally; report 0-based half-open
+            return ";".join("%d-%d:%d" % (*interval0(a, b), n) for a, b, n in result.blocks)
         v = getattr(result, c)
         if v is None:
             return ""
+        # Coordinates are held 1-based inclusive throughout the module (the blacklist and the
+        # pileup both work in VCF space); the REPORT is 0-based half-open like every other output,
+        # so only the interval STARTS move -- see pf_cnv.coords.interval0.
+        if c in ("region_start", "block_start"):
+            return str(pos0(v))
         if c in ("median_vaf", "fws"):
             return f"{v:.4f}"
         if c == "median_sb":

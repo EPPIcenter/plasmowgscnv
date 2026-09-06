@@ -606,7 +606,13 @@ process COMBINE_DCR {
     printf 'CONTIG\\tSTART\\tEND\\tLINEAR_COPY_RATIO\\tsample\\n' > combined_denoised_copy_ratios.tsv
     for f in dcr/*.dCR.tsv; do
         s=\$(basename "\$f" .dCR.tsv)
-        awk -v s="\$s" -F'\\t' '!/^@/ && \$1!="CONTIG" { print \$0 "\\t" s }' "\$f" \\
+        # GATK writes START/END 1-based INCLUSIVE. This published TSV is one of OUR reports, and
+        # every coordinate the pipeline reports is 0-based half-open, so the bins line up with the
+        # covscan track / het blocks / block BEDs without anyone converting by hand. Only the START
+        # moves (1-based inclusive [s,e] == 0-based half-open [s-1,e)); END is already correct.
+        # The re-cut is recorded in assets/results_README.md, and bin/backfill_from_results.py
+        # converts BACK when it regenerates per-sample .dCR.tsv files in GATK's own space.
+        awk -v s="\$s" -F'\\t' -v OFS='\\t' '!/^@/ && \$1!="CONTIG" { \$2 = \$2 - 1; print \$0, s }' "\$f" \\
             >> combined_denoised_copy_ratios.tsv
     done
     gzip combined_denoised_copy_ratios.tsv

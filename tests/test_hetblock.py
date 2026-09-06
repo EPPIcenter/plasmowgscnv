@@ -173,7 +173,9 @@ def test_summary_blocks_column_round_trips(tmp_path):
     hdr, row = out.read_text().strip().split("\n")
     cols = dict(zip(hdr.split("\t"), row.split("\t")))
     assert cols["n_blocks"] == "2"
-    assert cols["blocks"] == "401883-414302:23;418720-441736:36"
+    # blocks are held 1-based inclusive internally and REPORTED 0-based half-open, so only the
+    # starts move -- 401883 -> 401882. Subtracting from the ends too would shorten every block.
+    assert cols["blocks"] == "401882-414302:23;418719-441736:36"
 
 
 def test_summary_blocks_column_empty_when_none(tmp_path):

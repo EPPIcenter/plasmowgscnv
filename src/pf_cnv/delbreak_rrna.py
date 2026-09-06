@@ -71,6 +71,7 @@ from dataclasses import dataclass, asdict
 
 import pysam
 
+from pf_cnv.coords import interval0
 from pf_cnv.delbreak import (
     _bin_means,
     _median,
@@ -391,6 +392,12 @@ def main(argv: list[str] | None = None) -> int:
         scan_to=args.scan_to,
     )
     row = asdict(res)
+    # The catalogued chr07 geometry is 1-based inclusive (it is transcribed from the assembly);
+    # the REPORT is 0-based half-open like every other output. Convert at write time so the
+    # analysis keeps working in the space its constants are written in.
+    if row.get("chr07_dup_start") and row.get("chr07_dup_end"):
+        row["chr07_dup_start"], row["chr07_dup_end"] = interval0(
+            row["chr07_dup_start"], row["chr07_dup_end"])
     with open(args.out, "w", newline="") as fo:
         w = csv.DictWriter(fo, fieldnames=list(row), delimiter="\t")
         w.writeheader()

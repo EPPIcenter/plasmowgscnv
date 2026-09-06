@@ -147,6 +147,20 @@ process DELLY_CALL {
         cat delly_call.err >&2
         exit 0
     fi
+    # A sample Delly cannot ESTIMATE A LIBRARY for is a property of that sample's data, not a run
+    # error: delly needs enough properly-paired reads to fit an insert-size distribution, and a
+    # shallow or badly-paired library never will. It fails DETERMINISTICALLY, so the `retry`
+    # errorStrategy just burns attempts before killing the run -- which is how one such sample took
+    # down a 2204-sample cohort at 99.5% complete, 7.5 h in. Report it the same way a timeout is
+    # reported: an explicit per-sample no-call that survives into delly_status.tsv, exit 0.
+    if [ "\$rc" -ne 0 ] && grep -q 'not enough data to estimate library parameters' delly_call.err; then
+        rm -f ${sample_id}.delly.bcf
+        printf '%s\tno_call_insufficient_data\tdelly could not estimate insert-size parameters for this library (too few properly-paired reads); no SV call was made. This is a property of the sample, not a run error -- delly is optional and standalone, so the sample is simply absent from the delly report.\n' \\
+            ${sample_id} >> ${sample_id}.delly_status.tsv
+        echo "WARN ${sample_id}: delly could not estimate library parameters (too few properly-paired reads) -- reported as no_call_insufficient_data in delly_status.tsv." >&2
+        cat delly_call.err >&2
+        exit 0
+    fi
     if [ "\$rc" -ne 0 ]; then
         cat delly_call.err >&2
         if grep -q 'NOT present in your reference' delly_call.err; then

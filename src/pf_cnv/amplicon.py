@@ -13,6 +13,7 @@ Control = median dCR over the contig's bins OUTSIDE the padded union of that gen
 """
 
 from __future__ import annotations
+from pf_cnv.coords import interval0
 
 import argparse
 import csv
@@ -130,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         fo.write("\t".join(cols) + "\n")
         for r in sorted(rows, key=lambda r: (r["target_gene"], r["rank"])):
             r2 = {"sample": args.sample, "breakpoint_id": r["id"], "breakpoint_name": r["name"], **r}
+            # candidates carry the breakpoint asset's 1-based inclusive span; report 0-based
+            # half-open, and recompute span_bp so `end - start` is the length in the SAME space.
+            r2["start"], r2["end"] = interval0(r2["start"], r2["end"])
+            r2["span_bp"] = r2["end"] - r2["start"]
             fo.write("\t".join(_fmt(r2[c]) for c in cols) + "\n")
     print(f"amplicon: {args.sample} scored {len(rows)} candidates -> {args.out}", file=sys.stderr)
     return 0

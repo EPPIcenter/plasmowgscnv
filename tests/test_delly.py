@@ -105,13 +105,15 @@ def test_cnv_bed_is_trusted_del_dup_bed6(tmp_path):
     # only the trusted DEL qualifies (DUP is LowQual); BED6, 0-based start, strand '+'
     assert len(lines) == 1
     chrom, start, end, name, score, strand = lines[0]
-    assert chrom == "Pf3D7_08_v3" and start == "599999" and end == "610000"
+    # a symbolic <DEL> has a padding base at POS that is not part of the event, so the 0-based
+    # half-open block is [POS, END) -- the start is POS itself, NOT POS-1.
+    assert chrom == "Pf3D7_08_v3" and start == "600000" and end == "610000"
     # name = sample|SVTYPE|PE<n>|SR<n>; score = PE+SR (uncapped)
     toks = name.split("|")
     # shared schema: no call_regions passed, so the block is outside_target and the type is
     # lowercased into the shared dup/del vocabulary
     assert toks[0:4] == ["S", "outside_target", "del", "overlaps_gene=FALSE"]
-    assert toks[4] == "len=10001" and toks[5] == "pe=8" and toks[6] == "sr=4"
+    assert toks[4] == "len=10000" and toks[5] == "pe=8" and toks[6] == "sr=4"
     assert strand == "+"
     assert int(score) >= 0
 
@@ -187,5 +189,8 @@ def test_a_translocation_mate_position_comes_from_POS2_not_END(tmp_path):
     events = parse_vcf(_write(tmp_path / "bnd.vcf", vcf))
     bnd = next(e for e in events if e.svtype == "BND")
     dele = next(e for e in events if e.svtype == "DEL")
-    assert (bnd.chr2, bnd.end) == ("chrB", 5000), "BND mate must be POS2, not END"
-    assert dele.end == 900, "an intra-chromosomal event still uses END"
+    assert (bnd.chr2, bnd.end) == ("chrB", 4999), "BND mate is POS2, reported 0-based"
+    assert bnd.pos == 99, "a BND breakend IS the base at POS, so it converts POS-1"
+    assert (dele.pos, dele.end) == (200, 900), (
+        "a symbolic event's padding base at POS makes [POS, END) the 0-based half-open block, "
+        "so both coordinates pass through unchanged")

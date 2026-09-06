@@ -15,6 +15,10 @@ trusted on its own; this summary encodes the guardrails:
   the point of the flag is that a user ignores Delly for such samples (as they would for any
   known-sWGA sample) rather than mistaking a chimera flood for real structure.
 
+COORDINATES. Delly's VCF is 1-based inclusive; everything this module REPORTS is 0-based
+half-open, matching every other coordinate the pipeline emits so the outputs cross-reference
+directly. The conversion happens once, in ``parse_vcf``, so the TSVs and the BED agree.
+
 Two subcommands:
 
   summarize   one sample's Delly VCF  -> per-sample events TSV, a translocations TSV, and a
@@ -118,6 +122,25 @@ class Event:
         return self.is_pass and self.sr >= min_sr and self.pe >= min_pe
 
 
+def _coords(svtype: str, pos: str, info: dict) -> dict:
+    """VCF (1-based) -> the 0-based half-open coordinates this pipeline reports everywhere.
+
+    The two SV shapes convert DIFFERENTLY, and using one rule for both is an off-by-one:
+
+    * a SYMBOLIC event (<DEL>/<DUP>/<INV>/<INS>) has a padding base at POS that is NOT part of the
+      event, so the event spans 1-based [POS+1, END] -- which is exactly 0-based half-open
+      [POS, END). Both coordinates pass through unchanged, and ``end - pos`` is the true length.
+    * a BND breakend IS the base at POS, so it converts the ordinary way, POS-1. Its mate lives in
+      POS2, NOT in END: Delly sets END = POS+1 for a breakend (a point), so reading END yields the
+      right mate CHROMOSOME with the LOCAL position -- a plausible-looking wrong number that no
+      eyeball catches. The tell is pos2 == pos1+1 on every row.
+    """
+    p = int(pos) if pos.isdigit() else 0
+    if svtype == "BND":
+        return {"pos": max(0, p - 1), "end": max(0, _int(info, "POS2", 0) - 1)}
+    return {"pos": p, "end": _int(info, "END", 0)}
+
+
 def parse_vcf(path: str | Path) -> list[Event]:
     """Parse a (single-sample) Delly VCF/VCF.gz into Event rows."""
     events: list[Event] = []
@@ -134,14 +157,8 @@ def parse_vcf(path: str | Path) -> list[Event]:
             events.append(Event(
                 svtype=svtype,
                 chrom=chrom,
-                pos=int(pos) if pos.isdigit() else 0,
                 chr2=info.get("CHR2", chrom),
-                # For an INTRA-chromosomal event END is the far breakpoint, but for a BND Delly sets
-                # END = POS+1 (the first breakend is a point) and carries the MATE coordinate in
-                # POS2. Reading END for a BND therefore reports the mate chromosome with the local
-                # position -- which silently makes every translocation land at the wrong place.
-                # Prefer POS2 when present; fall back to END for the intra-chromosomal types.
-                end=_int(info, "POS2", 0) or _int(info, "END", 0),
+                **_coords(svtype, pos, info),
                 ct=info.get("CT", "NA"),
                 filt=filt,
                 pe=_int(info, "PE", 0),
@@ -241,7 +258,7 @@ def summarize(args: argparse.Namespace) -> int:
     with open(args.out_bed, "w") as fh:
         for e in events:
             if e.svtype in ("DEL", "DUP") and e.is_trusted(args.min_sr, args.min_pe):
-                start0 = max(0, e.pos - 1)          # Delly POS is 1-based -> BED 0-based
+                start0 = max(0, e.pos)              # already 0-based (converted in parse_vcf)
                 # score = PE + SR supporting reads, UNCAPPED (may exceed BED's 1000 max on purpose);
                 # both counts are labelled in the name so the score's meaning is explicit.
                 score = e.pe + e.sr
