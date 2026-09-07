@@ -71,6 +71,10 @@ workflow COVERAGE_GCNV {
     def train_only    = params.gcnv_train_only as boolean
     def train_mode    = !case_supplied && !build_library && !apply_library &&
                         (params.gcnv_training_subset_fnp || train_only)
+    // Per-sample gCNV status, accumulated from whichever COLLECT_READ_COUNTS branch runs. Every
+    // sample writes a row, so gcnv/gcnv_status.tsv answers "was anything skipped?" definitively
+    // rather than by the absence of a file.
+    def ch_gcnv_status = Channel.empty()
     def do_case       = case_supplied || apply_library || (train_mode && !train_only) ||
                         (build_library && !train_only)
 
@@ -90,7 +94,9 @@ workflow COVERAGE_GCNV {
         ch_gm = Channel.value(file(params.gcnv_model_dir, checkIfExists: true))
         ch_pm = Channel.value(file(params.gcnv_ploidy_model_dir, checkIfExists: true))
         ch_intervals   = MODEL_INTERVALS(ch_gm).intervals
-        ch_case_counts = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts
+        ch_crc = COLLECT_READ_COUNTS(ch_bams, ch_intervals)
+        ch_case_counts = ch_crc.counts
+        ch_gcnv_status = ch_gcnv_status.mix(ch_crc.status)
         ch_case_cohort = ch_cohort
         ch_model_by_cohort = ch_cohort.map { sid, coh -> coh }.unique()
             .combine(ch_gm).combine(ch_pm)                 // [cohort, gcnv_model, ploidy_model]
@@ -103,7 +109,9 @@ workflow COVERAGE_GCNV {
 
         // intervals come from any cluster's model (all clusters share the interval set)
         ch_intervals   = MODEL_INTERVALS(ch_lib.map { cl, g, p -> g }.first()).intervals
-        ch_case_counts = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts
+        ch_crc = COLLECT_READ_COUNTS(ch_bams, ch_intervals)
+        ch_case_counts = ch_crc.counts
+        ch_gcnv_status = ch_gcnv_status.mix(ch_crc.status)
 
         // match: mosdepth over the core clustering windows -> nearest saved centroid
         ch_windows = LIB_MAKE_CORE_WINDOWS(
@@ -143,7 +151,9 @@ workflow COVERAGE_GCNV {
 
         ch_intervals = PREPROCESS_INTERVALS(ch_ref, ch_ioi, ch_exclude_list).intervals
         ch_annotated = ANNOTATE_INTERVALS(ch_ref, ch_intervals).annotated
-        ch_counts    = COLLECT_READ_COUNTS(ch_bams, ch_intervals).counts
+        ch_crc       = COLLECT_READ_COUNTS(ch_bams, ch_intervals)
+        ch_counts    = ch_crc.counts
+        ch_gcnv_status = ch_gcnv_status.mix(ch_crc.status)
 
         // optional training-subset filter (used by TRAIN and BUILD LIBRARY)
         def train_ids = params.gcnv_training_subset_fnp
@@ -240,7 +250,9 @@ workflow COVERAGE_GCNV {
                 // re-count ALL samples over the FILTERED intervals (the models' intervals), then feed
                 // the shared case block keyed by de-novo cluster. Samples whose cluster was skipped
                 // have no model, so the join in the shared block drops them (-> no coverage call).
-                ch_case_counts = COLLECT_READ_COUNTS_LIBCASE(ch_bams, ch_lib_filt).counts
+                ch_crc_lib = COLLECT_READ_COUNTS_LIBCASE(ch_bams, ch_lib_filt)
+                ch_case_counts = ch_crc_lib.counts
+                ch_gcnv_status = ch_gcnv_status.mix(ch_crc_lib.status)
                 ch_case_cohort = ch_cluster_of                    // [sid, cluster] (all samples)
                 ch_model_by_cohort = ch_lib_models                // [cluster, gcnv_model, ploidy_model]
             }
@@ -269,7 +281,9 @@ workflow COVERAGE_GCNV {
                 ch_tgm = ch_tr_gcnv.map { c, m, calls, ploidy -> m }.first()
                 ch_tpm = ch_tr_ploidy.map { c, m, calls -> m }.first()
                 // re-count ALL samples over the FILTERED intervals (the model's intervals)
-                ch_case_counts = COLLECT_READ_COUNTS_CASE(ch_bams, ch_tr_filt.map { c, il -> il }.first()).counts
+                ch_crc_case = COLLECT_READ_COUNTS_CASE(ch_bams, ch_tr_filt.map { c, il -> il }.first())
+                ch_case_counts = ch_crc_case.counts
+                ch_gcnv_status = ch_gcnv_status.mix(ch_crc_case.status)
                 ch_case_cohort = ch_cohort
                 ch_model_by_cohort = ch_cohort.map { sid, coh -> coh }.unique().combine(ch_tgm).combine(ch_tpm)
             }
@@ -310,6 +324,7 @@ workflow COVERAGE_GCNV {
     COMBINE_DCR(POSTPROCESS_CALLS.out.calls.map { _sid, dcr, _iv, _seg -> dcr }.collect())
 
     emit:
+    gcnv_status = ch_gcnv_status
     calls     = POSTPROCESS_CALLS.out.calls
     combined_dcr = COMBINE_DCR.out.combined
     intervals = ch_intervals

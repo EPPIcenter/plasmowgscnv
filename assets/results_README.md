@@ -4,6 +4,18 @@ This directory holds the output of a `wgs_cnv_workflow` run (*P. falciparum* CNV
 sub-directories are present depends on which evidence lines were enabled (`--run_<x>`). See the
 repository `docs/` (`RUN_MODES.md`, `METHODS.md`) for full detail.
 
+## Read this first — `WARNINGS`
+
+A single file at the top of this directory listing **every input or sample a line could not
+process** — a BAM GATK cannot parse, a sample Delly timed out on, and so on. It is written on every
+run, and a clean run says *"No issues detected"* rather than being empty, so an absent problem and
+an unchecked one never look the same.
+
+These are **not** call-quality flags — those live in `calls.tsv` (`confidence`, `coverage_qc`).
+`WARNINGS` is for cases where a line could not run at all for a sample, which means that sample is
+silently missing from that line's evidence unless you look. The per-line detail behind it stays in
+`gcnv/gcnv_status.tsv`, `delly/delly_status.tsv`, etc., which carry a row for **every** sample.
+
 ## Coordinates — 0-based half-open, everywhere
 
 **Every coordinate in this directory is 0-based half-open**, `[start, end)`, the BED convention.
@@ -75,7 +87,7 @@ cannot be merged.
 
 | directory | line | contents |
 |---|---|---|
-| `gcnv/` | GATK gCNV coverage | **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
+| `gcnv/` | GATK gCNV coverage | **`gcnv_status.tsv`** = one row per sample, always (`ok`, or `unparseable_bam` when GATK could not read that BAM — `grep -v ok` lists every input worth investigating; a sample listed there is ABSENT from the gCNV line). **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
 | `hetblock/` | allele-balance (BAF) | `het_summary.tsv` (one row per sample × region; the PRIMARY block in `block_start`/`block_end`, and every qualifying block in `n_blocks`/`blocks` as `start-end:nsites` `;`-joined), `het_sites.tsv.gz` (per-site detail) |
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |

@@ -18,6 +18,8 @@ include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/mai
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS_LOW } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK_RRNA } from './modules/local/combine/main.nf'
+include { COLLATE_TSV as COLLATE_GCNV_STATUS  } from './modules/local/combine/main.nf'
+include { WARNINGS_REPORT } from './modules/local/warn/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
@@ -133,6 +135,9 @@ workflow {
         ch_mono = FWS_WF.out.mono
     }
 
+    // Per-line status tables, gathered into ONE top-level WARNINGS file. Any line that can skip a
+    // sample mixes its table in here; see modules/local/warn/main.nf.
+    def ch_status = Channel.empty()
     def run_integrate = params.run_integrate.toString().toBoolean()
     def no_het = file("${projectDir}/etc/NO_HET.txt")
     def no_fa  = file("${projectDir}/etc/NO_FA.txt")
@@ -268,6 +273,7 @@ workflow {
     if (run_delly && params.genome_fnp) {
         DELLY_SV(ch_bams, params.regions_class_fnp, params.genome_fnp, ch_prep,
                  file(params.call_regions_fnp, checkIfExists: true))
+        ch_status = ch_status.mix(DELLY_SV.out.status)
     } else if (run_delly) {
         log.warn "DELLY_SV skipped: --genome_fnp not provided"
     }
@@ -311,6 +317,13 @@ workflow {
         }
         COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort,
                       cohort_is_shared, ch_gcnv_centroids)
+
+        // One row per sample, always -- `ok`, or `unparseable_bam` for an input GATK could not
+        // read. A sample that is silently absent from the gCNV line looks identical to one that
+        // simply had no data, so this table is what makes a malformed INPUT FILE visible and
+        // actionable rather than a quiet gap in the results.
+        COLLATE_GCNV_STATUS('gcnv_status.tsv', COVERAGE_GCNV.out.gcnv_status.collect())
+        ch_status = ch_status.mix(COLLATE_GCNV_STATUS.out)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {
@@ -357,4 +370,10 @@ workflow {
                        params.covscan_paralog_bed_fnp ?: "${projectDir}/assets/paralog_genes.bed",
                        params.everted_gff_fnp, ch_cov_regions)
     }
+
+    // One WARNINGS file at the top of the results dir, written after every line that can
+    // skip a sample has contributed its status table. `.ifEmpty([])` so the file exists even
+    // when no line produced one -- it then says nothing could be CHECKED, which is a
+    // different statement from 'nothing was wrong'.
+    WARNINGS_REPORT(ch_status.collect().ifEmpty([]))
 }

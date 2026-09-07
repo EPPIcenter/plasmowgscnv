@@ -170,6 +170,25 @@ bin/build_dual_mito_ref.sh <base_ref.fasta> <out_ref.fasta>   # + .fai and GATK 
 (Alternative: `samtools reheader` each BAM to a canonical mito name — normalises the archive
 uniformly but rewrites every BAM. The superset reference is cheaper and needs no per-BAM I/O.)
 
+## A malformed input BAM is reported, not fatal
+
+`COLLECT_READ_COUNTS` writes a row to **`gcnv/gcnv_status.tsv` for every sample, always** — `ok`, or
+`unparseable_bam` when GATK/htsjdk could not decode the file. A sample in the second state produces
+no read counts and is therefore **absent from the gCNV line**, while the run continues.
+
+This exists because such a failure is a property of the *file*, not of the run: one malformed BAM in
+2,500 (a read whose RG tag block had no null terminator → `BufferUnderflowException` in
+`BinaryTagCodec`) failed identically on four retries and took down a whole cohort. Retrying cannot
+help, so the sample is skipped and named.
+
+The guard is deliberately narrow — it requires **both** an htsjdk parse signature in stderr **and** a
+non-OOM exit code, so an out-of-memory kill (137/247/143) or any other error still propagates and
+keeps its retry ladder. Being killed mid-parse must not be mistaken for a malformed file.
+
+> **Check `grep -v ok gcnv/gcnv_status.tsv` after a run.** An empty result is a positive statement
+> that nothing was skipped. Anything listed is an input file that should be investigated,
+> re-aligned or replaced — not a quiet gap in the results.
+
 ## The one parameter that governs coverage resolution
 
 GATK gCNV's `--cnv-coherence-length` (`gcnv_cnv_coherence_length`, default **10000**) is the

@@ -157,7 +157,10 @@ process COLLECT_READ_COUNTS {
     // drops out of the cohort rather than taking the run down; integrate already has a
     // "gCNV never ran for this sample" state, and the marker file below records which and why.
     tuple val(sample_id), path("${sample_id}.counts.tsv"), emit: counts, optional: true
-    path "${sample_id}.gcnv_skipped.txt", emit: skipped, optional: true
+    // EVERY sample writes a status row, success or not -- that is what makes a skip legible. A
+    // marker written only on failure cannot distinguish "nothing was skipped" from "the check never
+    // ran"; a full table can, and `grep -v ok` answers it in one line.
+    path "${sample_id}.gcnv_status.tsv", emit: status
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
@@ -166,6 +169,7 @@ process COLLECT_READ_COUNTS {
     # before it produces any counts. If this BAM is multi-SM, reheader it to a single SM=sample_id
     # first (header-only rewrite; @RG lines only, so a @PG bwa CL record embedding a literal
     # '\\tSM:...' is not miscounted). Single-SM BAMs pass through untouched.
+    printf 'sample\\tgcnv_status\\tnote\\n' > ${sample_id}.gcnv_status.tsv
     in_bam=${bam}
     nsm=\$(samtools view -H ${bam} | grep '^@RG' | grep -oE 'SM:[^[:space:]]+' | sort -u | wc -l)
     if [ "\$nsm" -gt 1 ]; then
@@ -198,9 +202,9 @@ process COLLECT_READ_COUNTS {
         if [ "\$rc" -ne 137 ] && [ "\$rc" -ne 247 ] && [ "\$rc" -ne 143 ] \\
            && grep -qE 'BufferUnderflowException|SAMFormatException|Malformed|CRAMException|corrupt' crc.err; then
             rm -f ${sample_id}.counts.tsv
-            printf '%s\\tunparseable_bam\\tGATK could not parse this BAM (htsjdk record/tag decode error); no read counts were produced, so the sample is absent from the gCNV line. This is a property of the FILE and is identical on every retry -- re-align or replace the BAM, or drop the sample from the cohort.\\n' \\
-                ${sample_id} > ${sample_id}.gcnv_skipped.txt
-            echo "WARN ${sample_id}: unparseable BAM -- skipped for gCNV (see gcnv/skipped/). The run continues without it." >&2
+            printf '%s\\tunparseable_bam\\tGATK could not parse this BAM (htsjdk record/tag decode error); no read counts were produced, so the sample is ABSENT from the gCNV line. This is a property of the FILE and is identical on every retry -- the BAM should be investigated, re-aligned or replaced.\\n' \\
+                ${sample_id} >> ${sample_id}.gcnv_status.tsv
+            echo "WARN ${sample_id}: UNPARSEABLE BAM -- this sample is skipped for gCNV and the run continues WITHOUT it. The input file is malformed and should be investigated; see gcnv/gcnv_status.tsv." >&2
             exit 0
         fi
         exit \$rc
@@ -213,6 +217,8 @@ process COLLECT_READ_COUNTS {
     # SM here, on the counts header, so nothing downstream has to know.
     awk -v s='${sample_id}' 'BEGIN{FS=OFS="\\t"} /^@RG/{for(i=1;i<=NF;i++) if(\$i ~ /^SM:/) \$i="SM:" s} {print}' \\
         ${sample_id}.counts.tsv > counts.norm.tsv && mv counts.norm.tsv ${sample_id}.counts.tsv
+
+    printf '%s\\tok\\t\\n' ${sample_id} >> ${sample_id}.gcnv_status.tsv
     """
 }
 

@@ -76,6 +76,7 @@ workflow DELLY_SV {
     COLLATE_DELLY_BLOCKS('delly_blocks.bed',        DELLY_SUMMARY.out.bed.map            { _s, f -> f }.collect())
 
     emit:
+    status         = COLLATE_DELLY_STATUS.out           // per-sample ok / no_call_* -> WARNINGS
     summary        = DELLY_COLLATE.out.summary          // cohort delly_summary.tsv (with QC flag)
     recurrent      = DELLY_COLLATE.out.recurrent        // recurrent (artifact) breakend loci
     per_sample     = DELLY_SUMMARY.out.summary          // per-sample summary rows
