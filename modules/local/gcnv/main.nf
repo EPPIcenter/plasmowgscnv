@@ -153,7 +153,11 @@ process COLLECT_READ_COUNTS {
     path intervals
 
     output:
-    tuple val(sample_id), path("${sample_id}.counts.tsv"), emit: counts
+    // OPTIONAL: a BAM that GATK cannot PARSE yields no counts (see the script). The sample then
+    // drops out of the cohort rather than taking the run down; integrate already has a
+    // "gCNV never ran for this sample" state, and the marker file below records which and why.
+    tuple val(sample_id), path("${sample_id}.counts.tsv"), emit: counts, optional: true
+    path "${sample_id}.gcnv_skipped.txt", emit: skipped, optional: true
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
@@ -172,12 +176,35 @@ process COLLECT_READ_COUNTS {
         in_bam=reheadered.bam
     fi
 
+    # A BAM that cannot be PARSED is a property of that one file and fails identically every time,
+    # so the retry ladder only burns attempts before taking the whole cohort down -- measured: one
+    # malformed BAM in 2,500 killed a run after 4 identical attempts, with the record's RG tag block
+    # missing its null terminator (java.nio.BufferUnderflowException in BinaryTagCodec). Report it
+    # as an explicit per-sample skip and continue, the same contract DELLY_CALL uses.
+    #
+    # NARROW ON PURPOSE. Only htsjdk PARSE failures are treated this way; anything else (OOM, a
+    # missing contig, a bad interval list) still exits non-zero so the retry ladder and the run's
+    # own error handling see it. An OOM exit code is excluded explicitly -- being killed mid-parse
+    # must not be mistaken for a malformed file.
+    rc=0
     gatk CollectReadCounts --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
         --intervals ${intervals} \\
         --input \$in_bam \\
         --format TSV \\
         --interval-merging-rule OVERLAPPING_ONLY \\
-        --output ${sample_id}.counts.tsv
+        --output ${sample_id}.counts.tsv 2> crc.err || rc=\$?
+    cat crc.err >&2
+    if [ "\$rc" -ne 0 ]; then
+        if [ "\$rc" -ne 137 ] && [ "\$rc" -ne 247 ] && [ "\$rc" -ne 143 ] \\
+           && grep -qE 'BufferUnderflowException|SAMFormatException|Malformed|CRAMException|corrupt' crc.err; then
+            rm -f ${sample_id}.counts.tsv
+            printf '%s\\tunparseable_bam\\tGATK could not parse this BAM (htsjdk record/tag decode error); no read counts were produced, so the sample is absent from the gCNV line. This is a property of the FILE and is identical on every retry -- re-align or replace the BAM, or drop the sample from the cohort.\\n' \\
+                ${sample_id} > ${sample_id}.gcnv_skipped.txt
+            echo "WARN ${sample_id}: unparseable BAM -- skipped for gCNV (see gcnv/skipped/). The run continues without it." >&2
+            exit 0
+        fi
+        exit \$rc
+    fi
 
     # GATK takes the sample name from the BAM's @RG SM tag, which need not equal sample_id
     # (SM may carry plate/well prefixes). That name propagates through the caller into
