@@ -18,7 +18,6 @@ include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/mai
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS_LOW } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK_RRNA } from './modules/local/combine/main.nf'
-include { COLLATE_TSV as COLLATE_GCNV_STATUS  } from './modules/local/combine/main.nf'
 include { WARNINGS_REPORT } from './modules/local/warn/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
@@ -318,12 +317,21 @@ workflow {
         COVERAGE_GCNV(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_cohort,
                       cohort_is_shared, ch_gcnv_centroids)
 
-        // One row per sample, always -- `ok`, or `unparseable_bam` for an input GATK could not
-        // read. A sample that is silently absent from the gCNV line looks identical to one that
-        // simply had no data, so this table is what makes a malformed INPUT FILE visible and
-        // actionable rather than a quiet gap in the results.
-        COLLATE_GCNV_STATUS('gcnv_status.tsv', COVERAGE_GCNV.out.gcnv_status.collect())
-        ch_status = ch_status.mix(COLLATE_GCNV_STATUS.out)
+        // One row per sample per COUNTING PASS -- `ok`, or `unparseable_bam` for an input GATK
+        // could not read. A sample silently absent from the gCNV line looks identical to one that
+        // simply had no data, so this table is what makes a malformed INPUT FILE visible.
+        //
+        // collectFile, NOT a staged collate: in --gcnv_build_library mode every sample is counted
+        // TWICE (once over the preprocessed intervals for training, once over the filtered ones for
+        // case calling), so two identically-named status files exist per sample and staging them
+        // together is a name collision. Merging by CONTENT sidesteps that -- and it keeps both
+        // rows, which matters because the passes are not interchangeable: a failure in the training
+        // pass only drops the sample from model training, while a failure in the case pass means it
+        // gets no calls at all. Collapsing them to one row could hide either.
+        ch_gcnv_status_tsv = COVERAGE_GCNV.out.gcnv_status
+            .collectFile(name: 'gcnv_status.tsv', keepHeader: true, skip: 1, sort: true,
+                         storeDir: "${params.outdir}/gcnv")
+        ch_status = ch_status.mix(ch_gcnv_status_tsv)
 
         // Phase 3: rule-based genotype per sample, then truth-table integration across all lines.
         if (run_integrate) {

@@ -108,12 +108,62 @@ def load_manifest(fn: str | Path | None) -> dict[str, str]:
     return m
 
 
+class WindowRatios:
+    """The per-(sample, window) ratio rows, built ON DEMAND rather than held in a list.
+
+    Materialising one dict per (sample, window) was the dominant memory term at cohort scale: a
+    2,500-sample run is millions of rows, and a dict costs several times what the two floats in it
+    do. Nothing needs them all at once -- the three consumers (the windows TSV, ``summarise`` and
+    ``write_ratios_bed``) each make a single pass -- so rows are yielded one at a time and freed by
+    the consumer. Allocation was never the problem; RETENTION was.
+
+    Re-iterable on purpose: a bare generator would silently yield nothing on the second pass, which
+    would look like an empty result rather than an error. Iterating recomputes one division per row,
+    which is far cheaper than the memory it replaces.
+    """
+
+    __slots__ = ("_norm", "_windows", "_clusters", "_members", "_cmed")
+
+    def __init__(self, norm, windows, clusters, members, cmed):
+        self._norm, self._windows = norm, windows
+        self._clusters, self._members, self._cmed = clusters, members, cmed
+
+    def __iter__(self):
+        for key, (gene, chrom, st, en) in self._windows:
+            for c in self._clusters:
+                cm = self._cmed.get((key, c))
+                if cm is None:
+                    continue
+                for s in self._members[c]:
+                    v = self._norm[s].get(key)
+                    if v is None:
+                        continue
+                    yield dict(sample=s, cohort=c, gene=gene, chrom=chrom, start=st, end=en,
+                               sample_norm=v, ratio=v / cm if cm > 0 else float("nan"))
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+
 def profile(region_files, manifest_fn):
-    """Return list of dict rows: sample, cohort, gene, chrom, start, end, sample_norm, ratio."""
+    """Return a :class:`WindowRatios` yielding rows: sample, cohort, gene, chrom, start, end,
+    sample_norm, ratio. Lazily built -- see the class docstring for why it is not a list."""
     manifest = load_manifest(manifest_fn)
-    # per sample: chromosome median (from __core__), and gene-tile depths
-    sample_chrom_med: dict[str, dict[str, float]] = {}
-    sample_gene: dict[str, list] = {}
+    # MEMORY. Everything here scales with COHORT SIZE, and it is PYTHON OBJECT overhead rather than
+    # the numbers that dominates -- the same pathology cluster.py's streaming rewrite fixed. Two
+    # rules keep the peak flat:
+    #
+    #   * NOTHING PER-SAMPLE IS HELD ACROSS SAMPLES. A sample is read, normalised and reduced to its
+    #     `norm` entry inside ONE iteration, so its raw tiles and its per-chromosome medians die
+    #     immediately. The two loops this replaced held every sample's tile list simultaneously
+    #     before normalising any of them, which put the whole cohort in memory at once.
+    #   * WINDOW KEYS ARE INTERNED through `canon`, so N_samples x N_windows equal-but-distinct
+    #     tuples collapse to one object per window.
+    #
+    # What survives is `norm` (one float per sample per window), which is the irreducible part.
+    norm: dict[str, dict[tuple, float]] = {}
+    win_meta: dict[tuple, tuple] = {}
+    canon: dict[tuple, tuple] = {}
     for fn in region_files:
         s = _sid(fn)
         core_by_chrom: dict[str, list[float]] = {}
@@ -123,35 +173,20 @@ def profile(region_files, manifest_fn):
                 core_by_chrom.setdefault(chrom, []).append(dp)
             else:
                 gene_rows.append((chrom, st, en, name, dp))
-        sample_chrom_med[s] = {c: median(v) for c, v in core_by_chrom.items() if v}
-        sample_gene[s] = gene_rows
-
-    samples = sorted(sample_gene)
-    # step 1: per-sample chromosome-median normalisation
-    norm: dict[str, dict[tuple, float]] = {}
-    win_meta: dict[tuple, tuple] = {}
-    canon: dict[tuple, tuple] = {}
-    # MEMORY. This holds every sample's windows at once, so the cost scales with COHORT SIZE and it
-    # is Python object overhead, not the numbers, that dominates (the same pathology cluster.py hit).
-    # Two cheap wins, both worth keeping:
-    #   * the window key is INTERNED via `canon`, so N_samples x N_windows distinct tuples
-    #     collapse to N_windows -- otherwise every sample allocates its own equal-but-distinct key;
-    #   * each sample's raw tile list is DROPPED as soon as it is normalised, rather than being held
-    #     until the function returns; it is dead after this loop.
-    for s in samples:
-        norm[s] = {}
-        chrom_med = sample_chrom_med.get(s, {})
-        for chrom, st, en, gene, dp in sample_gene[s]:
+        chrom_med = {c: median(v) for c, v in core_by_chrom.items() if v}
+        core_by_chrom = None
+        ns = norm[s] = {}
+        for chrom, st, en, gene, dp in gene_rows:
             med = chrom_med.get(chrom)
             # setdefault returns the FIRST tuple stored for this window, so every sample's norm dict
-            # shares one key object per window instead of retaining its own equal-but-distinct copy.
-            # The lookup tuple built here is transient; only the canonical one is kept.
+            # shares one key object per window. The lookup tuple built here is transient.
             key = canon.setdefault((chrom, st, en), (chrom, st, en))
             win_meta[key] = (gene, chrom, st, en)   # last gene wins, as before
             if med and med > 0:
-                norm[s][key] = dp / med
-        sample_gene[s] = ()              # free this sample's tiles now, not at return
-    sample_gene.clear()
+                ns[key] = dp / med
+        gene_rows = None
+
+    samples = sorted(norm)
 
     # step 2: per-window median across samples IN THE SAME CLUSTER
     def cohort_of(s):
@@ -160,20 +195,15 @@ def profile(region_files, manifest_fn):
     clusters = sorted({cohort_of(s) for s in samples})
     cluster_members = {c: [s for s in samples if cohort_of(s) == c] for c in clusters}
 
-    rows = []
-    for key, (gene, chrom, st, en) in sorted(win_meta.items()):
+    # Per-window, per-cluster median -- the only thing step 2 needs to keep. Everything else the
+    # rows carry is already in `norm` / `win_meta`, so the rows themselves need not exist.
+    cmed: dict[tuple, float] = {}
+    for key, _meta in win_meta.items():
         for c in clusters:
             vals = [norm[s][key] for s in cluster_members[c] if key in norm[s]]
-            if not vals:
-                continue
-            cmed = median(vals)
-            for s in cluster_members[c]:
-                if key not in norm[s]:
-                    continue
-                ratio = norm[s][key] / cmed if cmed > 0 else float("nan")
-                rows.append(dict(sample=s, cohort=c, gene=gene, chrom=chrom,
-                                 start=st, end=en, sample_norm=norm[s][key], ratio=ratio))
-    return rows
+            if vals:
+                cmed[(key, c)] = median(vals)
+    return WindowRatios(norm, sorted(win_meta.items()), clusters, cluster_members, cmed)
 
 
 def _longest_block(tiles, predicate, max_gap=0):
