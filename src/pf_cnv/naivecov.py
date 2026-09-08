@@ -130,14 +130,28 @@ def profile(region_files, manifest_fn):
     # step 1: per-sample chromosome-median normalisation
     norm: dict[str, dict[tuple, float]] = {}
     win_meta: dict[tuple, tuple] = {}
+    canon: dict[tuple, tuple] = {}
+    # MEMORY. This holds every sample's windows at once, so the cost scales with COHORT SIZE and it
+    # is Python object overhead, not the numbers, that dominates (the same pathology cluster.py hit).
+    # Two cheap wins, both worth keeping:
+    #   * the window key is INTERNED via `canon`, so N_samples x N_windows distinct tuples
+    #     collapse to N_windows -- otherwise every sample allocates its own equal-but-distinct key;
+    #   * each sample's raw tile list is DROPPED as soon as it is normalised, rather than being held
+    #     until the function returns; it is dead after this loop.
     for s in samples:
         norm[s] = {}
+        chrom_med = sample_chrom_med.get(s, {})
         for chrom, st, en, gene, dp in sample_gene[s]:
-            med = sample_chrom_med.get(s, {}).get(chrom)
-            key = (chrom, st, en)
-            win_meta[key] = (gene, chrom, st, en)
+            med = chrom_med.get(chrom)
+            # setdefault returns the FIRST tuple stored for this window, so every sample's norm dict
+            # shares one key object per window instead of retaining its own equal-but-distinct copy.
+            # The lookup tuple built here is transient; only the canonical one is kept.
+            key = canon.setdefault((chrom, st, en), (chrom, st, en))
+            win_meta[key] = (gene, chrom, st, en)   # last gene wins, as before
             if med and med > 0:
                 norm[s][key] = dp / med
+        sample_gene[s] = ()              # free this sample's tiles now, not at return
+    sample_gene.clear()
 
     # step 2: per-window median across samples IN THE SAME CLUSTER
     def cohort_of(s):
