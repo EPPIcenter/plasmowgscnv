@@ -29,13 +29,26 @@ __all__ = ["load_exclude_regions", "parse_ad_table", "compute_fws", "main"]
 def parse_ad_table(fn, samples, exclude=None):
     """Read a bcftools query AD table over biallelic **SNP** sites.
 
-    Returns plasgenomicsutils' :class:`AlleleDepths` (>=0.3.0), which carries the per-site/per-sample
-    ``ref``/``depth``/``sumsq`` arrays plus the population allele totals, and reports how many sites
-    were multiallelic or trimmed. It exposes ``.ref`` and ``.nonref`` (all non-reference
-    alleles summed, which at a biallelic SNP is simply the ALT depth), so the pair this pipeline
-    reasons about is still one attribute away.
+    Returns whatever the installed plasgenomicsutils returns: an :class:`AlleleDepths` (>=0.3.0,
+    exposing ``.ref`` / ``.nonref``) or a plain ``(ref, alt)`` tuple (<=0.2.x). Use `ref_alt` to get
+    the pair from either -- do NOT unpack or attribute-access this directly.
     """
     return read_ad_table(fn, samples, exclude, snps_only=True)
+
+
+def ref_alt(depths, alt=None):
+    """(ref, alt) matrices from EITHER plasgenomicsutils return shape.
+
+    `src/` is BIND-MOUNTED into the container while plasgenomicsutils is baked into the image, so
+    this module routinely runs against a library version it was not developed on -- which is exactly
+    how a live run died with `AttributeError: 'tuple' object has no attribute 'n_sites'`. Insulating
+    here is the adapter's job; the two-matrix form is the common denominator both versions accept.
+    """
+    if alt is not None:                       # already the two-matrix form
+        return depths, alt
+    if hasattr(depths, "ref"):                # >=0.3.0 AlleleDepths
+        return depths.ref, depths.nonref
+    return depths[0], depths[1]               # <=0.2.x (ref, alt) tuple
 
 
 def compute_fws(depths, alt=None, min_depth: int = 10, n_bins: int = 10,
@@ -45,11 +58,13 @@ def compute_fws(depths, alt=None, min_depth: int = 10, n_bins: int = 10,
     Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws` pinned to
     ``estimator="ratio"`` so the tuned monoclonality threshold stays valid.
 
-    Takes an :class:`AlleleDepths` (what ``parse_ad_table`` now returns), or the two
-    ``[n_sites, n_samples]`` biallelic matrices as ``(ref, alt)`` -- upstream accepts both and so
-    does this, which is what keeps the older two-matrix call sites working.
+    Takes whatever ``parse_ad_table`` returned, or the two ``[n_sites, n_samples]`` biallelic
+    matrices as ``(ref, alt)``. Normalised to the TWO-MATRIX form before being handed upstream: both
+    the 0.2.x and 0.3.x signatures accept that, so this one call works against either installed
+    version.
     """
-    return _compute_fws(depths, alt, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
+    r, a = ref_alt(depths, alt)
+    return _compute_fws(r, a, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
                         min_alt_samples=min_pop_alt_samples)
 
 
@@ -77,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     exclude = load_exclude_regions(args.exclude_call_regions)
     depths = parse_ad_table(args.ad_table, samples, exclude)
-    n_sites = depths.n_sites
+    ref, _alt = ref_alt(depths)
+    n_sites = int(ref.shape[0])
     if n_sites == 0:
         raise SystemExit("no usable biallelic SNP sites parsed from the AD table")
     fws, n_info = compute_fws(depths, min_depth=args.min_depth, n_bins=args.n_bins,
@@ -94,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     n_ok = int(np.sum(np.isfinite(fws)))
     # AlleleDepths.multiallelic_note() reports what the parser had to collapse or trim -- its own
     # view of what it discarded, which used to be invisible. It is '' when nothing happened.
-    note = depths.multiallelic_note()
+    # Only >=0.3.0 reports what it collapsed or trimmed; older versions simply have nothing to say.
+    note = depths.multiallelic_note() if hasattr(depths, "multiallelic_note") else ""
     print(f"fws: {n_ok} samples scored over {n_sites} sites; "
           f"{n_mono} monoclonal (Fws>={args.monoclonal_threshold})"
           + (f"; {note}" if note else ""), file=sys.stderr)
