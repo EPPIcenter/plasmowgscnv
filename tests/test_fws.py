@@ -91,3 +91,47 @@ def test_main_runs_end_to_end_and_writes_the_table(tmp_path, capsys):
     got = {r.split("\t")[0]: r.split("\t") for r in rows}
     assert set(got) == {"S1", "S2"}
     assert got["S1"][3] == "True" and got["S2"][3] == "False"
+
+
+# --------------------------------------------------------------------------- #
+# version-agnostic adapter: `src/` is bind-mounted while plasgenomicsutils is baked into the image,
+# so this module routinely runs against a library version it was not developed on.
+# --------------------------------------------------------------------------- #
+def test_ref_alt_accepts_both_library_return_shapes():
+    from pf_cnv.fws import ref_alt
+
+    class NewStyle:                      # >=0.3.0 AlleleDepths
+        ref = np.array([[10.0, 8.0]])
+        nonref = np.array([[5.0, 2.0]])
+
+    r1, a1 = ref_alt(NewStyle())
+    r2, a2 = ref_alt((np.array([[10.0, 8.0]]), np.array([[5.0, 2.0]])))   # <=0.2.x tuple
+    r3, a3 = ref_alt(np.array([[10.0, 8.0]]), np.array([[5.0, 2.0]]))     # explicit two-matrix
+    for r, a in ((r1, a1), (r2, a2), (r3, a3)):
+        assert list(r[0]) == [10.0, 8.0] and list(a[0]) == [5.0, 2.0]
+
+
+def test_main_survives_a_library_that_returns_a_TUPLE(tmp_path, monkeypatch):
+    """The live failure: an older plasgenomicsutils returns (ref, alt), and reading `.n_sites` off it
+    raised `AttributeError: 'tuple' object has no attribute 'n_sites'` mid-run."""
+    import pf_cnv.fws as f
+    real = f.read_ad_table
+    monkeypatch.setattr(f, "read_ad_table",
+                        lambda *a, **k: tuple(x for x in _pair(real(*a, **k))))
+    ad = tmp_path / "ad.tsv"
+    ad.write_text("\n".join(
+        f"Pf3D7_01_v3\t{1000 + i}\tA\tT\t{20 if i % 3 else 0},{0 if i % 3 else 20}\t10,10"
+        for i in range(60)) + "\n")
+    samples = tmp_path / "s.txt"; samples.write_text("S1\nS2\n")
+    out = tmp_path / "fws.tsv"
+    assert f.main(["--ad-table", str(ad), "--samples", str(samples), "--out", str(out),
+                   "--min-depth", "5", "--n-bins", "5", "--min-pop-alt-samples", "1"]) == 0
+    rows = out.read_text().strip().split("\n")[1:]
+    got = {r.split("\t")[0]: r.split("\t")[3] for r in rows}
+    assert got == {"S1": "True", "S2": "False"}
+
+
+def _pair(d):
+    """Force whatever the installed library returns into the OLD (ref, alt) tuple shape."""
+    from pf_cnv.fws import ref_alt
+    return ref_alt(d)

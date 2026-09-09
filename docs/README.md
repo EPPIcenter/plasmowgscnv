@@ -176,6 +176,13 @@ uniformly but rewrites every BAM. The superset reference is cheaper and needs no
 `unparseable_bam` when GATK/htsjdk could not decode the file. A sample in the second state produces
 no read counts and is therefore **absent from the gCNV line**, while the run continues.
 
+In `--gcnv_build_library` mode each sample is counted **twice** (once over the preprocessed
+intervals for training, once over the filtered ones for case calling), so it gets **one row per
+pass**. They are kept separate on purpose: a failure in the training pass only drops the sample from
+model training, while a failure in the case pass means it gets no calls at all — collapsing them to
+one row would hide the difference. The passes read different interval sets, so a malformed read can
+be traversed in one and not the other.
+
 This exists because such a failure is a property of the *file*, not of the run: one malformed BAM in
 2,500 (a read whose RG tag block had no null terminator → `BufferUnderflowException` in
 `BinaryTagCodec`) failed identically on four retries and took down a whole cohort. Retrying cannot

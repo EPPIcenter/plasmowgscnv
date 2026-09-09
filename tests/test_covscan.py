@@ -728,3 +728,92 @@ def test_no_neutral_list_is_unchanged_behaviour():
     from pf_cnv.covscan import reference_samples
     disp = np.array([0.1, 0.1, 0.1, 0.5, 0.5])
     assert list(reference_samples(disp, 0.35, 0.25, 2)) == [True, True, True, False, False]
+
+
+# --- footprint selection ---------------------------------------------------------------
+# MDR1 catalogues 28 spans and GCH1 10, so which one becomes the sample's row is a real calling
+# decision, not a reporting detail. Ranking on |z| favours the widest span (aggregate z grows with
+# the window count) and the widest span carries the most diluted cn_est, which then fails the copy
+# test and files a true carrier as `ambiguous`.
+
+def test_footprint_pref_default_is_the_published_z_rule():
+    """Pinned because every published run used it: on |z| the LONGER span wins, diluted cn_est and
+    all. Ranking on fit instead is better only at high carrier prevalence -- see footprint_pref."""
+    narrow = covscan.footprint_pref("MDR1", z=10.8, cn=1.90, n_windows=29)
+    wide = covscan.footprint_pref("MDR1", z=14.6, cn=1.465, n_windows=71)
+    assert wide > narrow
+
+
+def test_footprint_pref_fit_mode_prefers_the_better_copy_estimate():
+    """The wide span has the HIGHER z (z grows with window count) and must still lose on fit."""
+    narrow = covscan.footprint_pref("MDR1", z=10.8, cn=1.90, n_windows=29, mode="fit")
+    wide = covscan.footprint_pref("MDR1", z=14.6, cn=1.465, n_windows=71, mode="fit")
+    assert narrow > wide
+
+
+def test_footprint_pref_direction_beats_magnitude_in_both_modes():
+    """A depletion at a duplication locus must never outrank a duplication, however strong."""
+    for mode in ("z", "fit"):
+        depletion = covscan.footprint_pref("MDR1", z=-40.0, cn=0.2, n_windows=99, mode=mode)
+        weak_dup = covscan.footprint_pref("MDR1", z=4.1, cn=1.3, n_windows=20, mode=mode)
+        assert weak_dup > depletion, mode
+    # ... and the sign flips at a deletion locus, where hrp names carry the direction
+    assert (covscan.footprint_pref("hrp3", z=-9.0, cn=0.1, n_windows=20, mode="fit")
+            > covscan.footprint_pref("hrp3", z=9.0, cn=2.0, n_windows=20, mode="fit"))
+
+
+def test_footprint_pref_fit_ignores_tiny_spans_but_still_orders_them():
+    """A 2-window span can post a high cn_est on noise; it must not win on fit."""
+    tiny = covscan.footprint_pref("MDR1", z=5.0, cn=4.0, n_windows=2, mode="fit")
+    real = covscan.footprint_pref("MDR1", z=8.0, cn=1.6, n_windows=40, mode="fit")
+    assert real > tiny
+    assert covscan.footprint_pref("MDR1", z=9.0, cn=4.0, n_windows=2, mode="fit") > tiny
+
+
+def test_footprint_pref_fit_tolerates_a_missing_copy_estimate():
+    nan_cn = covscan.footprint_pref("MDR1", z=12.0, cn=float("nan"), n_windows=40, mode="fit")
+    real = covscan.footprint_pref("MDR1", z=6.0, cn=1.5, n_windows=40, mode="fit")
+    assert real > nan_cn, "a footprint with no copy estimate cannot win on fit"
+
+
+# --- runner-up margin (multiplicity correction) ----------------------------------------
+# Picking the best-fitting of 28 catalogued MDR1 spans is a maximum statistic: on a true negative
+# it cherry-picks whichever span looks most amplified. The margin is what separates "one span
+# genuinely fits this event" from "several look equally unremarkable".
+
+_Z = [10.8, 14.6]          # narrow span has the LOWER z ...
+_CN = [1.90, 1.465]        # ... and the better copy estimate
+_NW = [29, 71]
+
+
+def test_select_footprint_z_mode_takes_the_wider_span():
+    assert covscan.select_footprint("MDR1", _Z, _CN, _NW) == 1
+
+
+def test_select_footprint_fit_takes_the_better_fit_when_the_margin_is_met():
+    assert covscan.select_footprint("MDR1", _Z, _CN, _NW, mode="fit", fit_margin=0.2) == 0
+
+
+def test_select_footprint_falls_back_to_z_when_the_margin_is_not_met():
+    """0.90 vs 0.465 is a 0.435-copy gap; asking for 0.6 must return the conservative pick."""
+    assert covscan.select_footprint("MDR1", _Z, _CN, _NW, mode="fit", fit_margin=0.6) == 1
+
+
+def test_select_footprint_margin_is_measured_against_the_runner_up_not_the_field():
+    """Three candidates: the top two are near-tied, so a clear third must not rescue the winner."""
+    z, cn, nw = [5.0, 6.0, 7.0], [2.00, 1.95, 1.10], [30, 30, 30]
+    assert covscan.select_footprint("MDR1", z, cn, nw, mode="fit", fit_margin=0.3) == 2  # z winner
+    assert covscan.select_footprint("MDR1", z, cn, nw, mode="fit", fit_margin=0.02) == 0
+
+
+def test_select_footprint_single_candidate_needs_no_margin():
+    assert covscan.select_footprint("MDR1", [8.0], [1.7], [30], mode="fit", fit_margin=5.0) == 0
+
+
+def test_select_footprint_direction_filters_before_anything_else():
+    """A huge depletion at a duplication locus is excluded from the pool, not merely outranked."""
+    z, cn, nw = [-40.0, 4.2], [0.15, 1.6], [80, 30]
+    assert covscan.select_footprint("MDR1", z, cn, nw, mode="fit", fit_margin=0.1) == 1
+    assert covscan.select_footprint("MDR1", z, cn, nw) == 1
+    # with nothing aligned, the strongest is still reported so the row shows the disagreement
+    assert covscan.select_footprint("MDR1", [-40.0, -5.0], [0.15, 0.9], [80, 30]) == 0

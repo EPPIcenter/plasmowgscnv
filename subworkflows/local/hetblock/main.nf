@@ -82,6 +82,9 @@ workflow HET_EVIDENCE {
     COLLATE_HET_BLOCK_SUB('het_blocks.subthreshold.bed', HETBLOCK.out.block_sub.map { _s, _g, f -> f }.collect())
 
     emit:
+    // The cohort-level collation, for consumers that want ONE file rather than N per-sample ones
+    // (INTEGRATE: staging 25,000 per-sample het summaries segfaulted bash at 2,500 samples).
+    combined = COLLATE_HET_SUMMARY.out
     summary = HETBLOCK.out.summary
     sites   = HETBLOCK.out.sites
     block   = HETBLOCK.out.block

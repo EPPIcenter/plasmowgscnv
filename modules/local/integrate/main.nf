@@ -176,6 +176,7 @@ process INTEGRATE {
     path delbreak_rrnas, stageAs: 'dbr/*'
     path amplicons, stageAs: 'amp/*'
     path covscan_loci
+    path microdup
     path call_regions
     path extra_regions
 
@@ -186,6 +187,14 @@ process INTEGRATE {
     path 'amplicon_scores.tsv',  emit: amplicon_scores
 
     script:
+    // gCNV is NO LONGER REQUIRED. integrate builds its sample universe as the UNION over every
+    // line, and every gCNV-derived field degrades to empty rather than erroring, so a run with
+    // --run_gcnv false still produces calls.tsv from covscan + het + faceaway + naivecov +
+    // delbreak + microdup. That matters on a real cohort: covscan alone carries a lot, and the
+    // small-cohort case where gCNV is the weakest is exactly where it used to take everything
+    // else down with it.
+    def gt_arg  = genotypes.name   != 'NO_GT.txt'  ? '--genotype gt'   : ''
+    def md_arg  = microdup.name    != 'NO_MICRODUP.txt' ? "--microdup ${microdup}" : ''
     def het_arg = hetsummaries.name != 'NO_HET.txt' ? '--hetblock het' : ''
     def fa_arg  = faceaways.name   != 'NO_FA.txt'  ? '--faceaway fa'   : ''
     def nc_arg  = naivecov_summary.name != 'NO_NC.txt' ? "--naivecov ${naivecov_summary}" : ''
@@ -196,7 +205,7 @@ process INTEGRATE {
     // extra_regions carries the add-on loci; only its emit_call=1 rows become calls.tsv rows.
     def xr_arg  = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
     """
-    python -m pf_cnv.integrate --genotype gt ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} ${cs_arg} \\
+    python -m pf_cnv.integrate ${gt_arg} ${md_arg} ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} ${cs_arg} \\
         ${dbr_arg} ${xr_arg} \\
         --call-regions ${call_regions} \\
         --faceaway-proportion-threshold ${params.faceaway_proportion_threshold} \\

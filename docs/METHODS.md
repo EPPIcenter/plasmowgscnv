@@ -69,11 +69,19 @@ Copied from MalariaGEN stage 05 (`tandem_dup_breakpoints_20250128.txt`,
   (the `second_breakpoint_start`) is a digit transposition. `src/pf_cnv/bpcheck.py` now
   fails CI on this class of error (start ≤ end, ascending breakpoints, unique ids).
 
-**GCH1 promoter caveat:** `PfGCH1_promoter_dup_1` (Pf3D7_12_v3:973,800–974,276, ~476 bp,
-Ravenhall 2016) is carried with `use=0` — it is too short for the coverage HMM and fires in
-~half of samples via faceaway. It is a faceaway-only target needing bespoke handling. The
-`use=1` GCH1 breakpoints capture the SE-Asian gene amplifications but **not** the African
-promoter events (a documented gap).
+**GCH1 promoter — MOVED OUT of the tandem catalogue (2026-09-08).** The row formerly carried
+there as `PfGCH1_promoter_dup_1` (`use=0`) has been **deleted**, because a `use=0` row is one
+edit away from being switched on and enabling it would not do what the person expects: at ~437 bp
+the event is smaller than one covscan window (500 bp), 14× below `--fine-min-span` and 46× below
+`--min-span`, so every footprint consumer averages it away, and via faceaway it fired in ~half of
+all samples.
+
+It now lives in **`assets/microdup_regions.onebased.tsv`** and is called by
+`src/pf_cnv/microdup.py` + `microdup_cohort.py`, which are built for sub-kilobase events. Measured
+coordinates are **Pf3D7_12_v3:973,804–974,240 (437 bp)**, confirmed TANDEM: 82.9% of reads clipped
+at the left edge carry a head matching reference ending at the right edge, versus 0 of 13 in
+non-carriers. The `use=1` GCH1 breakpoints still capture the SE-Asian gene amplifications; the
+African promoter events are now covered by microdup rather than being a documented gap.
 
 ## faceaway / same-direction (`src/pf_cnv/faceaway.py`)
 

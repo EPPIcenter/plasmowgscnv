@@ -491,6 +491,99 @@ def gc_correct(lr: np.ndarray, gc: np.ndarray, n_bin: int = 20, min_bin: int = 5
     return out
 
 
+def footprint_pref(gene, z, cn, n_windows, ploidy=1, min_windows=6, z_call=4.0, mode="z"):
+    """Sort key choosing WHICH catalogued footprint becomes a sample's reported/called row.
+
+    This is a CALLING decision, not a reporting one: the winning row's `call` is what integrate
+    reads. It only bites where a locus catalogues several spans -- MDR1 has 28, GCH1 10, CRT 7,
+    plasmepsin 3.
+
+    Direction always dominates. A footprint pointing the wrong way (a depletion at a duplication
+    locus) is evidence AGAINST the call, never the best evidence for it, so it wins only when
+    nothing points the right way -- and then the row visibly shows covscan disagreeing.
+
+    `mode="z"` (the default, and what every published run used) breaks ties on |z|.
+    `mode="fit"` breaks them on the copy-estimate deviation from `ploidy`, with |z| behind it.
+
+    WHICH IS RIGHT DEPENDS ON CARRIER PREVALENCE, which is why neither is hard-coded and the
+    default stays where the published results are. Measured 2026-09-08:
+
+    * z is LENGTH-CONFOUNDED. Aggregate z grows with the window count, so among spans that all
+      contain the real amplicon the WIDEST wins, and a span wider than the sample's own event
+      averages amplified with flat sequence -- so the winner carries the most DILUTED cn_est and
+      the copy test can file a true carrier as `ambiguous`. Null-free fold per span on cohort7
+      MDR1 carriers: gene body 3.23x, dup_3 (14.7 kb) 1.40x, dup_19 (35.8 kb) 1.34x, dup_8
+      (199 kb) 1.07x.
+    * At HIGH prevalence that dilution dominates and fit wins by a lot. Within one cluster at 75%
+      carrier prevalence with a neutral list, confident recall went 0.066 -> 0.775 (MDR1),
+      0.274 -> 0.844 (plasmepsin), 0.244 -> 0.671 (GCH1), at no precision cost.
+    * At the LOW prevalence of a real cohort, fit LOSES. Re-scored on run A (2,185 samples,
+      carriers 7.1-13.3%) against Pf8: MDR1 precision 1.000 -> 0.802, plasmepsin 1.000 -> 0.574,
+      GCH1 0.903 -> 0.713. Only GCH1 gained recall (0.493 -> 0.614).
+
+    The mechanism behind that loss is MULTIPLICITY, not weak evidence: picking the best-fitting of
+    28 spans is a maximum statistic, so for a true negative it cherry-picks the most favourable
+    span. Gating fit behind `z_call` was tried and changed NOTHING (the winners already clear it),
+    which rules out low-significance spans as the cause. A fit rule therefore needs a multiplicity
+    correction -- penalise by the number of candidates, or require the winner to beat the runner-up
+    -- before it can be a safe default. `z_call` is kept in the signature for that work.
+
+    `min_windows` stops a 2-window span winning on a cn_est posted from noise.
+    """
+    want_dup = not str(gene).lower().startswith("hrp")
+    aligned = 1 if (z > 0) == want_dup else 0
+    if mode != "fit":
+        return (aligned, abs(z))
+    eff = (cn - ploidy) if want_dup else (ploidy - cn)
+    if not np.isfinite(eff) or n_windows < min_windows:
+        eff = float("-inf")
+    return (aligned, eff, abs(z))
+
+
+def select_footprint(gene, zs, cns, nws, ploidy=1, min_windows=6,
+                     mode="z", fit_margin=0.0):
+    """Index of the footprint that becomes this sample's row at this locus.
+
+    MULTIPLICITY IS THE REASON THIS IS NOT JUST argmax(fit). Picking the best-fitting of 28
+    catalogued MDR1 spans is a MAXIMUM statistic: for a true negative it cherry-picks whichever
+    span happens to look most amplified. Measured on run A (2,185 samples, carriers 7.1-13.3%),
+    pure fit took confident precision from 1.000 to 0.802 at MDR1 and 1.000 to 0.574 at
+    plasmepsin. Gating fit behind `z_call` did not help at all -- the winners already clear it --
+    so the problem is not weak evidence, it is choosing a maximum over many candidates.
+
+    `fit_margin` is the correction: the best-fitting span must beat the RUNNER-UP by that many
+    copies before its verdict is taken. A real amplicon whose boundaries actually match one
+    catalogued span beats the next-best span by a clear margin; a negative sample's noise-driven
+    maximum does not, because several spans then look equally unremarkable. When the margin is not
+    met the selection falls back to the historic |z| winner, which is biased toward wide, diluted
+    spans and is therefore the conservative choice.
+
+    mode="z" reproduces every published run and ignores `fit_margin` entirely.
+    """
+    n = len(zs)
+    if n == 0:
+        return None
+    want_dup = not str(gene).lower().startswith("hrp")
+    pool = [i for i in range(n) if (zs[i] > 0) == want_dup] or list(range(n))
+    z_pick = max(pool, key=lambda i: abs(zs[i]))
+    if mode != "fit" or len(pool) == 1:
+        return z_pick if mode != "fit" else pool[0]
+
+    def eff(i):
+        e = (cns[i] - ploidy) if want_dup else (ploidy - cns[i])
+        if not np.isfinite(e) or nws[i] < min_windows:
+            return float("-inf")
+        return float(e)
+
+    ranked = sorted(pool, key=eff, reverse=True)
+    best, runner = eff(ranked[0]), eff(ranked[1])
+    if best == float("-inf"):
+        return z_pick                      # nothing qualifies on fit
+    if runner == float("-inf") or (best - runner) >= fit_margin:
+        return ranked[0]                   # the winner is clearly the best fit
+    return z_pick                          # ambiguous among candidates -> stay conservative
+
+
 def copy_number(l2r, ploidy: int = 1, cn_max: float = 20.0):
     """Copies implied by a baseline-centred log2 ratio: cn = ploidy * 2**l2r.
 
@@ -1419,6 +1512,20 @@ def main(argv: list[str] | None = None) -> int:
                         "heavier amplification burden, where the argument should start to bite.")
     p.add_argument("--ploidy", type=int, default=1,
                    help="baseline copies for cn_est (1 for the haploid blood-stage genome)")
+    p.add_argument("--footprint-rank", choices=("z", "fit"), default="z",
+                   help="How the per-sample footprint is chosen at a locus with several catalogued "
+                        "spans. 'z' is what every published run used. 'fit' ranks on the "
+                        "copy-estimate deviation and REQUIRES --footprint-fit-margin over the "
+                        "runner-up, else it falls back to the z winner -- see select_footprint().")
+    p.add_argument("--footprint-fit-margin", type=float, default=0.0,
+                   help="with --footprint-rank fit, copies by which the best-fitting span must beat "
+                        "the runner-up before its verdict is taken (0 = no correction, pure argmax)")
+    p.add_argument("--emit-footprints", action="store_true",
+                   help="also write <prefix>_footprints.tsv.gz: every (sample, gene, footprint) row "
+                        "BEFORE selection, so a selection rule can be scored offline")
+    p.add_argument("--footprint-rank-min-windows", type=int, default=6,
+                   help="a footprint below this many windows cannot win the per-sample footprint "
+                        "selection on fit (guards a high cn_est posted on 2 windows of noise)")
     p.add_argument("--svd-mode", choices=("auto", "always", "never"), default="auto",
                    help="auto = denoise only groups whose coverage_class is 'uniform'. The effect "
                         "flips sign with coverage evenness: +11 points of recall on clean groups, "
@@ -2091,16 +2198,32 @@ def main(argv: list[str] | None = None) -> int:
         # when every footprint points the wrong way the strongest is still reported (so the row
         # shows covscan disagreeing) rather than the sample silently losing its covscan line.
         # Direction from the house convention shared with genotype/integrate/hetblock/delbreak.
-        def _pref(r_):
-            want_dup = not r_[2].lower().startswith("hrp")
-            z_ = r_[8]
-            return (1 if (z_ > 0) == want_dup else 0, abs(z_))
+        # Per-sample footprint selection. See footprint_pref() for why this ranks on FIT
+        # (copy-estimate deviation) rather than |z| -- z grows with span length, so it used to hand
+        # the row to the widest, most-diluted footprint and true carriers came out `ambiguous`.
+        min_nw = getattr(args, "footprint_rank_min_windows", 6)
+        fp_mode = getattr(args, "footprint_rank", "z")
+        fp_margin = getattr(args, "footprint_fit_margin", 0.0)
 
-        best = {}
+        by_sg = {}
         for r_ in rows:
-            key = (r_[0], r_[2])
-            if key not in best or _pref(r_) > _pref(best[key]):
-                best[key] = r_
+            by_sg.setdefault((r_[0], r_[2]), []).append(r_)
+        best = {}
+        for key, rs_ in by_sg.items():
+            j = select_footprint(key[1], [x[8] for x in rs_], [x[10] for x in rs_],
+                                 [x[7] for x in rs_], ploidy=args.ploidy,
+                                 min_windows=min_nw, mode=fp_mode, fit_margin=fp_margin)
+            best[key] = rs_[j]
+        # Pre-selection rows, so a different selection rule can be scored offline instead of by
+        # re-running the whole scan (one 2,200-sample pass per candidate margin otherwise).
+        if getattr(args, "emit_footprints", False):
+            with gzip.open(f"{args.out_prefix}_footprints.tsv.gz", "wt") as fo:
+                fo.write("sample\tcohort\tgene\tfootprint_id\tn_windows\tz\tcn_est\n")
+                for r_ in rows:
+                    if not r_[3]:
+                        continue
+                    fo.write(f"{r_[0]}\t{r_[1]}\t{r_[2]}\t{r_[3]}\t{r_[7]}\t"
+                             f"{r_[8]:.4f}\t{r_[10]:.4f}\n")
         # dup_sep per footprint, and from it the threshold this locus can actually support.
         # A fixed z does not transfer: z=6 gave PPV 93% on the clean global cohort and 67% on
         # noisy Uganda, because separation differs. dup_l2r is EXPLICIT rather than assumed --

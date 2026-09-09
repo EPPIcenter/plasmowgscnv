@@ -14,6 +14,7 @@ include { NAIVECOV_WF       } from './subworkflows/local/naivecov/main.nf'
 include { DELLY_SV          } from './subworkflows/local/delly/main.nf'
 include { GENOTYPE; INTEGRATE; DELBREAK; DELBREAK_COHORT } from './modules/local/integrate/main.nf'
 include { DELBREAK_RRNA } from './modules/local/delbreak_rrna/main.nf'
+include { MICRODUP; MICRODUP_COHORT } from './modules/local/microdup/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS } from './modules/local/combine/main.nf'
 include { COLLATE_BED as COLLATE_GCNV_BLOCKS_LOW } from './modules/local/combine/main.nf'
 include { COLLATE_TSV as COLLATE_DELBREAK    } from './modules/local/combine/main.nf'
@@ -142,6 +143,11 @@ workflow {
     def no_fa  = file("${projectDir}/etc/NO_FA.txt")
     def no_nc  = file("${projectDir}/etc/NO_NC.txt")
     def no_amp = file("${projectDir}/etc/NO_AMP.txt")
+    def no_gt  = file("${projectDir}/etc/NO_GT.txt")
+    // gCNV-derived inputs to INTEGRATE default to sentinels so integrate can run WITHOUT gCNV.
+    ch_genotype = channel.value(no_gt)
+    ch_amplicon = channel.value(no_amp)
+    ch_microdup = channel.value(file("${projectDir}/etc/NO_MICRODUP.txt"))
 
     // Evidence channels (default to sentinels so integrate can run with whatever lines are on).
     ch_faceaway = channel.value(no_fa)
@@ -243,16 +249,36 @@ workflow {
         }
     }
 
+    // Sub-kilobase tandem duplications (GCH1 promoter). Deliberately separate from the footprint
+    // lines: at ~437 bp the event is below every span floor they enforce. Per-sample scoring is
+    // null-free, so the cohort stage can seed its null from verified negatives and fall back to a
+    // lowest-mode baseline where carriers are the majority -- which they are in much of Africa.
+    if (params.run_microdup.toString().toBoolean()) {
+        if (params.genome_fnp) {
+            MICRODUP(ch_bams,
+                     channel.value(file(params.microdup_regions_fnp, checkIfExists: true)),
+                     channel.value(file(params.genome_fnp, checkIfExists: true)))
+            MICRODUP_COHORT(MICRODUP.out.microdup.map { _s, f -> f }.collect(), ch_cohorting)
+            ch_microdup = MICRODUP_COHORT.out.microdup
+        } else {
+            log.warn "MICRODUP skipped: --genome_fnp not provided (the junction test needs the reference)"
+        }
+    }
+
     // Breakpoint (faceaway) evidence -- needs no reference genome.
     if (run_faceaway) {
         FACEAWAY_EVIDENCE(ch_bams, params.breakpoints_tandem_fnp, params.breakpoints_dtd_fnp)
-        ch_faceaway = FACEAWAY_EVIDENCE.out.counts.map { sid, f -> f }.collect()
+        // The COLLATED cohort file, not the per-sample ones: INTEGRATE stages these with
+        // `stageAs: 'fa/*'`, and 2,500 + 25,000 per-sample links built a 32,000-statement stage
+        // script that SEGFAULTED bash (exit 139, no stderr, identical on every retry). integrate
+        // reads either shape -- see pf_cnv.integrate._glob.
+        ch_faceaway = FACEAWAY_EVIDENCE.out.combined
     }
 
     // Heterozygosity-block evidence -- requires a reference genome (superset of BAM contigs).
     if (run_hetblock && params.genome_fnp) {
         HET_EVIDENCE(ch_bams, params.call_regions_fnp, params.genome_fnp, ch_mono)
-        ch_het = HET_EVIDENCE.out.summary.map { sid, gene, f -> f }.collect()
+        ch_het = HET_EVIDENCE.out.combined            // collated; see the note above
     } else if (run_hetblock) {
         log.warn "HET_EVIDENCE skipped: --genome_fnp not provided"
     }
@@ -347,23 +373,34 @@ workflow {
             ch_block_beds = ch_block_beds.mix(COLLATE_GCNV_BLOCKS.out)
             COLLATE_GCNV_BLOCKS_LOW('gcnv_blocks.lowqual.bed',
                                     GENOTYPE.out.gcnv_bed_lowqual.collect())
-            INTEGRATE(
-                GENOTYPE.out.gt.collect(),
-                ch_het,
-                ch_faceaway,
-                ch_naivecov,
-                ch_delbreak,
-                ch_delbreak_rrna,
-                GENOTYPE.out.amplicon.collect().ifEmpty(no_amp),
-                ch_covscan_loci,
-                file(params.call_regions_fnp),
-                params.extra_regions_fnp
-                    ? file(params.extra_regions_fnp, checkIfExists: true)
-                    : file("${projectDir}/etc/NO_EXTRA_REGIONS.txt"),
-            )
+            ch_genotype = GENOTYPE.out.gt.collect()
+            ch_amplicon = GENOTYPE.out.amplicon.collect().ifEmpty(no_amp)
         }
     } else if (run_gcnv) {
         log.warn "COVERAGE_GCNV skipped: --genome_fnp not provided"
+    }
+
+    // INTEGRATE is NO LONGER NESTED UNDER gCNV. Its sample universe is the union over every
+    // evidence line and each gCNV-derived field degrades to empty, so a --run_gcnv false run still
+    // yields calls.tsv from covscan + het + faceaway + naivecov + delbreak + microdup. Previously a
+    // pipeline without gCNV produced no calls at all, which threw away lines that stand on their
+    // own -- and gCNV is weakest exactly where cohorts are small.
+    if (run_integrate) {
+        INTEGRATE(
+            ch_genotype,
+            ch_het,
+            ch_faceaway,
+            ch_naivecov,
+            ch_delbreak,
+            ch_delbreak_rrna,
+            ch_amplicon,
+            ch_covscan_loci,
+            ch_microdup,
+            file(params.call_regions_fnp),
+            params.extra_regions_fnp
+                ? file(params.extra_regions_fnp, checkIfExists: true)
+                : file("${projectDir}/etc/NO_EXTRA_REGIONS.txt"),
+        )
     }
 
     // De-novo everted-junction discovery (OPTIONAL, standalone -- like Delly, it is NOT wired

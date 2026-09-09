@@ -46,6 +46,15 @@ FACEAWAY_TARGET = {
 
 
 def _glob(spec: str, pattern: str) -> list[str]:
+    """Per-sample files in a directory, or a single already-collated file.
+
+    Patterns are deliberately written WITHOUT a leading dot (``*het_summary.tsv``, not
+    ``*.het_summary.tsv``) so they match both ``SAMPLE.GENE.het_summary.tsv`` and a cohort-level
+    ``het_summary.tsv``. That matters because Nextflow's `stageAs: 'het/*'` turns even a single
+    collated file into a DIRECTORY, so it arrives here through the glob branch rather than the
+    passthrough below -- and staging 2,500 x 10 per-sample files instead segfaulted bash on a
+    32,000-statement stage script (exit 139).
+    """
     p = Path(spec)
     if p.is_dir():
         return [str(x) for x in sorted(p.glob(pattern))]
@@ -81,7 +90,7 @@ def load_genotype(spec) -> dict[tuple[str, str], dict]:
 def load_faceaway_raw(spec) -> list[dict]:
     """Every faceaway breakpoint row (not just the per-gene best) -- feeds breakpoints.tsv."""
     rows = []
-    for fn in _glob(spec, "*.faceaway.tsv"):
+    for fn in _glob(spec, "*faceaway.tsv"):
         with open(fn, newline="") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 if r.get("kind") != "faceaway":
@@ -125,7 +134,7 @@ def _iv_or_empty(a: str, b: str) -> list[tuple[int, int]]:
 
 def load_hetblock(spec) -> dict[tuple[str, str], dict]:
     out = {}
-    for fn in _glob(spec, "*.het_summary.tsv"):
+    for fn in _glob(spec, "*het_summary.tsv"):
         with open(fn, newline="") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 out[(r["sample"], r["gene"])] = {
@@ -156,7 +165,7 @@ def load_hetblock(spec) -> dict[tuple[str, str], dict]:
 def load_faceaway(spec, prop_thr: float, min_reads: int) -> dict[tuple[str, str], dict]:
     """Per (sample, target_gene): max faceaway proportion + reads at that breakpoint."""
     best: dict[tuple[str, str], dict] = {}
-    for fn in _glob(spec, "*.faceaway.tsv"):
+    for fn in _glob(spec, "*faceaway.tsv"):
         with open(fn, newline="") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 if r["kind"] != "faceaway":
@@ -515,6 +524,85 @@ def _sample_coverage_class(sample: str, covscan: dict | None) -> str:
     return ""
 
 
+def load_microdup(path) -> dict[tuple[str, str], dict]:
+    """microdup.tsv -> {(sample, feature_name): row}, keyed on the FEATURE, not its gene.
+
+    Deliberately keyed on `name` (e.g. GCH1_promoter) rather than `gene` (GCH1). The promoter
+    duplication and the SE-Asian whole-gene GCH1 amplification are DIFFERENT EVENTS at the same
+    locus -- different sizes, different continents, different mechanisms -- so folding promoter
+    evidence into the GCH1 gene row would let a promoter-only carrier read as a gene amplification.
+    A microdup feature therefore gets its own calls.tsv row, exactly as the 05-/07++ rearrangement
+    does.
+    """
+    out: dict[tuple[str, str], dict] = {}
+    for fn in _glob(path, "*microdup*.tsv"):
+        with _open(fn) as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                if not r.get("sample") or not r.get("name"):
+                    continue
+                out[(r["sample"], r["name"])] = r
+    return out
+
+
+def _microdup_row(sample: str, gene: str, md: dict) -> dict:
+    """One calls.tsv row for a sub-kilobase tandem duplication (microdup).
+
+    The evidence contract mirrors every other line -- coverage AND a mechanism -- but here the
+    mechanism is unusually strong and the coverage unusually weak, so the weighting is inverted
+    relative to the footprint lines:
+
+      * `n_junction` counts reads whose CLIPPED bases match the opposite edge of the segment, i.e.
+        direct observation of the tandem junction. Measured on 20 carriers vs 5 non-carriers at the
+        GCH1 promoter: 82.9% of junction-spanning reads matched, against 0 of 13 in non-carriers.
+        A raw clip pileup is NOT this -- two repeat boundaries near that junction carry 19-23
+        clipped reads per sample in carriers and non-carriers alike, and only the sequence check
+        separates them.
+      * the cohort z can be MEANINGLESS through no fault of the sample. Where carriers are the
+        majority the baseline is the carrier level, and microdup_cohort.py says so via
+        `baseline_copies_uncertain`. On the 24-sample Uganda set (83% carriers) true carriers
+        scored z 0.09-4.44 against that inflated baseline. So a missing or low z with
+        `baseline_copies_uncertain` set must never be read as evidence AGAINST.
+    """
+    call = str(md.get("final_call", "") or "")
+    uncertain = str(md.get("baseline_copies_uncertain", "")).strip().lower() in ("true", "1")
+    n_junc = int(md["n_junction"]) if str(md.get("n_junction", "")).lstrip("-").isdigit() else 0
+
+    sources = []
+    if n_junc > 0 and call in ("dup", "dup_tentative"):
+        sources.append("microdup_junction")
+    try:
+        z = float(md.get("z", ""))
+    except (TypeError, ValueError):
+        z = None
+    if call in ("dup", "dup_tentative") and not uncertain and z is not None and z > 0:
+        sources.append("microdup_depth")
+
+    if call == "dup":
+        final, conf = "amplification", ("high" if n_junc > 0 and not uncertain else "moderate")
+        cls = "microdup_tandem_junction" if n_junc > 0 else "microdup_coverage_only"
+    elif call == "dup_tentative":
+        final, conf, cls = "amplification_tentative", "low", "microdup_tentative"
+    elif call == "ambiguous":
+        final, conf, cls = "no_call", "low", "microdup_ambiguous"
+    elif call == "no_dup":
+        final, conf, cls = "no_call", ("moderate" if not uncertain else "low"), "no_microdup"
+    else:
+        final, conf, cls = "no_call", "low", "microdup_uncallable"
+
+    return {
+        "sample": sample, "gene": gene, "call_type": "dup", "final_call": final,
+        "confidence": conf, "concordance_class": cls,
+        "n_supporting_lines": len(sources),
+        "copy_estimate": md.get("copy_ratio", ""),
+        "amplification_type": "sub-kilobase tandem duplication",
+        "call_source": "+".join(sources),
+        "coverage_qc": "", "sample_median_dcr": "",
+        "covscan_cn_est": "", "covscan_qc": "",
+        # carried for evidence_rows, not for calls.tsv
+        "microdup": md,
+    }
+
+
 def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None = None,
                        covscan: dict | None = None, covscan_min_null_weight: float = 0.8) -> dict:
     """One calls.tsv row for an add-on rearrangement locus (chr05/chr07 05-/07++).
@@ -613,19 +701,28 @@ def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None =
 
 def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
               het_cov_overlap_flank=2000, covscan=None, covscan_min_null_weight=0.8,
-              delbreak_rrna=None):
+              delbreak_rrna=None, microdup=None):
     covscan = covscan or {}
     delbreak_rrna = delbreak_rrna or {}
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
                      | {s for (s, g) in naivecov} | {s for (s, g) in faceaway}
                      | {s for (s, g) in delbreak} | {s for (s, g) in covscan}
-                     | {s for (s, g) in delbreak_rrna})
+                     | {s for (s, g) in delbreak_rrna}
+                     | {s for (s, g) in (microdup or {})})
     rows = []
     for s in samples:
         for gene in genes:
             # An add-on CALLED locus (extra_regions emit_call=1) is neither a deletion nor a
             # duplication locus -- the 05-/07++ event is one rearrangement with a deleted arm AND a
             # duplicated one, so neither truth table applies and it gets its own branch.
+            # A microdup FEATURE is its own locus, never folded into the gene it sits in --
+            # the GCH1 promoter duplication and the SE-Asian GCH1 gene amplification are
+            # different events and must not be able to stand in for one another.
+            md = (microdup or {}).get((s, gene))
+            if md is not None:
+                rows.append(_microdup_row(s, gene, md))
+                continue
+
             rr = delbreak_rrna.get((s, gene))
             if rr is not None or (s, gene) in delbreak_rrna:
                 rows.append(_rearrangement_row(s, gene, rr, hetblock, covscan,
@@ -1032,6 +1129,22 @@ def evidence_rows(row: dict) -> list[dict]:
 
     # The `line` labels match the call_source tokens exactly, so a call=1 line here <-> a token in
     # calls.tsv call_source <-> +1 in n_supporting_lines.
+    md = row.get("microdup")
+    if md is not None:
+        nj = md.get("n_junction", "")
+        uncertain = str(md.get("baseline_copies_uncertain", "")).strip().lower() in ("true", "1")
+        src = row.get("call_source", "")
+        add("microdup_junction", 1 if "microdup_junction" in src else 0, nj,
+            f"reads whose clipped bases match the opposite edge; final_call={md.get('final_call','')}")
+        # NA, not 0, when the baseline is the carrier level: covscan-style depth evidence cannot
+        # speak here, and scoring it as evidence AGAINST would penalise exactly the high-prevalence
+        # cohorts this line exists for.
+        add("microdup_depth", "NA" if uncertain else (1 if "microdup_depth" in src else 0),
+            md.get("z", ""),
+            f"baseline={md.get('baseline_ratio','')} null={md.get('null_source','')}"
+            + (" BASELINE COPIES UNCERTAIN" if uncertain else ""))
+        return out
+
     cov_method = row.get("coverage_method", "")
 
     # gCNV HMM segment (the coverage genotype). call=1 only when a segment actually drove it (an
@@ -1191,6 +1304,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--naivecov", help="naivecov_summary.tsv")
     p.add_argument("--delbreak", help="dir/file of *.delbreak.tsv (hrp2/hrp3 deletion breakpoints)")
     p.add_argument("--covscan", help="covscan_loci.tsv (model-free coverage scan)")
+    p.add_argument("--microdup",
+                   help="microdup.tsv -- sub-kilobase tandem duplications. Each FEATURE becomes its "
+                        "own (sample, gene) row rather than folding into the gene it sits in.")
     p.add_argument("--covscan-min-null-weight", type=float, default=0.8,
                    help="minimum covscan null_weight (n_reference / null_full_n) for its evidence "
                         "to be admitted. Replaces gating on the `full` tier, whose bar no sWGA "
@@ -1224,12 +1340,19 @@ def main(argv: list[str] | None = None) -> int:
     nc = load_naivecov(args.naivecov) if args.naivecov else {}
     db = load_delbreak(args.delbreak) if args.delbreak else {}
     cs = load_covscan(args.covscan) if args.covscan else {}
+    mdup = load_microdup(args.microdup) if args.microdup else {}
+    # dict.fromkeys, not a comprehension against `genes`: the keys are (sample, feature), so a
+    # naive `if g not in genes` tests the UNMUTATED list and appends the same feature once per
+    # sample -- 24 copies of GCH1_promoter, and 24x every row in calls.tsv.
+    for g in dict.fromkeys(g for (_s, g) in mdup):
+        if g not in genes:
+            genes.append(g)
     dbr = load_delbreak_rrna(args.delbreak_rrna) if args.delbreak_rrna else {}
 
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
                      args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank,
                      covscan=cs, covscan_min_null_weight=args.covscan_min_null_weight,
-                     delbreak_rrna=dbr)
+                     delbreak_rrna=dbr, microdup=mdup)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
