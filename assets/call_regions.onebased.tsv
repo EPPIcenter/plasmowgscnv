@@ -1,5 +1,5 @@
 gene	gene_id	chrom	gene_start	gene_end	strand	call_start	call_end	provenance
-CRT	PF3D7_0709000	Pf3D7_07_v3	403222	406317	+	363968	442800	breakpoint-union+flank, widened per brief
+CRT	PF3D7_0709000	Pf3D7_07_v3	403222	406317	+	363968	507272	breakpoint-union+flank, widened per brief; RIGHT edge extended 442800->507272 (2026-09-07) to cover the published ~100 kb amplicon (CRT_dup_7, PMID 42367931 preprint). Was splitting PN0105-C's single 112 kb event into a CRT block plus a 67 kb outside_target/novel=TRUE naivecov block. Stays inside chr7 Core (77,101-508,360) throughout. Amplicon scoring is per-breakpoint-span so the 23 kb CRT_dup_1 class is unaffected.
 MDR1	PF3D7_0523000	Pf3D7_05_v3	957890	962149	+	778906	991721	breakpoint-union+flank
 GCH1	PF3D7_1224000	Pf3D7_12_v3	974372	975541	+	927743	988465	breakpoint-union+flank
 plasmepsin2	PF3D7_1408000	Pf3D7_14_v3	293471	294832	+	281034	365020	breakpoint-union+flank

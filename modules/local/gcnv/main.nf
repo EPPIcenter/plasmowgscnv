@@ -41,6 +41,24 @@ def gatkJavaOpts(xmx, cpus) {
     "-Xmx${xmx}m -XX:ActiveProcessorCount=${cpus}"
 }
 
+// Heap for the FOUR steps whose real work is a Theano/Python CHILD, not the JVM:
+// DetermineGermlineContigPloidy and GermlineCNVCaller, in both COHORT and CASE form. For these the
+// JVM only aggregates the count files and then hands off, so the heap must be a SMALL slice and the
+// rest of the task.memory cgroup left to the child -- the same reasoning already applied to
+// PostprocessGermlineCNVCalls below.
+//
+// `mem - 1024` did the opposite: it scaled the heap WITH the cgroup, so a 24 GB container ran a
+// 23 GB heap and left 1 GB for the Python that does the actual inference. Measured 2026-09-08 on
+// the 24-sample IMMERSE smoke test: GERMLINE_CNV was OOM-killed (exit 137) after aggregating all
+// 24 count files, i.e. exactly at the hand-off to Python. Worse, it made every memory-doubling
+// RETRY hand even more to the heap and no more to the child, so the retry could not fix it.
+//
+// A quarter of the container, capped at 8 GB and floored at 1 GB: the JVM side scales with
+// samples x intervals (2,200 samples needs more than 24 did) but has no use for tens of GB.
+def gatkTheanoXmx(mem) {
+    Math.max(Math.min(mem.toMega().intValue().intdiv(4), 8192), 1024)
+}
+
 // ------------------------------------------------------------------ stage 01
 
 process BUILD_GCNV_AUX {
@@ -277,7 +295,7 @@ process DETERMINE_PLOIDY {
     tuple val(cohort), path("${cohort}-contig-ploidy-model"), path("${cohort}-contig-ploidy-calls"), emit: ploidy
 
     script:
-    def xmx = task.memory.toMega().intValue() - 512
+    def xmx = gatkTheanoXmx(task.memory)
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
@@ -312,7 +330,7 @@ process GERMLINE_CNV {
     tuple val(cohort), path("${cohort}-gcnv-model"), path("${cohort}-gcnv-calls"), path(ploidy_calls), emit: gcnv
 
     script:
-    def xmx = task.memory.toMega().intValue() - 1024
+    def xmx = gatkTheanoXmx(task.memory)
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
@@ -415,7 +433,7 @@ process DETERMINE_PLOIDY_CASE {
     tuple val(cohort), path("${cohort}-case-contig-ploidy-calls"), emit: ploidy
 
     script:
-    def xmx = task.memory.toMega().intValue() - 512
+    def xmx = gatkTheanoXmx(task.memory)
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
@@ -447,7 +465,7 @@ process GERMLINE_CNV_CASE {
     tuple val(cohort), path("${cohort}-case-gcnv-calls"), emit: calls
 
     script:
-    def xmx = task.memory.toMega().intValue() - 1024
+    def xmx = gatkTheanoXmx(task.memory)
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     // CASE mode: model-baked params (p-active, bias factors, GC curve, psi/ARD, coherence classes)
     // come from the model; we pass only the calling + ADVI inference params (matched to COHORT).
@@ -592,7 +610,8 @@ process POSTPROCESS_CALLS {
     tuple val(sample_id), path("${sample_id}.dCR.tsv"), path("${sample_id}.intervals.vcf.gz"), path("${sample_id}.segments.vcf.gz"), emit: calls
 
     script:
-    // UNLIKE the other GATK steps here, PostprocessGermlineCNVCalls' memory pressure is NOT the JVM
+    // Like the four Theano steps above (see gatkTheanoXmx), PostprocessGermlineCNVCalls' memory
+    // pressure is NOT the JVM
     // heap -- it spawns a Python (gcnvkernel/Theano) child to generate segments, and THAT child is
     // the consumer (worse under x86 emulation on Apple Silicon). So the JVM heap must stay SMALL:
     // the rest of the task.memory cgroup is the child's. The old `Xmx = mem - 512` did the opposite

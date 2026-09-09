@@ -87,7 +87,7 @@ cannot be merged.
 
 | directory | line | contents |
 |---|---|---|
-| `gcnv/` | GATK gCNV coverage | **`gcnv_status.tsv`** = one row per sample, always (`ok`, or `unparseable_bam` when GATK could not read that BAM — `grep -v ok` lists every input worth investigating; a sample listed there is ABSENT from the gCNV line). **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
+| `gcnv/` | GATK gCNV coverage | **`gcnv_status.tsv`** = one row per sample per counting pass, always (`ok`, or `unparseable_bam` when GATK could not read that BAM — `grep -v ok` lists every input worth investigating; a sample listed there is ABSENT from the gCNV line, or from model training if only the training pass failed). **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
 | `hetblock/` | allele-balance (BAF) | `het_summary.tsv` (one row per sample × region; the PRIMARY block in `block_start`/`block_end`, and every qualifying block in `n_blocks`/`blocks` as `start-end:nsites` `;`-joined), `het_sites.tsv.gz` (per-site detail) |
 | `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |
