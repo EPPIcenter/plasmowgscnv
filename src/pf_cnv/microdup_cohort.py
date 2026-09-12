@@ -34,6 +34,14 @@ THE THREE-WAY DESIGN, and what each part is for.
 A FINAL CALL NEEDS BOTH the per-sample signal and the cohort z. Either alone was measured to be the
 weaker half: the per-sample screen has no sense of what is normal for the locus, and the cohort z is
 exactly what prevalence attacks.
+
+AND THE TWO HALVES ARE NOT INTERCHANGEABLE. The per-sample signal alone downgrades to
+`dup_tentative`; the cohort z alone downgrades to `ambiguous` and can NEVER reach a dup call. That
+asymmetry is measured, not stylistic: on the global 602 cohort a z-only rule promoted 10 samples
+with no junction read and no depth step, and it is the exact channel a whole-gene amplification uses
+to masquerade as a promoter duplication (its breakpoints fall outside both step windows but inside
+the flank, so the steps cancel while the ratio doubles). Depth says "something here is elevated",
+which is worth reporting; it does not say "this sub-kb unit is duplicated".
 """
 
 from __future__ import annotations
@@ -190,9 +198,25 @@ def score_group(rows: list[dict], *, min_neutrals: int, high_prev: float,
                 r["final_call"], r["call_reason"] = "no_dup", "no junction, at or below lowest mode"
         elif per_sample_ok and z_ok:
             r["final_call"], r["call_reason"] = "dup", "per-sample signal and cohort z"
-        elif per_sample_ok or z_ok:
-            r["final_call"], r["call_reason"] = "dup_tentative", (
-                "per-sample only" if per_sample_ok else "cohort z only")
+        elif per_sample_ok:
+            r["final_call"], r["call_reason"] = "dup_tentative", "per-sample only"
+        elif z_ok:
+            # DEPTH ALONE IS NOT A DUP CALL. This used to read `dup_tentative` ("cohort z only"),
+            # and on the global 602 cohort that promoted 10 samples with ZERO junction reads and no
+            # depth step at all (median copy_ratio 2.95, z 5.49) -- the route by which a WHOLE-GENE
+            # GCH1 amplicon becomes a promoter call. The geometry is unavoidable: amplicons
+            # PfGCH1_dup_1/8/9 cover this unit AND both step windows while the flank windows sit
+            # OUTSIDE them, so the steps cancel to ~1.0 while the ratio genuinely doubles. Measured
+            # consequence: Pf8 gene-dup carriers were promoter-called at 18.6% vs 10.9% of
+            # gene-negatives in the tentative tier, while the CONFIDENT tier was already flat
+            # (1/43 vs 12/466, OR 0.90). So the leak was entirely here.
+            # `ambiguous` is the honest state and it matches what the FALLBACK_MODE branch above
+            # already does with the same evidence. The module's contract has always been that a
+            # call needs BOTH signals; this makes the neutral path obey it.
+            r["final_call"], r["call_reason"] = "ambiguous", (
+                "cohort z with a partial per-sample signal, no junction"
+                if r["likely_call"] == "ambiguous" else
+                "cohort z only, no per-sample signal")
         elif r["likely_call"] == "ambiguous":
             r["final_call"], r["call_reason"] = "ambiguous", r["reason"]
         else:

@@ -145,13 +145,37 @@ def test_unusable_samples_never_reach_a_call_or_the_null():
 
 
 def test_both_signals_required_for_a_confident_call():
+    """And the two halves are NOT interchangeable: the per-sample signal alone downgrades to
+    `dup_tentative`, but depth alone can only ever reach `ambiguous`."""
     rows = [_row(f"n{i}", "likely_neutral", _jit(0.50, i)) for i in range(40)]
     rows.append(_row("depth_only", "ambiguous", 1.00))        # elevated, no junction
     rows.append(_row("junction_only", "likely_dup", 0.50, junc=4))   # junction, not elevated
     out = {r["sample"]: r for r in microdup_cohort.score_group(
         rows, min_neutrals=15, high_prev=0.90, z_call=4.0, min_junction=2)}
-    assert out["depth_only"]["final_call"] == "dup_tentative"
+    assert out["depth_only"]["final_call"] == "ambiguous"
     assert out["junction_only"]["final_call"] == "dup_tentative"
+
+
+def test_depth_alone_never_reaches_a_dup_call():
+    """THE WHOLE-GENE AMPLICON LEAK. A neighbouring amplification that covers this unit AND both
+    step windows, while its own breakpoints fall outside the flank windows, leaves the steps at
+    ~1.0 and doubles the ratio -- so the sample looks strongly elevated with no structural evidence
+    at all. Measured on the global 602 cohort: a z-only rule promoted 10 such samples (zero
+    junction reads, median copy_ratio 2.95, z 5.49) to `dup_tentative`, and Pf8-confirmed GCH1
+    gene-dup carriers were promoter-called at 18.6% vs 10.9% of gene-negatives. Demoting z-only to
+    `ambiguous` took that to 0 of 43."""
+    rows = [_row(f"n{i}", "likely_neutral", _jit(0.50, i)) for i in range(40)]
+    # a textbook whole-gene-amplicon victim: flat steps, no junction, ratio doubled
+    hit = _row("gene_amplicon", "likely_neutral", 1.00, junc=0)
+    hit["step_up"], hit["step_down"] = 1.02, 0.98
+    rows.append(hit)
+    out = {r["sample"]: r for r in microdup_cohort.score_group(
+        rows, min_neutrals=15, high_prev=0.90, z_call=4.0, min_junction=2)}
+    got = out["gene_amplicon"]
+    assert got["z"] >= 4.0, "the depth really is elevated -- that is the point"
+    assert got["final_call"] == "ambiguous", "depth alone is not a sub-kb duplication"
+    assert not got["final_call"].startswith("dup")
+    assert "no per-sample signal" in got["call_reason"]
 
 
 def test_lowest_mode_finds_the_single_copy_level_under_a_carrier_majority():
@@ -177,3 +201,51 @@ def test_small_cohort_uses_its_few_neutrals_rather_than_no_baseline_at_all():
     assert out[0]["baseline_copies_uncertain"] is False, \
         "these are per-sample-verified negatives, not a lowest-mode guess"
     assert {r["final_call"] for r in out if r["sample"].startswith("c")} == {"dup"}
+
+
+# ---------------------------------------------------------------- junction FRACTION
+
+
+def test_junction_alone_must_beat_the_clip_background():
+    """THE dup_08 LEAK. `PfGCH1_dup_08` is a 2.2 kb whole-gene amplicon sharing this unit's LEFT
+    breakpoint to within 4 bp, so its carriers pile up clipped reads at exactly our edge -- median
+    58.5 per sample against 13.0 in gene-negatives. `SPT12078` reached a CONFIDENT call on 2
+    matching reads out of 126 clipped (fraction 0.016) because `min_junction` is an absolute count.
+    Every real carrier in that cohort sits at 0.21-0.61."""
+    leak = microdup.classify(200.0, 2.678, 0.979, n_junc=2, n_clip=126)
+    assert leak[0] == "ambiguous", "2 of 126 clipped reads is not a junction"
+    assert "below 0.10" in leak[1]
+
+    real = microdup.classify(200.0, 1.2, 1.2, n_junc=25, n_clip=46)   # 0.543, steps too weak
+    assert real == ("likely_dup", "junction reads")
+
+
+def test_a_low_junction_fraction_is_forgiven_when_BOTH_steps_agree():
+    """`PF0231-C` is a genuine two-step carrier at fraction 0.054. The floor exists because a bare
+    count is unscaled when the junction is the ONLY signal -- not because a low fraction is itself
+    disqualifying."""
+    assert microdup.classify(200.0, 2.4, 2.2, n_junc=4, n_clip=74) == (
+        "likely_dup", "junction reads and both steps")
+
+
+def test_the_demoted_sample_stays_out_of_the_neutral_null():
+    """`ambiguous`, not `likely_neutral`: there IS structural evidence, so the sample must not be
+    allowed to define the baseline that everyone else is scored against."""
+    call, _ = microdup.classify(200.0, 1.1, 0.9, n_junc=2, n_clip=126)
+    assert call != "likely_neutral"
+    rows = [_row(f"n{i}", "likely_neutral", _jit(0.50, i)) for i in range(20)]
+    rows.append(_row("demoted", call, 0.50))
+    out = microdup_cohort.score_group(rows, min_neutrals=15, high_prev=0.90,
+                                      z_call=4.0, min_junction=2)
+    assert out[0]["n_neutral"] == 20, "an ambiguous sample must not seed the null"
+
+
+def test_junction_fraction_ignores_samples_with_no_junction_at_all():
+    """The floor must not change the majority path: no junction reads is still `likely_neutral`,
+    and a zero clip count must not divide by zero."""
+    assert microdup.classify(200.0, 1.0, 1.0, n_junc=0, n_clip=0)[0] == "likely_neutral"
+    assert microdup.classify(200.0, 1.0, 1.0, n_junc=0, n_clip=40)[0] == "likely_neutral"
+
+
+def test_unusable_flank_still_wins_over_every_other_signal():
+    assert microdup.classify(2.0, 3.0, 3.0, n_junc=99, n_clip=100)[0] == "unusable"

@@ -25,7 +25,8 @@ so carrier prevalence in the cohort cannot touch it -- which matters because thi
      edge. This is the direct evidence of tandem head-to-tail structure and it is the most specific
      signal available: measured on 20 carriers vs 5 non-carriers, 82.9% of reads clipped at the left
      edge carried a head matching sequence ending at the right edge, against 0 of 13 in
-     non-carriers.
+     non-carriers. Judged as a FRACTION of `n_clipped_edge`, not as a bare count, whenever it is the
+     only signal -- see `min_junction_frac` on `analyze`.
 
   A raw clip pileup is NOT enough on its own and this module never uses one. At GCH1 two positions
   40-90 bp from the real junction (973,505 / 973,530) carry 19-23 clipped reads per sample in
@@ -200,10 +201,52 @@ class MicroDupResult:
     reason: str
 
 
+def classify(flank: float, up: float, down: float, n_junc: int, n_clip: int, *,
+             min_step: float = 1.5, min_junction: int = 2, min_junction_frac: float = 0.10,
+             min_flank_depth: float = 5.0) -> tuple[str, str]:
+    """(likely_call, reason) from one sample's own numbers. Pure, so it can be pinned by tests.
+
+    A LIKELY call is a SCREEN, not a verdict: it seeds the cohort null with likely NEGATIVES, and
+    microdup_cohort.py requires this AND a null-based z before anything is called.
+
+    A bare junction COUNT is not scale-free -- the denominator it has to beat is how many reads are
+    clipped at these edges at all, and that varies ~10x between samples. Measured on the global 602
+    cohort: every confident carrier sits at junction/clipped 0.21-0.61, while `SPT12078` -- a Pf8
+    `PfGCH1_dup_08` carrier, whose 2.2 kb amplicon SHARES this unit's left breakpoint to within
+    4 bp -- reached a confident call on 2 matching reads out of 126 clipped, a fraction of 0.016.
+    A floor of 0.10 removes it and nothing else in the confident tier, and changes NOTHING on the
+    Uganda 374 cohort, where the junction-only samples run 0.25-0.77.
+
+    The floor applies ONLY where the junction is the SOLE signal. With both depth steps present the
+    structure is already corroborated and a low fraction is not disqualifying: `PF0231-C` is a
+    genuine two-step carrier at 0.054.
+    """
+    if flank < min_flank_depth:
+        return "unusable", f"flank depth {flank:.1f} < {min_flank_depth}"
+    junc_ok = n_junc >= min_junction
+    junc_frac = (n_junc / n_clip) if n_clip else 0.0
+    steps_ok = up >= min_step and down >= min_step
+    if junc_ok and steps_ok:
+        return "likely_dup", "junction reads and both steps"
+    if junc_ok and junc_frac >= min_junction_frac:
+        return "likely_dup", "junction reads"
+    if junc_ok:
+        # Junction reads exist but are lost in the clip background. NOT `likely_neutral`: there IS
+        # structural evidence, it is just too weak to carry the call alone. `ambiguous` keeps the
+        # sample OUT of the cohort null (where a real carrier would poison the baseline) and, since
+        # microdup_cohort.py never promotes on depth alone, it cannot become a dup by the back door.
+        return "ambiguous", f"junction reads below {min_junction_frac:.2f} of clipped reads"
+    if steps_ok:
+        return "ambiguous", "both steps but no junction read"
+    if up >= min_step or down >= min_step:
+        return "ambiguous", "one step only"
+    return "likely_neutral", "no step, no junction"
+
+
 def analyze(bam_fn: str, fasta_fn: str, sample: str, region: dict, *, min_mapq: int = 20,
             pad: int = 60, edge: int = 250, min_clip: int = 15, min_match: int = 15,
-            min_step: float = 1.5, min_junction: int = 2, min_flank_depth: float = 5.0
-            ) -> MicroDupResult:
+            min_step: float = 1.5, min_junction: int = 2, min_flank_depth: float = 5.0,
+            min_junction_frac: float = 0.10) -> MicroDupResult:
     chrom, start, end = region["chrom"], region["start"], region["end"]
     with pysam.AlignmentFile(bam_fn, "rb") as bam, pysam.FastaFile(fasta_fn) as fa:
         cov = depth_profile(bam, chrom, start - edge - pad - 10, end + edge + pad + 10, min_mapq)
@@ -216,20 +259,9 @@ def analyze(bam_fn: str, fasta_fn: str, sample: str, region: dict, *, min_mapq: 
                                         min_clip, min_match, min_mapq)
 
     ratio = inside / flank if flank > 0 else 0.0
-    # LIKELY call, per-sample and null-free. Deliberately a screen, not a verdict: it seeds the
-    # cohort null with likely NEGATIVES, and microdup_cohort.py requires this AND a null-based z.
-    if flank < min_flank_depth:
-        call, why = "unusable", f"flank depth {flank:.1f} < {min_flank_depth}"
-    elif n_junc >= min_junction and up >= min_step and down >= min_step:
-        call, why = "likely_dup", "junction reads and both steps"
-    elif n_junc >= min_junction:
-        call, why = "likely_dup", "junction reads"
-    elif up >= min_step and down >= min_step:
-        call, why = "ambiguous", "both steps but no junction read"
-    elif up >= min_step or down >= min_step:
-        call, why = "ambiguous", "one step only"
-    else:
-        call, why = "likely_neutral", "no step, no junction"
+    call, why = classify(flank, up, down, n_junc, n_clip, min_step=min_step,
+                         min_junction=min_junction, min_junction_frac=min_junction_frac,
+                         min_flank_depth=min_flank_depth)
     return MicroDupResult(sample, region["name"], region["gene"], chrom, start, end,
                           end - start + 1, round(inside, 2), round(flank, 2), round(ratio, 4),
                           round(up, 3), round(down, 3), n_junc, n_clip, call, why)
@@ -253,6 +285,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="clipped bases that must match the opposite edge to count as a junction")
     p.add_argument("--min-step", type=float, default=1.5)
     p.add_argument("--min-junction", type=int, default=2)
+    p.add_argument("--min-junction-frac", type=float, default=0.10,
+                   help="when the junction is the ONLY signal, require this fraction of the reads "
+                        "clipped at the edges to actually match the opposite edge. A bare count is "
+                        "not scale-free: the clip background varies ~10x between samples, and a "
+                        "Pf8 PfGCH1_dup_08 carrier (its amplicon shares this unit's left breakpoint "
+                        "to within 4 bp) reached a confident call on 2 matches out of 126 clipped. "
+                        "Ignored when both depth steps are present.")
     p.add_argument("--min-flank-depth", type=float, default=5.0)
     a = p.parse_args(argv)
 
@@ -262,7 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     rows = [analyze(a.bam, a.fasta, a.sample, r, min_mapq=a.min_mapq, pad=a.pad, edge=a.edge,
                     min_clip=a.min_clip, min_match=a.min_match, min_step=a.min_step,
-                    min_junction=a.min_junction, min_flank_depth=a.min_flank_depth)
+                    min_junction=a.min_junction, min_flank_depth=a.min_flank_depth,
+                    min_junction_frac=a.min_junction_frac)
             for r in regions]
     with open(a.out, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(asdict(rows[0])), delimiter="\t")

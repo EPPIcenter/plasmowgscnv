@@ -83,6 +83,23 @@ at the left edge carry a head matching reference ending at the right edge, versu
 non-carriers. The `use=1` GCH1 breakpoints still capture the SE-Asian gene amplifications; the
 African promoter events are now covered by microdup rather than being a documented gap.
 
+**Two rules exist specifically to keep the neighbouring WHOLE-GENE amplifications out of this
+locus**, both measured on the global monoclonal 602 cohort (43 Pf8-confirmed GCH1 gene dups):
+
+- **`--min-junction-frac` (0.10).** Where the junction is the only signal it is judged as a
+  fraction of the reads clipped at the edges, not as a bare count. `PfGCH1_dup_8` is a 2.2 kb
+  amplicon that shares the promoter unit's LEFT breakpoint to within 4 bp, so its carriers pile up
+  clipped reads at exactly our edge (median 58.5 per sample vs 13.0 in gene-negatives). One reached
+  a confident call on 2 matches out of 126 clipped; every real carrier sits at 0.21–0.61. The floor
+  is waived when both depth steps agree, since the structure is then already corroborated.
+- **The cohort z alone can never reach a dup call**, only `ambiguous`. Amplicons
+  `PfGCH1_dup_1/8/9` cover the promoter *and* both step windows while their own breakpoints fall
+  outside the flank windows, so the steps cancel to ~1.0 while the ratio genuinely doubles. A
+  z-only rule promoted 10 such samples with zero junction reads, and Pf8 gene-dup carriers were
+  promoter-called at 18.6% against 10.9% of gene-negatives; requiring a per-sample signal took that
+  to 0 of 43. Both rules together change **nothing** on the Uganda 374 cohort, where the promoter
+  runs at 80% prevalence.
+
 ## faceaway / same-direction (`src/pf_cnv/faceaway.py`)
 
 - Window arithmetic, orientation predicates and the `pos < mpos` guard are MalariaGEN's

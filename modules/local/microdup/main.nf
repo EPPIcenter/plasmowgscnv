@@ -7,6 +7,12 @@
  * DELETED from assets/breakpoints_tandem.onebased.tsv (2026-09-08) rather than left at use=0, and
  * the locus now lives only in assets/microdup_regions.onebased.tsv. See docs/METHODS.md.
  *
+ * TWO RULES KEEP THE NEIGHBOURING WHOLE-GENE GCH1 AMPLIFICATIONS OUT, both measured on the global
+ * monoclonal 602 cohort: the junction is judged as a FRACTION of the clipped reads when it is the
+ * only signal (--min-junction-frac 0.10; PfGCH1_dup_8 shares this unit's left breakpoint to within
+ * 4 bp and its carriers clip heavily at our edge), and the cohort z ALONE can only ever reach
+ * `ambiguous`, never a dup call. See docs/METHODS.md.
+ *
  * TWO STAGES, because the null is the hard part. MICRODUP is per-sample and entirely null-free
  * (edge steps and junction-spanning reads from that sample's own BAM), so carrier prevalence cannot
  * touch it. MICRODUP_COHORT then seeds its null from the samples MICRODUP called likely-neutral,
