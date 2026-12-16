@@ -42,7 +42,7 @@ def test_truth_table_classes():
     # `hb=True` now means het CO-LOCATED with coverage; with cov=0 that co-location is a naivecov
     # dup at the gene, so this is het+naivecov, a low-confidence amplification (not the old het-only).
     assert concordance(0, True, 0, "dup")[:2] == ("het_naivecov_colocated_dup", "amplification")
-    assert concordance(0, False, 1, "dup")[:2] == ("chimera_artifact", "no_call")
+    assert concordance(0, False, 1, "dup")[:2] == ("faceaway_only", "amplification_tentative")
     assert concordance(0, False, 0, "dup")[:2] == ("no_evidence", "no_call")
 
 

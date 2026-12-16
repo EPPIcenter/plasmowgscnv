@@ -58,7 +58,9 @@ The fused, human-readable call set. Four tidy tables:
   be a tandem duplication *and* a complex transposition onto chr13 at once), so it never overrides
   the simple `final_call`.
 - `confidence` ∈ {high, moderate, low}; `concordance_class` names the evidence pattern (e.g.
-  `concordant_divergent_dup`, `dup_identical_copies`, `coverage_only`).
+  `concordant_divergent_dup`, `dup_identical_copies`, `coverage_only`). `faceaway_only` means everted
+  read pairs with no coverage or divergence support: `amplification_tentative`/low, as Pf8 would call
+  it. Filter on this class to exclude possible sWGA chimeras.
 - **het co-localization:** the heterozygosity line counts as dup evidence **only** when its
   divergence block overlaps a coverage-called dup region (the gCNV dup segment and/or a naivecov dup
   block covering the gene). A monoclonal het block that merely falls somewhere in the wide call
@@ -296,8 +298,9 @@ call), mirroring gCNV's own pair.
   biology. Signal strength is **not** an artifact test, and `n_paralog_genes` is a hint, never a
   filter. `docs/COVSCAN.md` explains why the rule needs a manual override.
 - **`covscan_loci.tsv`** — one row per sample × gene. `call` is the footprint aggregate,
-  `segment_call` the independent sliding-window verdict; `ambiguous` means covscan could not
-  separate the event from its background and **blocks** rather than abstains.
+  `segment_call` the independent sliding-window verdict; `ambiguous` means the footprint aggregate
+  is neither clearly neutral nor at the level expected of a duplication. It silences the footprint
+  line only, and the segment line still counts if `cn_est` is at least 1.3.
 - **Small-cohort rescue** (on by default). covscan builds its null from the run's own samples —
   unlike gCNV, which can case-call against a panel-of-normals trained elsewhere — so a small prep
   group is penalised twice: too few reference samples, and, because references are chosen on

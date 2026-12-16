@@ -1,4 +1,4 @@
-"""covscan's contribution to integrate: two lines, a self-reported QC gate, and blocking.
+"""covscan's contribution to integrate: two lines, a self-reported QC gate, and `ambiguous`.
 
 covscan mirrors gCNV's shape -- a QC tier, a targeted footprint score (cf. dcr_amplicon_elevation)
 and an unsupervised segment (cf. gcnv_hmm_segment) -- but unlike every other line it self-reports
@@ -63,16 +63,34 @@ def test_noisy_sample_abstains_rather_than_disagreeing():
     assert ev["covscan_segment"] == "NA"
 
 
-def test_ambiguous_blocks_both_lines():
-    """`ambiguous` is covscan unable to separate dup from neutral -- it must not read as a
-    confident negative, and it must not let the segment line speak for it either."""
+def test_ambiguous_blocks_only_the_footprint_line():
+    """`ambiguous` is a verdict on the footprint aggregate: it must not read as a confident
+    negative, and it must not silence the independent segment scan."""
     gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
                           "call_source": "segment", "coverage_qc": "pass"}}
     r = _row(_cs(call="ambiguous"), gt)
-    assert "covscan" not in r["call_source"]
+    assert "covscan_footprint_elevation" not in r["call_source"]
+    assert "covscan_segment" in r["call_source"]
     ev = {e["line"]: e["call"] for e in evidence_rows(r)}
     assert ev["covscan_footprint_elevation"] == "NA"
-    assert ev["covscan_segment"] == "NA"
+    assert ev["covscan_segment"] == 1
+
+
+def test_ambiguous_with_segment_is_a_standalone_tentative_call():
+    r = _row(_cs(call="ambiguous"))
+    assert r["final_call"] == "amplification_tentative"
+    assert r["confidence"] == "low"               # one line, not two
+    assert r["call_source"] == "covscan_segment"
+    assert _row(_cs(call="ambiguous", covscan_qc="noisy"))["final_call"] == "no_call"
+
+
+def test_ambiguous_low_copy_segment_is_not_admitted():
+    r = _row(_cs(call="ambiguous", cn_est="1.14"))
+    assert r["final_call"] == "no_call"
+    assert "covscan" not in r["call_source"]
+    assert {e["line"]: e["call"] for e in evidence_rows(r)}["covscan_segment"] == "NA"
+    # the guard applies only beside an ambiguous footprint
+    assert "covscan_segment" in _row(_cs(call="no_call", cn_est="1.14"))["call_source"]
 
 
 def test_a_covscan_verdict_pointing_the_other_way_is_a_zero_not_a_token():

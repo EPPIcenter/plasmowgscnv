@@ -15,7 +15,7 @@ surfaced rather than averaged away:
    1   0   1 | dup_identical_copies             (het would miss it)
    1   1   0 | dup_repeat_embedded_junction
    0   1   * | het_naivecov_* dup               (gCNV silent; het co-located with a naivecov dup)
-   0   0   1 | chimera_artifact                 (sWGA phi29)
+   0   0   1 | faceaway_only                    (tentative, low)
 
 het is counted ONLY when (a) the sample is monoclonal (in a polyclonal infection ~0.5-VAF sites are
 mixed strains, not duplicated copies), (b) it survives the paralog/tandem-repeat artifact
@@ -242,6 +242,17 @@ def load_covscan(spec) -> dict[tuple[str, str], dict]:
                     "z_own": r.get("z_own", ""),
                 }
     return out
+
+
+def covscan_segment_admitted(cs: dict | None, min_cn: float = 1.3) -> bool:
+    """Whether the segment line may speak. Beside an `ambiguous` footprint it needs a copy estimate
+    of at least `min_cn`, so short low-copy segments are not called on their own."""
+    if not cs or cs.get("call") != "ambiguous":
+        return True
+    try:
+        return float(cs.get("cn_est", "")) >= min_cn
+    except ValueError:
+        return False
 
 
 def covscan_rescued(cs: dict | None) -> bool:
@@ -486,7 +497,9 @@ def concordance(cov: int, het: bool | None, fa: int, call_type: str) -> tuple[st
         # het with no co-located coverage can no longer reach here -- it falls to no_evidence.)
         (False, True, True):  ("het_naivecov_faceaway_dup", "amplification", "moderate"),
         (False, True, False): ("het_naivecov_colocated_dup", "amplification", "low"),
-        (False, False, True): ("chimera_artifact", "no_call", "low"),
+        # Everted pairs alone are a tentative call. They can also be phi29 chimeras, hence the
+        # distinct class and `low`.
+        (False, False, True): ("faceaway_only", "amplification_tentative", "low"),
         (False, False, False): ("no_evidence", "no_call", "high"),
     }
     if key in table:
@@ -749,12 +762,15 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             # (cf. gcnv_hmm_segment). Each supports only when it points the same way as the locus.
             cs_fp = cs["call"] if cs else ""
             cs_seg = cs["segment_call"] if cs else ""
-            # `ambiguous` BLOCKS rather than abstains: it is covscan saying it cannot separate a
-            # duplication from neutral here, which is weaker than no_call and must not be allowed
-            # to read as a confident negative downstream.
+            # `ambiguous` is a verdict on the FOOTPRINT aggregate only: elevated, but short of the
+            # level expected of a full two-copy event. It supports nothing and does not read as a
+            # negative, but the segment line is a separate scan and still speaks, subject to
+            # covscan_segment_admitted. Blocking both would discard carriers that only the segment
+            # line sees.
             cs_blocked = cs_fp == "ambiguous"
-            cs_fp_supports = bool(cs_ok and not cs_blocked and cs_fp == call_type)
-            cs_seg_supports = bool(cs_ok and not cs_blocked and cs_seg == call_type)
+            cs_fp_supports = bool(cs_ok and cs_fp == call_type)
+            cs_seg_ok = covscan_segment_admitted(cs)
+            cs_seg_supports = bool(cs_ok and cs_seg_ok and cs_seg == call_type)
 
             het = hetblock.get((s, gene))
             # Resolve the QUALIFYING divergence blocks once -- they answer both "is there
@@ -1050,6 +1066,7 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
                 "covscan_qc": cs["covscan_qc"] if cs else "",
                 "covscan_null_quality": cs["null_quality"] if cs else "",
                 "covscan_usable": "True" if cs_ok else "False",
+                "covscan_segment_admitted": "True" if cs_seg_ok else "False",
                 "sample": s, "gene": gene, "call_type": call_type,
                 "coverage_gt": cov,
                 "region_dcr": region_dcr,
@@ -1192,9 +1209,9 @@ def evidence_rows(row: dict) -> list[dict]:
         add("naive_dcr_block", 1 if nc_ok else 0, row["naivecov_ratio"],
             f"{row['naivecov_call']}; covers_gene={row['naivecov_covers_gene']}; in_region={row['naivecov_in_region']}")
     # covscan, model-free coverage. TWO lines, mirroring gCNV's pair. Both report NA when the
-    # sample is inadmissible by covscan's own QC -- an abstention, not a disagreement -- and when
-    # the footprint verdict is `ambiguous`, which is covscan saying it cannot separate dup from
-    # neutral here rather than that it saw nothing.
+    # sample is inadmissible by covscan's own QC -- an abstention, not a disagreement. The footprint
+    # line is also NA when its verdict is `ambiguous`; the segment line is then NA only if its copy
+    # estimate is too low (covscan_segment_admitted).
     if row.get("covscan_call", "") or row.get("covscan_segment_call", ""):
         usable = row.get("covscan_usable") == "True"
         blocked = row.get("covscan_call") == "ambiguous"
@@ -1206,7 +1223,7 @@ def evidence_rows(row: dict) -> list[dict]:
                 f"footprint={row.get('covscan_footprint_id', '')}; "
                 f"qc={row.get('covscan_qc', '')}/{row.get('covscan_null_quality', '')}")
         if row.get("covscan_segment_call", ""):
-            scall = "NA" if (not usable or blocked) else (
+            scall = "NA" if (not usable or row.get("covscan_segment_admitted") == "False") else (
                 1 if row["covscan_segment_call"] == row["call_type"] else 0)
             add("covscan_segment", scall, row.get("covscan_segment_z", ""),
                 f"{row['covscan_segment_call']}; qc={row.get('covscan_qc', '')}"

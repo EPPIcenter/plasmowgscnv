@@ -36,9 +36,10 @@ and its own de-novo discovery pass, not extra recall.
    - the **segment line** (`segment_call`) — an unsupervised sliding-window scan that owes nothing
      to the footprint catalogue.
 
-`call = ambiguous` means covscan could not separate the event from its background. It **blocks**
-rather than abstains: `ambiguous` is weaker than `no_call` and must not read as a confident
-negative downstream.
+`call = ambiguous` means the footprint aggregate is neither clearly neutral nor at the level expected
+of a duplication. In integrate the **footprint line** then reports `NA` and never counts as a
+negative; the **segment line** still counts on its own if covscan's copy estimate (`cn_est`) is at
+least 1.3.
 
 ---
 

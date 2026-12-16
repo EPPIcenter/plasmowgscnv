@@ -24,7 +24,7 @@ Agreement across all three is the call; disagreement is diagnostic.
 | ✓ | ✓ | ✓ | real duplication, divergent copies — highest confidence |
 | ✓ | ✗ | ✓ | real duplication, identical copies (recent / gene-converted) — het alone would miss it |
 | ✗ | ✓ | ✗ | collapsed paralog / mismapping — **not** a duplication |
-| ✗ | ✗ | ✓ | chimera (sWGA phi29 artifact) — e.g. the phantom 372 kb / 442 kb CRT "breakpoint" |
+| ✗ | ✗ | ✓ | `faceaway_only`: tentative, low confidence (matches Pf8, which accepts face-away alone). Can be a minority-clone duplication or an sWGA phi29 chimera, e.g. the phantom 372 kb / 442 kb CRT "breakpoint" |
 | ✓ | ✓ | ✗ | duplication whose junction is repeat-embedded (no split reads, degraded MAPQ) |
 
 The `integrate` module (Phase 3) emits a final call **plus a concordance-class column**
