@@ -1,7 +1,7 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://raw.githubusercontent.com/nickjhathaway/wgs_cnv_workflow/master/nextflow_schema.json",
-    "title": "wgs_cnv_workflow pipeline parameters",
+    "$id": "https://raw.githubusercontent.com/EPPIcenter/plasmowgscnv/main/nextflow_schema.json",
+    "title": "plasmowgscnv pipeline parameters",
     "description": "Generalizable P. falciparum CNV pipeline (coverage + faceaway + heterozygosity)",
     "type": "object",
     "$defs": {

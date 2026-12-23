@@ -1,4 +1,4 @@
-"""Supplementary figure: overview of the WGS copy number pipeline (wgs_cnv_workflow).
+"""Supplementary figure: overview of the WGS copy number pipeline (plasmowgscnv).
 
 Companion to MicrohaplotypeCNV/dev_figures/supplement/Figure_S_pipeline (same layout, palette and
 type sizes). Writes a self-contained SVG (no external CSS, no scripts). Export with:

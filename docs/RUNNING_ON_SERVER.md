@@ -20,7 +20,7 @@ BAMs** (not core-filtered — see the hrp caveat in [METHODS.md](METHODS.md)).
 ## 1. Get the code
 
 ```bash
-git clone <this repo> wgs_cnv_workflow && cd wgs_cnv_workflow
+git clone git@github.com:EPPIcenter/plasmowgscnv.git && cd plasmowgscnv
 git checkout develop
 ```
 

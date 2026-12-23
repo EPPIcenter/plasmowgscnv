@@ -54,7 +54,7 @@ def collect(paths) -> tuple[dict, dict]:
 
 def render(issues: dict, checked: dict) -> str:
     n = sum(len(v) for v in issues.values())
-    L = ["wgs_cnv_workflow -- WARNINGS",
+    L = ["plasmowgscnv -- WARNINGS",
          "=" * 60,
          "",
          "Every entry below is an input or a sample that needs a human decision. These are",

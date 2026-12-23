@@ -1,4 +1,4 @@
-# wgs_cnv_workflow
+# plasmowgscnv
 
 A generalizable Nextflow pipeline for **copy-number variation (CNV) calling in _Plasmodium
 falciparum_** at drug-resistance loci (`crt`, `gch1`, `mdr1`, plasmepsin 2/3; deletions at

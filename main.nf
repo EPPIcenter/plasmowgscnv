@@ -23,7 +23,7 @@ include { WARNINGS_REPORT } from './modules/local/warn/main.nf'
 include { PUBLISH_README } from './modules/local/report/main.nf'
 
 /*
- * wgs_cnv_workflow -- P. falciparum CNV calling.
+ * plasmowgscnv -- P. falciparum CNV calling.
  *
  * Phase 0 entry: breakpoint read-pair evidence (faceaway). Coverage (GATK gCNV),
  * heterozygosity blocks and integration are added in later phases behind the same

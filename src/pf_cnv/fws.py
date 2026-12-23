@@ -6,7 +6,7 @@ from mixed strains, not duplicated divergent copies). So we compute Fws per samp
 hetblock on it: Fws >= threshold (default 0.95) == monoclonal.
 
 The Fws math now lives once in ``plasgenomicsutils`` (``plasgenomicsutils.lib.fws``); this
-module is a thin adapter that keeps the workflow's CLI, output, and the wgs_cnv_workflow
+module is a thin adapter that keeps the workflow's CLI, output, and the plasmowgscnv
 estimator. It uses ``estimator="ratio"`` (the binned ratio-of-sums the monoclonality
 threshold was tuned against — NOT the moimix regression estimator, which differs) over
 biallelic SNP sites, matching the historical behaviour exactly.
@@ -67,7 +67,7 @@ def ref_alt(depths, alt=None):
 
 def compute_fws(depths, alt=None, min_depth: int = 10, n_bins: int = 10,
                 min_pop_alt_samples: int = 2):
-    """Per-sample Fws via the wgs_cnv_workflow (ratio-of-sums) estimator.
+    """Per-sample Fws via the plasmowgscnv (ratio-of-sums) estimator.
 
     Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws` pinned to
     ``estimator="ratio"`` so the tuned monoclonality threshold stays valid.

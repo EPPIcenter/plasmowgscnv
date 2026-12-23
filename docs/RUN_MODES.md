@@ -1,4 +1,4 @@
-# Ways to run `wgs_cnv_workflow`
+# Ways to run `plasmowgscnv`
 
 This pipeline is two things wired together:
 

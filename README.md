@@ -1,4 +1,4 @@
-# wgs_cnv_workflow
+# plasmowgscnv
 
 A generalizable Nextflow (DSL2) pipeline for **_Plasmodium falciparum_ copy-number variation
 calling** at drug-resistance loci, combining orthogonal lines of evidence — model-based
