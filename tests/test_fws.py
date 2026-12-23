@@ -135,3 +135,111 @@ def _pair(d):
     """Force whatever the installed library returns into the OLD (ref, alt) tuple shape."""
     from pf_cnv.fws import ref_alt
     return ref_alt(d)
+
+
+# --------------------------------------------------------------------------- #
+# per-group Fws (--meta)
+# --------------------------------------------------------------------------- #
+def _two_populations(tmp_path, n_a=6, n_b=6):
+    """Two populations drifted from a shared ancestor (Balding-Nichols, Fst 0.3), so pooling
+    inflates Hs. The last sample of A is an 80/20 mixture of two A strains.
+
+    Drift, not fixed differences: the estimator weights MAF bins equally, so sites fixed between the
+    populations all land in ONE bin and barely move a pooled Fws."""
+    rng = np.random.RandomState(1)
+    n_sites, k = 3000, (1 - 0.3) / 0.3
+    anc = rng.beta(0.5, 0.5, n_sites) * 0.96 + 0.02
+    A = (rng.rand(n_a, n_sites) < rng.beta(anc * k, (1 - anc) * k)).astype(float)
+    B = (rng.rand(n_b, n_sites) < rng.beta(anc * k, (1 - anc) * k)).astype(float)
+    A[-1] = 0.8 * A[0] + 0.2 * A[1]
+    g = np.vstack([A, B])
+    ad = tmp_path / "ad.tsv"
+    ad.write_text("".join(
+        f"Pf3D7_01_v3\t{100 + i}\tA\tT\t" + "\t".join(f"{int((1 - v) * 40)},{int(v * 40)}" for v in g[:, i])
+        + "\n" for i in range(n_sites)))
+    samples = [f"A{i}" for i in range(n_a)] + [f"B{i}" for i in range(n_b)]
+    (tmp_path / "s.txt").write_text("\n".join(samples) + "\n")
+    return ad, samples
+
+
+def _run(tmp_path, ad, *extra):
+    from pf_cnv.fws import main
+    out = tmp_path / "out.tsv"
+    assert main(["--ad-table", str(ad), "--samples", str(tmp_path / "s.txt"), "--out", str(out),
+                 *map(str, extra)]) == 0
+    hdr, *rows = [x.split("\t") for x in out.read_text().rstrip("\n").split("\n")]
+    return {r[0]: dict(zip(hdr, r)) for r in rows}
+
+
+def _meta(tmp_path, text):
+    f = tmp_path / "meta.tsv"
+    f.write_text(text)
+    return f
+
+
+def test_pooling_overstates_fws_and_grouping_corrects_it(tmp_path):
+    ad, samples = _two_populations(tmp_path, 40, 40)
+    meta = _meta(tmp_path, "sample\tpopulation\n" + "".join(f"{s}\t{s[0]}\n" for s in samples))
+    pooled, got = _run(tmp_path, ad), _run(tmp_path, ad, "--meta", meta)
+    assert float(got["A39"]["fws"]) < float(pooled["A39"]["fws"]) - 0.05
+    assert got["A39"]["fws_pooled"] == pooled["A39"]["fws"]
+    assert got["A39"]["fws_group"] == "A" and got["A39"]["fws_basis"] == "group"
+    assert float(got["A0"]["fws"]) == 1.0, "a clonal sample is 1 against any population"
+
+
+def test_a_group_scores_exactly_as_if_it_were_run_alone(tmp_path):
+    ad, samples = _two_populations(tmp_path)
+    d = parse_ad_table(str(ad), samples)
+    kw = dict(min_depth=10, n_bins=10, min_pop_alt_samples=2)
+    from pf_cnv.fws import grouped_fws
+    fws, n, _b, _p = grouped_fws(d, [s[0] for s in samples], **kw)
+    alone, n_alone = compute_fws(d.ref[:, :6], d.nonref[:, :6], **kw)
+    np.testing.assert_array_equal(fws[:6], alone)
+    np.testing.assert_array_equal(n[:6], n_alone)
+
+
+def test_one_group_equals_pooled(tmp_path):
+    ad, samples = _two_populations(tmp_path)
+    meta = _meta(tmp_path, "sample\tpopulation\n" + "".join(f"{s}\tall\n" for s in samples))
+    assert all(r["fws"] == r["fws_pooled"] for r in _run(tmp_path, ad, "--meta", meta).values())
+
+
+def test_without_meta_the_table_keeps_its_four_columns(tmp_path):
+    ad, _ = _two_populations(tmp_path)
+    assert list(_run(tmp_path, ad)["A0"]) == ["sample", "fws", "n_sites", "monoclonal"]
+
+
+def test_samples_without_a_usable_group_are_pooled_and_reported(tmp_path):
+    ad, samples = _two_populations(tmp_path)
+    grp = {**{s: s[0] for s in samples}, "B0": "NA", "B1": "Lone pop"}
+    del grp["A0"]
+    meta = _meta(tmp_path, "\ufeffid\tregion\n" + "".join(f"{s}\t{g}\n" for s, g in grp.items())
+                 + "not_in_run\tC\n")
+    st, by = tmp_path / "status.tsv", tmp_path / "by_group"
+    got = _run(tmp_path, ad, "--meta", meta, "--group-col", "region", "--sample-col", "id",
+               "--min-group-size", 5, "--status-out", st, "--by-group-dir", by)
+    for s in ("A0", "B0", "B1"):
+        assert got[s]["fws_basis"] == "pooled" and got[s]["fws"] == got[s]["fws_pooled"] != ""
+    assert got["A0"]["fws_group"] == got["B0"]["fws_group"] == "unassigned"
+    assert got["B1"]["fws_group"] == "Lone pop"
+
+    from pf_cnv.warn import read_status
+    source, rows = read_status(st)
+    code = {r["sample"]: r["code"] for r in rows}
+    assert source == "fws" and len(rows) == len(samples)
+    assert (code["A0"], code["B1"], code["B2"], code["A1"]) == \
+        ("no_group", "group_unscorable", "small_group", "ok")
+    assert sorted(f.name for f in by.iterdir()) == \
+        ["A.fws.tsv", "B.fws.tsv", "Lone_pop.fws.tsv", "unassigned.fws.tsv"]
+    assert sum(len(f.read_text().splitlines()) - 1 for f in by.iterdir()) == len(samples)
+
+
+@pytest.mark.parametrize("text,match", [
+    ("sample\tcountry\nA0\tX\n", "no column 'population'"),
+    ("sample\tpopulation\nA0\tX\nA0\tY\n", "two groups"),
+    ("sample\tpopulation\nzzz\tX\n", "matches none"),
+])
+def test_a_metadata_mistake_stops_the_run(tmp_path, text, match):
+    from pf_cnv.fws import read_groups
+    with pytest.raises(SystemExit, match=match):
+        read_groups(_meta(tmp_path, text), ["A0", "A1"], "population")

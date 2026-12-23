@@ -36,11 +36,24 @@ under conda but the container is the reliable path — see RUNNING_ON_SERVER.md 
 | directory of indexed BAMs | `--bam_dir` | everything (required) |
 | reference FASTA (+ `.fai`, `.dict` beside it; a **superset** of BAM contigs) | `--genome_fnp` | gCNV, hetblock, naivecov, delly |
 | trusted biallelic-SNP BED | `--het_trusted_sites_fnp` | Fws, hetblock (curated-panel mode) |
+| *(optional)* sample → population TSV | `--fws_meta_fnp` | Fws within populations (see below) |
 | output directory | `--outdir` | all |
 
 `call_regions.onebased.tsv`, the region-class BED, and the curated breakpoints ship in `assets/` and are the
 defaults. Run only a subset of a messy BAM directory with `--sample_subset_fnp samples.txt` (1-column;
 each line reduced to the token before the first `.`).
+
+> **Mixed-population cohorts: group the Fws.** Fws compares within-sample heterozygosity with that of
+> the *population*, so pooling distinct populations reads too high and can pass mixed samples as
+> monoclonal. Give `--fws_meta_fnp meta.tsv` to score each sample within its own group. The columns
+> default to `sample` and `population`; use `--fws_sample_col` / `--fws_group_col` for others (e.g.
+> `--fws_group_col region`). Sample ids are BAM names up to `--sample_id_delim`.
+> - **You choose the groups.** Merge small populations into neighbours yourself: small groups bias Fws
+>   low, and groups under `--fws_min_group_size` (20) are flagged in `WARNINGS` but still scored.
+> - **No group** (absent, blank or `NA`): scored against the whole cohort, marked `fws_basis=pooled`
+>   and listed in `WARNINGS`.
+> - Adding or changing the file under `-resume` does not re-run the mpileup; it re-runs the final Fws
+>   step, hetblock for samples whose Fws changed, and what depends on them.
 
 > **Core-filtered vs full-genome BAMs.** hrp2/hrp3 deletion calling (`delbreak`) needs **full-genome**
 > BAMs (the chr11/13 paralogy and subtelomeres are required); core-filtered BAMs flag those calls

@@ -127,17 +127,23 @@ workflow {
         ? channel.value(file(params.cohort_manifest_fnp, checkIfExists: true))
         : (ch_cluster_manifest ?: channel.value(file("${projectDir}/etc/NO_MANIFEST.txt")))
 
+    // Per-line status tables, gathered into ONE top-level WARNINGS file. Any line that can skip a
+    // sample mixes its table in here; see modules/local/warn/main.nf.
+    def ch_status = Channel.empty()
+
     // Fws -> monoclonality (only with trusted sites). gCNV works on any COI; hetblock does not,
     // so Fws gates hetblock. Default per-sample monoclonality is 'unknown' when Fws is not run.
     ch_mono = ch_bams.map { sid, bam, bai -> tuple(sid, 'unknown', '') }
     if (run_fws && params.genome_fnp && params.het_trusted_sites_fnp) {
-        FWS_WF(ch_bams, params.genome_fnp, params.het_trusted_sites_fnp, params.call_regions_fnp)
+        FWS_WF(ch_bams, params.genome_fnp, params.het_trusted_sites_fnp, params.call_regions_fnp,
+               params.fws_meta_fnp)
         ch_mono = FWS_WF.out.mono
+        ch_status = ch_status.mix(FWS_WF.out.status)
+    } else if (params.fws_meta_fnp) {
+        log.warn "--fws_meta_fnp ignored: Fws is not running (needs --run_fws, --genome_fnp and " +
+                 "--het_trusted_sites_fnp)"
     }
 
-    // Per-line status tables, gathered into ONE top-level WARNINGS file. Any line that can skip a
-    // sample mixes its table in here; see modules/local/warn/main.nf.
-    def ch_status = Channel.empty()
     def run_integrate = params.run_integrate.toString().toBoolean()
     def no_het = file("${projectDir}/etc/NO_HET.txt")
     def no_fa  = file("${projectDir}/etc/NO_FA.txt")

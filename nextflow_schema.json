@@ -53,6 +53,11 @@
                     "type": "string",
                     "format": "file-path",
                     "description": "REQUIRED for the het module: curated biallelic-SNP trusted sites (VCF or BED)."
+                },
+                "fws_meta_fnp": {
+                    "type": "string",
+                    "format": "file-path",
+                    "description": "Optional TSV assigning samples to population groups; Fws is then computed within each group. See fws_group_col / fws_sample_col."
                 }
             }
         },

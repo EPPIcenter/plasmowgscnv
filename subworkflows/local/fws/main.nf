@@ -11,7 +11,29 @@ include { FWS_SHARD_SITES; FWS_MPILEUP; FWS_MPILEUP_TILE; FWS_MERGE_TILES; FWS_C
  * compute Fws once. Large cohorts additionally split the bam list into groups (fws_bam_batch bams/
  * group, or a fixed fws_bam_shards count) and outer-join the per-group tiles. Every shard/group uses
  * the same sorted bam order so the AD columns align positionally with the sorted sids.
+ *
+ * With --fws_meta_fnp, Fws is computed within each population group instead of over the whole cohort
+ * (FWS_COMPUTE only; the mpileup is unaffected) and a per-sample status table feeds WARNINGS.
  */
+
+// Fail on a bad metadata table before the mpileup, which takes hours on a large cohort. pf_cnv.fws
+// repeats these checks, but it only runs once every mpileup is done.
+def check_fws_meta(meta, sids) {
+    def lines = meta.readLines()
+    def cols  = lines ? lines[0].replace('\uFEFF', '').split('\t', -1).collect { c -> c.trim() } : []
+    def gone  = [params.fws_sample_col, params.fws_group_col].findAll { c -> !(c in cols) }
+    if( gone ) {
+        error "--fws_meta_fnp ${meta}: no column ${gone.join(', ')} (found: ${cols.join(', ')}). " +
+              "Set --fws_sample_col / --fws_group_col."
+    }
+    def at  = cols.indexOf(params.fws_sample_col)
+    def ids = lines.drop(1).collect { l -> def f = l.split('\t', -1); at < f.size() ? f[at].trim() : '' }.toSet()
+    if( !sids.any { s -> s in ids } ) {
+        error "--fws_meta_fnp ${meta}: column '${params.fws_sample_col}' matches none of the " +
+              "${sids.size()} samples in this run (e.g. '${sids[0]}')"
+    }
+}
+
 workflow FWS_WF {
 
     take:
@@ -19,6 +41,7 @@ workflow FWS_WF {
     genome_fnp       // path
     trusted_sites_fnp // path (required)
     call_regions_fnp  // path (CNV windows to exclude from Fws)
+    meta_fnp          // path or null (sample -> population group; null = one pooled population)
 
     main:
     ch_ref = Channel.value(tuple(
@@ -31,7 +54,13 @@ workflow FWS_WF {
     // sort by sample id so mpileup column order matches the sids we pass to fws.py.
     // toSortedList + map yield value channels, so the same bam list broadcasts to every shard.
     ch_sorted   = ch_bams.toSortedList { a, b -> a[0] <=> b[0] }
-    ch_sids     = ch_sorted.map { rows -> rows.collect { it[0] } }
+    def meta    = meta_fnp ? file(meta_fnp, checkIfExists: true) : null
+    ch_meta     = channel.value(meta ?: file("${projectDir}/etc/NO_FWS_META.txt"))
+    ch_sids     = ch_sorted.map { rows ->
+        def sids = rows.collect { it[0] }
+        if( meta ) { check_fws_meta(meta, sids) }
+        sids
+    }
     ch_bam_list = ch_sorted.map { rows -> rows.collect { it[1] } }
     ch_bai_list = ch_sorted.map { rows -> rows.collect { it[2] } }
 
@@ -79,7 +108,7 @@ workflow FWS_WF {
 
     // reduce: compute Fws once over the whole cohort. Classic mode passes the per-shard tables
     // (concatenated in FWS_COMPUTE); split mode passes the single already-merged table.
-    FWS_COMPUTE(ch_sids, ch_ad.collect(), ch_call_regions)
+    FWS_COMPUTE(ch_sids, ch_ad.collect(), ch_call_regions, ch_meta)
 
     // per-sample monoclonality for gating hetblock
     ch_mono = FWS_COMPUTE.out.fws
@@ -89,4 +118,5 @@ workflow FWS_WF {
     emit:
     fws  = FWS_COMPUTE.out.fws
     mono = ch_mono   // [ sample, monoclonal, fws ]
+    status = FWS_COMPUTE.out.status   // per-sample status for WARNINGS; empty without meta_fnp
 }

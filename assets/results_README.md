@@ -12,8 +12,9 @@ run, and a clean run says *"No issues detected"* rather than being empty, so an 
 an unchecked one never look the same.
 
 These are **not** call-quality flags — those live in `calls.tsv` (`confidence`, `coverage_qc`).
-`WARNINGS` is for cases where a line could not run at all for a sample, which means that sample is
-silently missing from that line's evidence unless you look. The per-line detail behind it stays in
+`WARNINGS` is for cases where a line could not run for a sample, which means that sample is
+silently missing from that line's evidence unless you look, or where it had to fall back (a sample
+with no population group, whose Fws was scored against the whole cohort). The per-line detail behind it stays in
 `gcnv/gcnv_status.tsv`, `delly/delly_status.tsv`, etc., which carry a row for **every** sample.
 
 ## Coordinates — 0-based half-open, everywhere
@@ -91,7 +92,7 @@ cannot be merged.
 |---|---|---|
 | `gcnv/` | GATK gCNV coverage | **`gcnv_status.tsv`** = one row per sample per counting pass, always (`ok`, or `unparseable_bam` when GATK could not read that BAM — `grep -v ok` lists every input worth investigating; a sample listed there is ABSENT from the gCNV line, or from model training if only the training pass failed). **`combined_denoised_copy_ratios.tsv.gz`** = all samples' denoised-copy-ratio bins in one tidy long table (CONTIG, START, END, LINEAR_COPY_RATIO, sample); per-sample `*.intervals.vcf.gz`, `*.segments.vcf.gz` |
 | `hetblock/` | allele-balance (BAF) | `het_summary.tsv` (one row per sample × region; the PRIMARY block in `block_start`/`block_end`, and every qualifying block in `n_blocks`/`blocks` as `start-end:nsites` `;`-joined), `het_sites.tsv.gz` (per-site detail) |
-| `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ 0.95) |
+| `fws/` | monoclonality | `fws.tsv` (within-sample Fws; monoclonal ≥ `fws_monoclonal_threshold`, default 0.90). Run with `--fws_meta_fnp`, Fws is computed within population groups and the table gains `fws_group`, `fws_basis` (`group`, or `pooled` = scored against the whole cohort because the sample had no usable group) and `fws_pooled` (the whole-cohort value, for comparison); `by_group/<group>.fws.tsv` holds the same rows split by group, and `fws_status.tsv` flags samples with no group or a small one |
 | `faceaway/` | breakpoint read pairs | `faceaway.tsv` (one row per sample × breakpoint), `mate_landing.tsv` (diagnostic) |
 | `naivecov/` | coverage-ratio test | `naivecov_summary.tsv(.gz)`, windows |
 | `covscan/` | model-free coverage scan | `covscan_loci.tsv` (one row per sample × gene: footprint aggregate + sliding-window `segment_call`, with covscan's own `covscan_qc` / `null_weight` / `null_source`), `covscan_segments.bed`, `covscan_samples.tsv`, `covscan_coverage_class.tsv`, `covscan_track.tsv.gz` (see below), and `covscan_discovered.tsv` (also copied into `integrate/`) |

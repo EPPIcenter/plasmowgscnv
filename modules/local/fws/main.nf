@@ -160,9 +160,12 @@ process FWS_COMPUTE {
     val sids
     path ad_tables
     path call_regions
+    path meta                       // sample -> population group, or the NO_FWS_META.txt sentinel
 
     output:
     path 'fws.tsv', emit: fws
+    path 'fws_status.tsv', emit: status, optional: true      // both only with --fws_meta_fnp
+    path 'by_group/*.fws.tsv', emit: by_group, optional: true
 
     script:
     // sids and the per-shard bam order match (both derive from the same sorted list), so the AD
@@ -179,11 +182,16 @@ process FWS_COMPUTE {
     def ad_list   = ([ad_tables].flatten()).collect { it.name }.sort()
     def ad_in     = ad_list.size() == 1 ? ad_list[0] : 'fws_input_ad.tsv'
     def concat    = ad_list.size() == 1 ? '' : "cat ${ad_list.join(' ')} > ${ad_in}\n"
+    // Grouping happens HERE, not in the mpileup: the AD table is the same whoever is compared with
+    // whom, so adding or changing the metadata does not re-run the mpileup under -resume.
+    def meta_args = meta.name == 'NO_FWS_META.txt' ? '' :
+        "--meta '${meta}' --group-col '${params.fws_group_col}' --sample-col '${params.fws_sample_col}'" +
+        " --min-group-size ${params.fws_min_group_size} --status-out fws_status.tsv --by-group-dir by_group"
     """
     printf '%s\\n' ${sid_names} > samples.txt
     ${concat}python -m pf_cnv.fws --ad-table ${ad_in} --samples samples.txt \\
         --min-depth ${params.fws_min_depth} --n-bins ${params.fws_n_bins} \\
         --monoclonal-threshold ${params.fws_monoclonal_threshold} \\
-        --exclude-call-regions ${call_regions} --out fws.tsv
+        --exclude-call-regions ${call_regions} ${meta_args} --out fws.tsv
     """
 }

@@ -59,7 +59,7 @@ def render(issues: dict, checked: dict) -> str:
          "",
          "Every entry below is an input or a sample that needs a human decision. These are",
          "NOT call-quality flags (those live in calls.tsv `confidence` / `coverage_qc`); they",
-         "are cases where a line could not run at all for a sample.",
+         "are cases where a line could not run for a sample, or had to fall back.",
          ""]
     if not checked:
         L += ["No status tables were produced by this run, so nothing could be checked.", ""]
