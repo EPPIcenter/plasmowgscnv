@@ -1,18 +1,15 @@
-"""Re-score delbreak's chr11/chr5 duplication mechanism against a same-prep cohort reference.
+"""Re-score delbreak's chr11 duplication mechanism against a same-prep cohort reference.
 
-`pf_cnv.delbreak` works one BAM at a time and compares a duplication window to a baseline
-window *within the same sample*. That is correct for WGS but fails on sWGA: matched lab-strain
-pairs (same DNA, both preps) show the chr11 post-paralogy ratio falling from 1.737 to 0.82 for
-HB3, well under `dup_frac`, because sWGA's dispersion (~0.93 vs ~0.21 in log2) swamps a 1 log2
-gain. The duplication has not gone away -- HB3-sWGA is still the highest of its sWGA peers -- it
-is only invisible against an absolute threshold set on cleaner data.
+`pf_cnv.delbreak` works on one BAM and compares a duplication window with a baseline window in the
+same sample. sWGA attenuates and scatters that ratio, so a real duplication can fall below an
+absolute threshold while still standing out among samples of the same prep.
 
-So this step reads the per-sample tables, establishes what a ONE-copy chr11 window looks like in
-each prep group (the median ratio among samples whose hrp3 window is NOT depleted, i.e. that
-cannot be carrying a 13-11++ event), and re-expresses each sample's ratio relative to that.
+This step reads the per-sample tables, takes the one-copy chr11 level in each prep group (the median
+ratio among samples whose hrp3 window is not depleted, which cannot carry a 13-11++ event), and
+expresses each sample's ratio relative to it.
 
-It never re-reads BAMs and never overrides a call the per-sample step already confirmed -- it can
-only rescue `indeterminate_no_mechanism`, which is the state sWGA drives true deletions into.
+It never re-reads BAMs and never overrides a confirmed per-sample call. It can only rescue
+`indeterminate_no_mechanism`.
 """
 
 from __future__ import annotations
@@ -61,10 +58,10 @@ def read_manifest(fn: str | None) -> dict[str, str]:
 
 def cohort_reference(rows, groups, gene: str, ratio_col: str, cov_col: str,
                      min_covered_frac: float, del_frac: float) -> dict[str, float]:
-    """Median duplication ratio among samples that CANNOT be carrying the event.
+    """Median duplication ratio per group among samples that cannot carry the event.
 
-    Restricted to hrp3-intact samples (del_ratio >= del_frac): a carrier's own chr11 is
-    duplicated, so including carriers would inflate the very reference they are scored against.
+    Only hrp3-intact samples (del_ratio >= del_frac) are used: a carrier's chr11 is duplicated, so
+    including carriers would inflate the reference. Groups with fewer than 3 such samples get none.
     """
     acc: dict[str, list[float]] = {}
     for r in rows:
@@ -99,7 +96,7 @@ def rescore(rows, groups, ref, *, rel_dup_frac: float, min_covered_frac: float,
             rel = ratio / ref[g]
             r["chr11_cohort_ref"] = f"{ref[g]:.3f}"
             r["chr11_rel_ratio"] = f"{rel:.3f}"
-            # only ever promotes an indeterminate; never demotes a confirmed call
+            # only promotes an indeterminate; never demotes a confirmed call
             if (r.get("call_status") == "indeterminate_no_mechanism"
                     and cov >= min_covered_frac and delr < del_frac and rel >= rel_dup_frac):
                 r["deletion_present"] = "True"
@@ -116,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--delbreak", required=True, help="dir, glob, or file of *.delbreak.tsv")
     p.add_argument("--cohort-manifest",
                    help="sample<TAB>cohort. Without it every sample is one group, which is only "
-                        "right when the whole run shares a library prep.")
+                        "right when the whole run shares a library prep")
     p.add_argument("--rel-dup-frac", type=float, default=1.5,
                    help="chr11 ratio relative to the cohort's one-copy level needed to confirm")
     p.add_argument("--min-covered-frac", type=float, default=0.5)

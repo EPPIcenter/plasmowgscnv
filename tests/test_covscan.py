@@ -1,9 +1,8 @@
 """covscan core logic.
 
-The two properties worth pinning are the ones that were wrong first time round: runs are measured
-in genomic SPAN (step-1 sliding windows are near-perfectly correlated, so a run of N windows is
-nearly free -- that produced 102k segments on 374 samples), and subtelomeric integrity takes the
-MEDIAN across contigs so a real one-contig event does not look like a degraded library.
+Two properties are easy to get wrong. Runs are measured in genomic span, because sliding windows with
+step 1 are almost perfectly correlated and a run of N windows is weak evidence. Subtelomeric integrity
+takes the median across contigs, so a real one-contig event does not look like a degraded library.
 """
 
 import numpy as np
@@ -69,7 +68,7 @@ def test_subtelomeric_integrity_medians_across_contigs():
 # --- GC correction -----------------------------------------------------------------------
 
 def test_gc_correct_removes_a_per_sample_gc_trend():
-    """Two samples with OPPOSITE GC slopes: the shared baseline cannot fix this, gc_correct can."""
+    """Two samples with opposite GC slopes: a shared baseline cannot fix this, gc_correct can."""
     rng = np.random.default_rng(0)
     gc = np.linspace(0.10, 0.40, 4000)
     lr = np.vstack([2.0 * (gc - 0.25), -2.0 * (gc - 0.25), np.zeros_like(gc)])
@@ -84,7 +83,7 @@ def test_gc_correct_removes_a_per_sample_gc_trend():
 
 
 def test_gc_correct_preserves_sample_level():
-    """Only the GC SHAPE comes off -- a sample's overall level must survive."""
+    """Only the trend against GC is removed; a sample's overall level is kept."""
     gc = np.linspace(0.1, 0.4, 2000)
     lr = np.vstack([gc - 0.25 + 3.0, np.zeros_like(gc)])
     out = covscan.gc_correct(lr, gc, n_bin=10, min_bin=10)
@@ -99,7 +98,7 @@ def test_gc_correct_fit_cols_protects_the_signal_it_is_fitted_around():
     lr[:3, 600:] = 1.0                                   # the event fills most of the high-GC bin
     fit_all = covscan.gc_correct(lr, gc, n_bin=2, min_bin=50)
     fit_ctl = covscan.gc_correct(lr, gc, n_bin=2, min_bin=50, fit_cols=ctrl)
-    # fit-all takes the bin median FROM the carriers and subtracts their own signal away
+    # fit-all takes the bin median from the carriers and subtracts their own signal
     assert fit_all[:3, 600:].mean() < 0.5
     assert fit_ctl[:3, 600:].mean() > 0.9
     assert fit_ctl[3:, 600:].mean() == pytest.approx(0.0, abs=1e-6)
@@ -138,9 +137,8 @@ def test_copy_number_honours_ploidy_and_clips():
 def test_separation_score_is_bounded_when_the_background_collapses():
     """A degenerate background must not produce an unbounded score.
 
-    Before the floor, a candidate whose non-carriers were near-identical divided by a ~1e-6 MAD
-    and scored 110+, outranking CRT's 9.35 -- the ranking was sorting on how degenerate the
-    background happened to be, not on how cleanly the candidate separated.
+    Without a floor on the denominator, near-identical non-carriers give a tiny MAD, and candidates
+    would rank on how collapsed their background is rather than on how cleanly they separate.
     """
     z = np.concatenate([np.full(90, 0.0), np.full(10, 8.0)])
     sep, ncar = covscan.separation_score(z, 4.0)
@@ -201,13 +199,10 @@ def test_contiguous_blocks_splits_at_a_gap():
 
 
 def test_scan_does_not_join_a_run_across_an_excluded_region():
-    """Two flanking signals bracketing a gap must not become one segment spanning it.
-
-    This is how a var-flank artifact became a 30 kb Uganda "deletion" whose middle third was
-    never measured -- and how min_span got satisfied by bracketing a gap instead of by evidence.
-    """
+    """Two flanking signals bracketing a gap must not become one segment spanning it, or min_span
+    could be met with no evidence for the sequence in between."""
     rng = np.random.default_rng(3)
-    # 40 windows left of a 14 kb hole, 40 right; sample 0 depleted on BOTH flanks only
+    # 40 windows left of a 14 kb hole, 40 right; sample 0 depleted on both flanks only
     left = [("c1", 500 * i, 500 * i + 500, i) for i in range(40)]
     right = [("c1", 34000 + 500 * i, 34500 + 500 * i, 40 + i) for i in range(40)]
     windows = [(w[0], w[1], w[2]) for w in left + right]
@@ -225,11 +220,10 @@ def test_scan_does_not_join_a_run_across_an_excluded_region():
 
 
 def test_median_callability_keeps_a_window_a_real_deletion_makes_look_uncallable(tmp_path):
-    """The fraction rule selects on outcome; the median rule does not.
+    """The fraction rule drops a window that enough carriers have deleted; the median rule keeps it.
 
-    A window where 20% of the cohort carries a deletion reads as 80% callable and is dropped by
-    min_callable_frac=0.9 -- which is how every chr13 window past 2.807 Mb vanished on the hrp
-    cohort, leaving hrp3 with no windows and covscan reporting `none` for all 1,617 samples.
+    A window deleted in 20% of the cohort is 80% callable, so min_callable_frac=0.9 drops it and the
+    locus is left with no data.
     """
     import gzip
     from pf_cnv.cluster import build_matrix
@@ -252,16 +246,15 @@ def test_median_callability_keeps_a_window_a_real_deletion_makes_look_uncallable
     _, wins_med, _ = build_matrix(files, 0.9, 1.0, use_median=True)
     starts_frac = {w_[1] for w_ in wins_frac}
     starts_med = {w_[1] for w_ in wins_med}
-    assert 1000 not in starts_frac      # the deletion polymorphism is dropped...
+    assert 1000 not in starts_frac      # the deletion polymorphism is dropped by the fraction rule
     assert 1000 in starts_med           # ...but survives the median rule
-    assert 1500 not in starts_frac      # the truly unmappable window is dropped by BOTH
+    assert 1500 not in starts_frac      # the truly unmappable window is dropped by both
     assert 1500 not in starts_med
 
 
 def test_segment_gene_match_is_asymmetric():
-    """A dup must span the WHOLE gene; a del need only touch part of it. That is the biology, and
-    a symmetric rule let 80 of 96 hrp2 false positives in -- real deletions starting distal to the
-    gene, never overlapping it."""
+    """A dup must span the whole gene; a del need only touch part of it. A symmetric rule would accept
+    deletions that lie wholly beyond the gene."""
     GS, GE, tol = 1000, 2000, 500
 
     def matches(direction, s0, e0):
@@ -274,7 +267,7 @@ def test_segment_gene_match_is_asymmetric():
     # starts inside the gene -> a dup does NOT duplicate it, a del still disrupts it
     assert not matches("dup", 1600, 3000)
     assert matches("del", 1600, 3000)
-    # entirely distal, the hrp2 false-positive shape -> neither
+    # entirely distal to the gene -> neither
     assert not matches("dup", 2600, 4000)
     assert not matches("del", 2600, 4000)
     # just distal but inside the attenuation tolerance -> del accepts, dup still needs the span
@@ -283,11 +276,10 @@ def test_segment_gene_match_is_asymmetric():
 
 
 def test_deletion_reach_is_directional():
-    """Same gap, opposite meaning, decided by which side runs out of measurable sequence.
+    """The same gap means different things on the two sides of a subtelomeric gene.
 
-    A segment dying short of a subtelomeric gene FROM THE INTERIOR is evidence the gene is deleted;
-    one sitting beyond it, running toward the telomere, is not -- a deletion starting past the gene
-    leaves the gene intact, which is what most hrp2 false positives were.
+    A segment that stops short of the gene from the interior may continue to the telomere. One lying
+    beyond the gene leaves the gene intact.
     """
     GS, GE, tol, reach = 2840727, 2841703, 500, 5000
     contig_end = 2844785                       # telomere side is distal (higher coords)
@@ -299,30 +291,26 @@ def test_deletion_reach_is_directional():
             lo, hi = GS - reach, GE + tol
         return not (e0 <= lo or s0 >= hi)
 
-    # stops 802 bp short coming from the interior -> counts (the real hrp3 case)
+    # stops 802 bp short coming from the interior -> counts
     assert matches(2832425, 2839925)
     # stops 3802 bp short -> still counts, inside the reach
     assert matches(2823425, 2836925)
     # dies well short, beyond the reach -> does not
     assert not matches(2800000, 2830000)
-    # sits past the gene running to the telomere -> does NOT count (the hrp2 FP shape)
+    # lies past the gene, running to the telomere -> does not count
     assert not matches(2842400, 2844785)
 
 
 def test_short_stopping_deletion_needs_a_depleted_runway():
-    """The reach is an assumption; the runway test is what makes it refutable.
+    """The runway test, used when the gene-depth test is disabled.
 
-    A deletion segment dying short of the gene is only extended to it if the sequence in between
-    is itself depleted. Where that sequence is measurable and INTACT, the deletion demonstrably
-    stopped -- which is what separates the recovered hrp3 deletions (runway z -23.6 to -3.6) from
-    the hrp2 false positives (-2.8 to -0.2).
+    A deletion segment that stops short of the gene is extended to it only if the sequence in between
+    is itself depleted. Where that sequence is intact, the deletion stopped.
     """
     admit = lambda runway_z, thr=3.0: runway_z <= -thr
-    assert admit(-23.57) and admit(-3.63)          # real hrp3 deletions continue through the gene
-    assert not admit(-2.79) and not admit(-0.23)   # hrp2: the deletion really stopped
-    # The margin is THIN -- 0.8 z between the worst true positive and the best false positive on
-    # 16 samples -- so 3.0 is the only value in that range which separates them, and it is
-    # calibrated on one benchmark rather than derived. Lowering it admits the hrp2 case.
+    assert admit(-23.57) and admit(-3.63)          # depleted runway: the deletion continues
+    assert not admit(-2.79) and not admit(-0.23)   # intact runway: the deletion stopped
+    # a lower threshold admits a weaker runway
     assert admit(-2.79, thr=2.5)
     assert not admit(-2.79, thr=3.0)
 
@@ -338,8 +326,8 @@ def test_read_call_regions_carries_gene_bounds():
         p = fh.name
     got = covscan.read_call_regions(p)
     assert got == [("K13", "c13", 1475906, 1975906, 1724816, 1726997)]
-    # the call window is 500 kb around a 2.2 kb gene -- which is exactly why the segment line
-    # must key on the gene body, not the window
+    # the call window is 500 kb around a 2.2 kb gene, so the segment line must key on the gene body,
+    # not the window
     assert got[0][3] - got[0][2] == 500000
     assert got[0][5] - got[0][4] == 2181
 
@@ -360,11 +348,10 @@ def test_window_rows_step_emits_overlapping_windows():
 
 
 def test_zero_depth_is_a_deletion_not_an_average():
-    """A homozygous deletion must not be imputed to the column mean.
+    """A complete deletion must not be imputed to the column mean.
 
-    `normalise` mapped depth <= 0 to NaN and then filled it with the COLUMN MEAN, so the strongest
-    signal in the data came out reading as perfectly average -- verified on real hrp3-deleted
-    samples, whose raw depth is 0.000 across the gene and which landed within 0.2 log2 of the mean.
+    By default `normalise` turns zero depth into NaN and fills it with the column mean, so the deletion
+    reads as average. `min_ratio` floors the ratio instead.
     """
     from pf_cnv.cluster import normalise
     mat = np.full((5, 6), 50.0)
@@ -372,23 +359,23 @@ def test_zero_depth_is_a_deletion_not_an_average():
     imputed = normalise(mat.copy())
     floored = normalise(mat.copy(), min_ratio=0.05)
     col_mean = np.nanmean(imputed[1:, 2])
-    assert abs(imputed[0, 2] - col_mean) < 1e-9      # the bug: indistinguishable from average
+    assert abs(imputed[0, 2] - col_mean) < 1e-9      # imputed: indistinguishable from average
     assert floored[0, 2] == pytest.approx(np.log2(0.05))
-    assert floored[0, 2] < -4                        # and now unmistakably a deletion
+    assert floored[0, 2] < -4                        # floored: clearly a deletion
     # untouched samples are identical either way
     assert np.allclose(imputed[1:], floored[1:])
 
 
 def test_a_degenerate_null_does_not_read_as_normal():
-    """Where the reference samples are identical, mad is 0. NaN-ing that made z NaN and then 0 --
-    'perfectly normal' -- so an extreme sample could never be called there."""
+    """Where the reference samples are identical, their MAD is 0. That must not turn z into NaN and
+    then 0, or an extreme sample could never be called there."""
     rng = np.random.default_rng(7)
     n_win = 60
     windows = [("c1", 500 * i, 500 * i + 500, i) for i in range(n_win)]
     windows = [(w[0], w[1], w[2]) for w in windows]
     lr = rng.normal(0, 0.02, (12, n_win))
-    lr[:, 20:32] = 0.0            # a stretch where EVERY sample is identical -> mad(ref) == 0
-    lr[0, 20:32] = -5.0           # ...except sample 0, which is unmistakably deleted there
+    lr[:, 20:32] = 0.0            # a stretch where every sample is identical -> mad(ref) == 0
+    lr[0, 20:32] = -5.0           # ...except sample 0, which is clearly deleted there
     ref = np.ones(12, dtype=bool); ref[0] = False
     segs, _ = covscan.scan(lr, windows, np.zeros(12), ref, np.full(12, 0.1),
                            4, 4.0, 3000)
@@ -397,8 +384,7 @@ def test_a_degenerate_null_does_not_read_as_normal():
 
 
 def test_zero_floor_leaves_non_zero_windows_untouched():
-    """The floor censors zeros ONLY. A pseudocount perturbs every window instead, which is why the
-    better-founded (depth+c)/(median+c) measured worse -- it pays a global cost for a local fix."""
+    """The floor changes only windows below it. A pseudocount shifts every window."""
     from pf_cnv.cluster import normalise
     mat = np.array([[40.0, 20.0, 0.0, 80.0, 40.0, 40.0]])
     floored = normalise(mat.copy(), min_ratio=0.05)
@@ -413,36 +399,31 @@ def test_zero_floor_leaves_non_zero_windows_untouched():
 
 
 def test_partial_gene_deletion_is_counted_not_averaged():
-    """D10's hrp2 breakpoint sits INSIDE the gene -- a fraction rule would drop a real deletion.
+    """A deletion with a breakpoint inside the gene depletes only some of its windows.
 
-    Real relative depths at hrp2's three windows (500 bp windows, sample median 614.8x):
-        D10-UCSF   0.91  0.23  0.00   <- deletion removes the 3' two-thirds
-        FCR3-UCSF  0.91  1.75  1.05   <- hrp2 intact
-        HB3-UCSF   0.98  1.52  1.23   <- hrp2 intact
-    D10 depletes ONE of three windows. A "half the gene must be deleted" rule scores it 0.33 and
-    rejects it; counting windows admits it. A fraction is also resolution-dependent -- the same
-    event scores differently once windows overlap at a 250 bp step.
+    A "half the gene must be deleted" rule would reject one depleted window of three; counting windows
+    admits it. A fraction would also change with the window step.
     """
     lo = np.log2(0.05)                       # a zero-depth window sits on the zero floor
-    d10 = np.array([np.log2(0.91), np.log2(0.23), lo])
-    fcr3 = np.array([np.log2(0.91), np.log2(1.75), np.log2(1.05)])
+    partial = np.array([np.log2(0.91), np.log2(0.23), lo])
+    intact = np.array([np.log2(0.91), np.log2(1.75), np.log2(1.05)])
     cols = [0, 1, 2]
 
-    n_d10, min_d10 = covscan.gene_depleted_windows(d10, cols, 0.10)
-    n_fcr3, min_fcr3 = covscan.gene_depleted_windows(fcr3, cols, 0.10)
+    n_partial, min_partial = covscan.gene_depleted_windows(partial, cols, 0.10)
+    n_intact, min_intact = covscan.gene_depleted_windows(intact, cols, 0.10)
 
-    assert n_d10 >= 1                        # admitted by the shipped default
-    assert n_d10 / len(cols) < 0.5           # ...and would have been REJECTED by a 0.5 fraction
-    assert min_d10 <= 0.10
-    assert n_fcr3 == 0 and min_fcr3 > 0.5    # an intact gene is nowhere near
+    assert n_partial >= 1                    # admitted by the default --segment-del-min-windows
+    assert n_partial / len(cols) < 0.5       # a 0.5 fraction rule would reject it
+    assert min_partial <= 0.10
+    assert n_intact == 0 and min_intact > 0.5
 
-    # a whole-gene deletion (the hrp3 short-stoppers) depletes every window
+    # a whole-gene deletion depletes every window
     whole = np.full(3, lo)
     assert covscan.gene_depleted_windows(whole, cols, 0.10)[0] == 3
 
 
-def test_gene_depletion_rejects_the_hrp2_false_positives():
-    """The 6 hrp2 FPs the runway test could not separate: gene depth 0.30-0.78, never near zero."""
+def test_gene_depletion_rejects_a_segment_beside_an_intact_gene():
+    """Reduced depth over the gene that never comes near zero is not a deletion."""
     for depths in ([0.706, 0.401, 0.302], [0.85, 0.834, 0.657], [1.277, 1.559, 0.737],
                    [1.531, 1.851, 0.391], [1.504, 1.95, 0.751], [1.352, 1.731, 0.779]):
         lr = np.log2(np.array(depths))
@@ -457,15 +438,14 @@ def test_gene_depletion_handles_an_empty_window_set():
 
 
 def test_overlapping_windows_rescale_tiles_to_hold_the_genomic_span():
-    """A sliding window of N tiles spans N*step + (window - step) bp, so overlap SHRINKS the span
-    of every --tiles setting. At step = window/2 an un-rescaled run silently covers half the
-    sequence it did before, which makes a stepped run incomparable to a flat one."""
+    """A sliding window of N tiles spans N*step + (window - step) bp, so overlap shrinks the span of
+    every --tiles setting unless it is rescaled."""
     def span(tiles, window, step):
         return tiles * step + (window - step)
 
     # flat: 20 tiles of 500 bp = 10 kb
     assert span(20, 500, 500) == 10000
-    # same setting at a 250 bp step covers only ~5 kb -- the trap
+    # the same setting at a 250 bp step covers only ~5 kb
     assert span(20, 500, 250) == 5250
     # doubling the tiles restores it
     assert span(40, 500, 250) == 10250
@@ -477,14 +457,11 @@ def test_overlapping_windows_rescale_tiles_to_hold_the_genomic_span():
 
 
 def test_overlap_stride_must_be_per_block_not_global():
-    """Global index striding takes the WRONG windows once blocks restart the tiling.
+    """Global index striding takes the wrong windows, because every core block restarts its tiling.
 
-    Every core block starts its own tiling, so a block holding an ODD number of overlapping
-    windows throws the next block onto the offset phase. On IMMERSE Uganda `stepped[0::2]`
-    differed from the true flat set at 16,610 of 41,714 windows -- 40% of the genome taken 250 bp
-    out of phase -- which silently invalidated a whole comparison.
+    A block holding an odd number of overlapping windows puts the next block out of phase.
     """
-    # block A has an ODD window count, so global parity flips for block B
+    # block A has an odd window count, so global parity flips for block B
     blkA = [(0 + 250 * i, 500 + 250 * i, i) for i in range(5)]        # starts 0,250,500,750,1000
     off = 100000
     blkB = [(off + 250 * i, off + 500 + 250 * i, 5 + i) for i in range(4)]
@@ -494,7 +471,7 @@ def test_overlap_stride_must_be_per_block_not_global():
     per_block = ([w for k, w in enumerate(blkA) if k % 2 == 0]
                  + [w for k, w in enumerate(blkB) if k % 2 == 0])
 
-    # per-block striding keeps every block ON phase: starts are multiples of 500 from block start
+    # per-block striding keeps every block in phase: starts are multiples of 500 from block start
     assert all((s - blkA[0][0]) % 500 == 0 for s, _e, _c in per_block[:3])
     assert all((s - blkB[0][0]) % 500 == 0 for s, _e, _c in per_block[3:])
     # global striding puts block B a step out of phase
@@ -540,8 +517,8 @@ def test_merge_scales_keeps_the_wide_extent_when_the_annulus_carries_the_event()
 
 
 def test_merge_scales_cannot_decide_on_signal_strength_alone():
-    """The narrow candidate is the STRONGER one in both cases -- which is why strength cannot be
-    the discriminator and the annulus has to be scored."""
+    """The narrow candidate is the stronger one in both cases, so strength cannot decide and the
+    annulus has to be scored."""
     narrow = dict(chrom="c1", a=100000, b=120000, dir="dup", sep=9.0, carriers=("S1",))
     wide = dict(chrom="c1", a=80000, b=160000, dir="dup", sep=6.0, carriers=("S1",))
     empty = covscan.merge_scales([narrow, wide], lambda *a, **k: 0.2, keep_larger_frac=0.5)
@@ -559,8 +536,8 @@ def test_merge_scales_leaves_disjoint_and_opposite_direction_candidates_alone():
 
 
 def test_genes_overlapped_is_separate_from_footprint_capture():
-    """A catalogued footprint can sit tens of kb from its own gene, so labelling a candidate by the
-    footprint it touches claimed 'MDR1' for things 85 kb from MDR1. The two are now separate."""
+    """A catalogued footprint can sit tens of kb from its own gene, so touching the footprint must not
+    be reported as hitting the gene."""
     creg = [("MDR1", "c5", 778906, 991721, 957890, 962149)]
     known = [("PfMDR1_dup_1", "MDR1", "c5", 860000, 900000)]
     # a candidate over the MDR1 footprint but nowhere near the gene body
@@ -569,15 +546,15 @@ def test_genes_overlapped_is_separate_from_footprint_capture():
     assert gene == "MDR1" and frac > 0.2          # reported, but as footprint capture only
     # a candidate over the gene body itself
     assert covscan.genes_overlapped("c5", 955000, 965000, creg) == ["MDR1"]
-    # capture is a fraction OF THE FOOTPRINT, so a wide candidate swallowing it scores ~1
+    # capture is a fraction of the footprint, so a wide candidate swallowing it scores ~1
     assert covscan.footprint_capture("c5", 800000, 950000, known)[2] == pytest.approx(1.0)
     # nothing to report when there is no catalogued span nearby
     assert covscan.footprint_capture("c5", 100, 200, known) == ("", "", 0.0)
 
 
 def test_track_defaults_to_the_call_regions_not_the_genome():
-    """The track is for plotting a locus. Genome-wide is n_samples x n_windows rows -- 77M at
-    1,872 samples -- so it has to be asked for, not fallen into."""
+    """The track is for plotting a locus. Genome-wide is n_samples x n_windows rows, so it has to be
+    requested."""
     by = {"c1": [(0, 500, 0), (500, 1000, 1), (1000, 1500, 2)]}
     fine = [1, 2]
     assert covscan.track_columns(by, 3, fine) == [1, 2]
@@ -593,8 +570,8 @@ def test_track_falls_back_to_the_genome_without_call_regions():
 
 
 def test_pick_donor_requires_similarity_not_size():
-    """A wrong donor inflates every z in the recipient (its negatives landed at z 9.9 on the
-    control cohort). Size must never win over profile similarity."""
+    """A dissimilar donor can inflate every z in the recipient, so size must never win over profile
+    similarity."""
     rng = np.random.default_rng(0)
     base = rng.normal(size=400)
     cent = {
@@ -626,7 +603,7 @@ def test_group_centroid_is_the_member_median():
 
 
 def test_read_bed_named_keeps_the_reason():
-    """A blacklist entry has to say WHY, so a dropped candidate can be argued with."""
+    """A blacklist entry keeps its reason, so a dropped candidate can be explained."""
     import tempfile, os
     with tempfile.NamedTemporaryFile("w", suffix=".bed", delete=False) as fh:
         fh.write("# comment\nchr1\t100\t200\trecurrent_3cohort_del;frac=a:0.2\nchr1\t300\t400\t\n")
@@ -641,7 +618,7 @@ def test_read_bed_named_keeps_the_reason():
 
 
 def test_blacklist_overlap_is_half_open():
-    """Candidate [a,b) hits a blacklist [s,e) iff e > a and s < b -- touching bounds do NOT hit."""
+    """Candidate [a,b) hits a blacklist [s,e) iff e > a and s < b; touching bounds do not hit."""
     bl = {"chr1": [(1000, 2000, "artifact")]}
     def hit(a, b):
         return sorted({nm for s, e, nm in bl.get("chr1", []) if e > a and s < b})
@@ -653,7 +630,7 @@ def test_blacklist_overlap_is_half_open():
 
 
 def test_read_dup_l2r_optional_column(tmp_path):
-    """No dup_l2r column -> empty dict, so the global default applies and nothing changes."""
+    """No dup_l2r column -> empty dict, so the global default applies."""
     f = tmp_path / "cr.tsv"
     f.write_text("gene\tchrom\tcall_start\tcall_end\tgene_start\tgene_end\n"
                  "MDR1\tc\t1\t2\t1\t2\n")
@@ -661,8 +638,8 @@ def test_read_dup_l2r_optional_column(tmp_path):
 
 
 def test_read_dup_l2r_reads_and_skips_blanks(tmp_path):
-    """A blank cell means 'use the default for this locus', not 0.0 -- 0.0 would make dup_sep 0
-    and collapse the threshold to zero."""
+    """A blank cell means 'use the default for this locus', not 0.0, which would make dup_sep 0 and
+    collapse the threshold to zero."""
     f = tmp_path / "cr.tsv"
     f.write_text("gene\tchrom\tcall_start\tcall_end\tgene_start\tgene_end\tdup_l2r\n"
                  "MDR1\tc\t1\t2\t1\t2\t1.14\n"
@@ -673,17 +650,16 @@ def test_read_dup_l2r_reads_and_skips_blanks(tmp_path):
 
 
 @pytest.mark.parametrize("gene,gs,ge,chrom_len,expect_reach", [
-    ("hrp3", 2840727, 2841703, 2925236, True),    # 84 kb from the end -- the reach exists for this
+    ("hrp3", 2840727, 2841703, 2925236, True),    # 84 kb from the end
     ("hrp2", 1374236, 1375299, 1472805, True),    # 98 kb
     ("plasmepsin2", 293471, 294832, 3291936, False),   # 293 kb
-    ("K13", 1724816, 1726997, 2925236, False),    # 1198 kb -- fired here before the gate
+    ("K13", 1724816, 1726997, 2925236, False),    # 1198 kb
 ])
 def test_del_reach_is_subtelomeric_only(gene, gs, ge, chrom_len, expect_reach):
     """The reach assumes the deletion runs to the telomere, so it must not apply mid-chromosome.
 
-    Gated on distance to the contig end, NOT the region-class file: every call region reads `Core`
-    there because the chr13 Core boundary was hand-extended to bring hrp3 in, so a class-based gate
-    would strip the reach from hrp2/hrp3 -- the two loci it was built for.
+    Gated on distance to the contig end, not the region class: the hrp2 and hrp3 regions are labelled
+    `Core`, so a class-based gate would exclude them.
     """
     telo_dist = min(gs, chrom_len - ge)
     assert (telo_dist <= 150000) is expect_reach, (
@@ -691,30 +667,23 @@ def test_del_reach_is_subtelomeric_only(gene, gs, ge, chrom_len, expect_reach):
 
 
 # --------------------------------------------------------------------------- #
-# neutral floor: a small CLEAN null beats a large contaminated one
+# neutral floor: a small clean null beats a large contaminated one
 # --------------------------------------------------------------------------- #
 def test_neutral_null_is_used_even_below_ref_min_n():
-    """Measured on the 2204-sample run: hrp3 carriers self-segregated into a 94-sample cluster that
-    was 78% carriers with 17 neutrals. Requiring the full `want` made selection fall back to
-    dispersion alone, take 89 of 94 (carriers are not noisy), and the carriers' own chr11
-    duplication became the baseline -- z median 0.21 vs 8.8 under a cleaner clustering, and only
-    19 of 104 Pattern-1 carriers reached z>=4. An equally carrier-dominated cluster whose reference
-    set was just 5 samples scored 6.53."""
+    """Carriers are not noisy, so in a carrier-dominated group selection on dispersion alone builds the
+    null from carriers. Neutrals are used even when they cannot supply the full `ref_min_n`."""
     import numpy as np
     from pf_cnv.covscan import reference_samples
     disp = np.full(94, 0.1)                 # every sample is clean by dispersion
     neutral = np.zeros(94, dtype=bool); neutral[:17] = True
     r = reference_samples(disp, 0.35, 0.25, 50, neutral, neutral_floor=10)
-    assert r.sum() == 17, "17 neutrals must be preferred over 89 dispersion-selected"
-    # r implies neutral: no sample is a reference without being neutral. NB `(r & neutral).all()`
-    # is the wrong predicate -- it asks about every POSITION, and positions outside both are False.
+    assert r.sum() == 17, "17 neutrals must be preferred over a larger dispersion-selected set"
+    # `(r & neutral).all()` would be the wrong check: it is False at positions outside both masks
     assert not bool((r & ~neutral).any()), "every reference must be neutral"
 
 
 def test_below_the_floor_it_still_falls_back():
-    """The floor guards the original failure -- a handful of references is a worse null than a
-    contaminated one (a 24-sample sWGA set with an over-inclusive reference drove all three known
-    CRT positives to z=0.00)."""
+    """Below the floor, a handful of references is a worse null than a contaminated one."""
     import numpy as np
     from pf_cnv.covscan import reference_samples
     disp = np.full(20, 0.1)
@@ -731,21 +700,19 @@ def test_no_neutral_list_is_unchanged_behaviour():
 
 
 # --- footprint selection ---------------------------------------------------------------
-# MDR1 catalogues 28 spans and GCH1 10, so which one becomes the sample's row is a real calling
-# decision, not a reporting detail. Ranking on |z| favours the widest span (aggregate z grows with
-# the window count) and the widest span carries the most diluted cn_est, which then fails the copy
-# test and files a true carrier as `ambiguous`.
+# A locus can catalogue many spans, and the one that becomes the sample's row decides its call.
+# Ranking on |z| favours the widest span, because an aggregate z grows with the window count, and the
+# widest span has the most diluted cn_est.
 
-def test_footprint_pref_default_is_the_published_z_rule():
-    """Pinned because every published run used it: on |z| the LONGER span wins, diluted cn_est and
-    all. Ranking on fit instead is better only at high carrier prevalence -- see footprint_pref."""
+def test_footprint_pref_ranks_on_z_by_default():
+    """The default ranks on |z|, so the longer span wins despite its diluted cn_est."""
     narrow = covscan.footprint_pref("MDR1", z=10.8, cn=1.90, n_windows=29)
     wide = covscan.footprint_pref("MDR1", z=14.6, cn=1.465, n_windows=71)
     assert wide > narrow
 
 
 def test_footprint_pref_fit_mode_prefers_the_better_copy_estimate():
-    """The wide span has the HIGHER z (z grows with window count) and must still lose on fit."""
+    """The wide span has the higher z and must still lose on fit."""
     narrow = covscan.footprint_pref("MDR1", z=10.8, cn=1.90, n_windows=29, mode="fit")
     wide = covscan.footprint_pref("MDR1", z=14.6, cn=1.465, n_windows=71, mode="fit")
     assert narrow > wide
@@ -777,11 +744,10 @@ def test_footprint_pref_fit_tolerates_a_missing_copy_estimate():
 
 
 # --- runner-up margin (multiplicity correction) ----------------------------------------
-# Picking the best-fitting of 28 catalogued MDR1 spans is a maximum statistic: on a true negative
-# it cherry-picks whichever span looks most amplified. The margin is what separates "one span
-# genuinely fits this event" from "several look equally unremarkable".
+# The best fit among many catalogued spans is a maximum statistic: in a negative sample it is whichever
+# span looks most amplified by chance. The margin requires one span to fit clearly better than the rest.
 
-_Z = [10.8, 14.6]          # narrow span has the LOWER z ...
+_Z = [10.8, 14.6]          # the narrow span has the lower z ...
 _CN = [1.90, 1.465]        # ... and the better copy estimate
 _NW = [29, 71]
 
@@ -817,3 +783,52 @@ def test_select_footprint_direction_filters_before_anything_else():
     assert covscan.select_footprint("MDR1", z, cn, nw) == 1
     # with nothing aligned, the strongest is still reported so the row shows the disagreement
     assert covscan.select_footprint("MDR1", [-40.0, -5.0], [0.15, 0.9], [80, 30]) == 0
+
+
+def test_pooled_groups_find_a_donor_when_gc_correction_is_on(tmp_path, monkeypatch):
+    """Pooled small groups are matched to a donor on uncorrected coverage, like every other group.
+
+    All samples here share one GC trend. It is what makes the groups alike, and GC correction removes
+    it, so a profile taken after the correction matches nothing.
+    """
+    import csv
+    import gzip
+    import pysam
+    rng = np.random.default_rng(0)
+    n_win, size = 400, 500
+    gc = rng.uniform(0.1, 0.4, n_win)
+    fasta = tmp_path / "ref.fasta"
+    with open(fasta, "w") as fh:
+        fh.write(">c1\n")
+        for g in gc:
+            k = int(round(g * size))
+            fh.write("G" * k + "A" * (size - k) + "\n")
+    pysam.faidx(str(fasta))
+
+    cov = tmp_path / "cov"
+    cov.mkdir()
+    cohort = {f"big{i:03d}": "big" for i in range(130)}
+    cohort.update({f"a{i:02d}": "small_a" for i in range(10)})
+    cohort.update({f"b{i:02d}": "small_b" for i in range(10)})
+    for s in cohort:
+        depth = 50 * 2 ** (3 * (gc - gc.mean()) + rng.normal(0, 0.05, n_win))
+        with gzip.open(cov / f"{s}.regions.bed.gz", "wt") as fh:
+            for j, d in enumerate(depth):
+                fh.write(f"c1\t{j * size}\t{(j + 1) * size}\t{d:.3f}\n")
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text("sample\tcohort\n" + "".join(f"{s}\t{c}\n" for s, c in cohort.items()))
+    control = tmp_path / "control.bed"
+    control.write_text(f"c1\t0\t{n_win * size}\n")
+
+    monkeypatch.setattr("sys.argv", [
+        "covscan", "--regions", str(cov), "--control-bed", str(control),
+        "--cohort-manifest", str(manifest), "--gc-fasta", str(fasta), "--gc-min-bin", "10",
+        "--out-prefix", str(tmp_path / "out")])
+    assert not covscan.main()
+
+    with open(tmp_path / "out_samples.tsv", newline="") as fh:
+        rows = {r["sample"]: r for r in csv.DictReader(fh, delimiter="\t")}
+    assert {rows[s]["cohort"] for s in cohort if s[0] == "a"} == {"pooled"}
+    assert {rows[s]["null_source"].split(":r=")[0] for s in cohort if not s.startswith("big")} == {
+        "rescued:big"}
+    assert {rows[s]["null_source"] for s in cohort if s.startswith("big")} == {"own"}

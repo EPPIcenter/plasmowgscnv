@@ -1,18 +1,18 @@
-"""Match NEW samples to the nearest saved coverage-bias cluster.
+"""Match new samples to the nearest saved coverage-bias cluster.
 
 Companion to ``pf_cnv.cluster``: given a per-cluster centroid file (``cluster --out-centroids``) and
-new samples' mosdepth ``*.regions.bed.gz`` over the SAME clustering windows, assign each sample to
+new samples' mosdepth ``*.regions.bed.gz`` over the same clustering windows, assign each sample to
 the cluster whose centroid its normalised coverage profile is closest to (correlation distance).
-Emits a cohort manifest (sample<TAB>cohort) -- the pipeline then trains/uses one gCNV model per
-cluster, so each sample is called against a model built from its own coverage-bias group.
+Emits a cohort manifest (sample<TAB>cohort). The pipeline uses one gCNV model per cluster, so each
+sample is called against a model built from its own coverage-bias group.
 
 Distance is 1 - Pearson correlation over the shared windows (shape, not magnitude -- same feature as
 clustering). A sample whose nearest centroid is beyond ``--max-distance`` is labelled ``unassigned``
 (or routed to ``--fallback-cohort``) rather than forced into a poor match.
 
-NOTE: matching is only as useful as the cluster structure is real. On coverage-continuum data
-(no natural clusters) everything collapses to one cluster and this is a no-op; prefer clustering by
-a known covariate (prep type) there. See bin/cluster_explore.py to check for real structure first.
+Matching is only useful when the clusters are real. Where coverage varies continuously, with no
+natural clusters, group by a known covariate (prep type) instead. bin/cluster_explore.py checks for
+real structure.
 """
 
 from __future__ import annotations

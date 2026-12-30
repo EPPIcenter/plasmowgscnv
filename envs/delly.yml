@@ -1,7 +1,4 @@
-# Delly environment for structural-variant discovery (DUP / INV / ALL), used only as a
-# secondary line of evidence. Per the sWGA skepticism guardrail, Delly calls are never
-# trusted without a coverage or het correlate and a panel-of-normals recurrence filter
-# (see src/pf_cnv/pon.py). On Apple Silicon, delly resolves via osx-64 (Rosetta).
+# Delly, for the optional structural-variant report. On Apple Silicon it installs through osx-64 (Rosetta).
 name: pf_cnv_delly
 channels:
   - conda-forge

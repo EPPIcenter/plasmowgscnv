@@ -4,8 +4,7 @@ include { COLLATE_TSV as COLLATE_FACEAWAY     } from '../../../modules/local/com
 include { COLLATE_TSV as COLLATE_MATE_LANDING } from '../../../modules/local/combine/main.nf'
 
 /*
- * Breakpoint read-pair evidence (stage 05 port). Validates the curated breakpoint assets
- * once, then computes faceaway / same-direction counts per sample.
+ * Check the breakpoint tables, then count read pairs at each breakpoint in every sample.
  */
 workflow FACEAWAY_EVIDENCE {
 
@@ -18,16 +17,12 @@ workflow FACEAWAY_EVIDENCE {
     ch_tandem = file(tandem_fnp, checkIfExists: true)
     ch_dtd    = file(dtd_fnp,    checkIfExists: true)
 
-    // Fail fast if the breakpoint assets are malformed (catches the PfMDR1_dup_5 class).
     BPCHECK(ch_tandem, ch_dtd)
 
     FACEAWAY(ch_bams, ch_tandem, ch_dtd)
 
-    // Fold the per-sample faceaway TSVs into one cohort table (each row already carries `sample`).
-    // The per-sample channel is still emitted below for INTEGRATE (which stages the files itself).
     COLLATE_FACEAWAY('faceaway.tsv', FACEAWAY.out.counts.map { _sid, f -> f }.collect())
-    // mate_landing is optional (faceaway_emit_mate_landing); collect() on the empty channel simply
-    // doesn't fire the combine, so no file is published when it is disabled.
+    // no file is written if faceaway_emit_mate_landing is off
     COLLATE_MATE_LANDING('mate_landing.tsv', FACEAWAY.out.mate_landing.map { _sid, f -> f }.collect())
 
     emit:

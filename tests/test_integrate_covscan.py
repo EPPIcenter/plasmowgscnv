@@ -1,8 +1,8 @@
 """covscan's contribution to integrate: two lines, a self-reported QC gate, and `ambiguous`.
 
-covscan mirrors gCNV's shape -- a QC tier, a targeted footprint score (cf. dcr_amplicon_elevation)
-and an unsupervised segment (cf. gcnv_hmm_segment) -- but unlike every other line it self-reports
-whether it should be believed, which the Uganda CRT work showed is not optional.
+covscan mirrors gCNV's shape: a QC tier, a targeted footprint score (cf. dcr_amplicon_elevation)
+and an unsupervised segment (cf. gcnv_hmm_segment). It also reports whether its own evidence is
+reliable, and integrate has to honour that.
 """
 
 from pf_cnv.integrate import (covscan_rescued, covscan_usable, evidence_rows,
@@ -25,7 +25,7 @@ def _row(covscan, gt=None, fa=None):
                                covscan=covscan)))
 
 
-# gCNV segment + everted pairs -> ("dup_identical_copies", amplification, HIGH), so the
+# gCNV segment + everted pairs -> ("dup_identical_copies", amplification, high), so the
 # unconfirmed-by-covscan downgrade has somewhere to fall from. A coverage-only gCNV dup is
 # already "low" and cannot demonstrate a downgrade.
 _GT_HIGH = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
@@ -53,7 +53,7 @@ def test_both_covscan_lines_become_distinct_source_tokens():
 
 
 def test_noisy_sample_abstains_rather_than_disagreeing():
-    """A sample covscan cannot speak about must report NA, not 0 -- silence is not dissent."""
+    """A sample covscan cannot speak about must report NA, not 0."""
     gt = {("S", "MDR1"): {"gt": 1, "call_type": "dup", "region_dcr": "2.4",
                           "call_source": "segment", "coverage_qc": "pass"}}
     r = _row(_cs(covscan_qc="noisy"), gt)
@@ -104,13 +104,13 @@ def test_a_covscan_verdict_pointing_the_other_way_is_a_zero_not_a_token():
 
 
 def test_unconfirmed_by_covscan_downgrades_a_gcnv_dup():
-    """gCNV dup that covscan declines to second: 8 true / 6 false on Uganda's pass tier."""
+    """A gCNV dup that covscan looked at and did not call loses confidence."""
     confirmed = _row(_cs(), _GT_HIGH, _FA_HIGH)
     unconfirmed = _row(_cs(call="no_call", segment_call="none"), _GT_HIGH, _FA_HIGH)
     order = ["low", "moderate", "high"]
     assert confirmed["confidence"] == "high"
     assert order.index(unconfirmed["confidence"]) < order.index(confirmed["confidence"])
-    # it downgrades, it does not overturn -- covscan trails gCNV on recall
+    # it downgrades, it does not overturn: covscan can miss a real duplication
     assert unconfirmed["final_call"].startswith("amplification")
 
 
@@ -140,8 +140,7 @@ def test_covscan_standalone_calls_tentatively_when_gcnv_has_no_data():
 def test_covscan_standalone_stays_silent_when_inadmissible():
     assert _row(_cs(covscan_qc="noisy"))["final_call"] == "no_call"
     assert _row(_cs(null_weight="0.3"))["final_call"] == "no_call"
-    # the TIER alone no longer silences a group with enough reference samples -- that bar is
-    # unreachable for sWGA, which is the whole reason the gate moved to the weight
+    # a `provisional` tier alone does not silence a group with enough reference samples
     assert _row(_cs(null_quality="provisional", null_weight="0.9"))["final_call"] \
         == "amplification_tentative"
 
@@ -182,7 +181,7 @@ def test_covscan_deletion_joins_the_coverage_clause():
 
 
 def test_covscan_deletion_cannot_manufacture_a_call_even_when_wrong():
-    """hrp2's deletion line runs PPV 22%; every branch covscan can reach must resolve to no_call."""
+    """Every branch the covscan deletion line can reach on its own must resolve to no_call."""
     for seg in ("del", "none"):
         r = _drow(_dcs(segment_call=seg))
         assert r["final_call"] == "no_call"
@@ -205,7 +204,7 @@ def test_a_confident_no_deletion_requires_covscan_to_have_looked():
 
 
 def test_no_deletion_confidence_is_unchanged_when_covscan_was_not_run():
-    """A pipeline without covscan must be bit-identical here, not silently downgraded."""
+    """A run without covscan must not look like a covscan abstention."""
     gt = {("S", "hrp3"): {"gt": -1, "call_type": "del", "region_dcr": ""}}
     r = next(iter(integrate(gt, {}, {}, {}, {}, DEL_GENES, 0.025, 40)))
     assert r["concordance_class"] == "no_deletion"
@@ -213,10 +212,8 @@ def test_no_deletion_confidence_is_unchanged_when_covscan_was_not_run():
 
 
 def test_covscan_usable_gates_on_the_continuous_null_weight():
-    """The `full` tier's bar is unreachable for sWGA: those groups always fall back to covscan's
-    --ref-min-n floor (50), which sits below --null-full-n (100), so they are permanently
-    `provisional` however large. The global cohort's two excluded groups held 83 and 90
-    reference samples -- not 100, but nowhere near 50."""
+    """A group on covscan's --ref-min-n reference floor never reaches the `full` tier with the default
+    settings, so the gate uses null_weight instead."""
     ok = {"covscan_qc": "pass", "null_quality": "provisional", "null_weight": "0.9"}
     thin = {"covscan_qc": "pass", "null_quality": "provisional", "null_weight": "0.3"}
     assert covscan_usable(ok)          # 90 references: admissible despite the tier
@@ -228,7 +225,7 @@ def test_covscan_usable_gates_on_the_continuous_null_weight():
 
 
 def test_covscan_usable_falls_back_to_the_tier_for_older_tables():
-    """covscan_loci.tsv written before null_weight existed must still work."""
+    """A covscan_loci.tsv without a null_weight column is gated on the tier."""
     old_full = {"covscan_qc": "pass", "null_quality": "full"}
     old_prov = {"covscan_qc": "pass", "null_quality": "provisional"}
     assert covscan_usable(old_full)
@@ -238,9 +235,7 @@ def test_covscan_usable_falls_back_to_the_tier_for_older_tables():
 
 
 def test_indeterminate_mechanism_is_tentative_not_silence():
-    """delbreak's `indeterminate_no_mechanism` holds 52% of all hrp2 true deletions on the hrp
-    benchmark at 33% precision (25% at hrp3). `no_call` buried half the truth; `deletion` would
-    overstate a 1-in-3. Tentative is the honest middle."""
+    """Depletion without an assigned mechanism is neither a confident deletion nor a negative."""
     db = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "",
                           "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
     r = _drow(_dcs(segment_call="none"), delbreak=db)
@@ -250,14 +245,14 @@ def test_indeterminate_mechanism_is_tentative_not_silence():
 
 
 def test_covscan_corroboration_lifts_an_indeterminate_deletion():
-    """An admissible covscan `del` runs 67% precise inside hrp3's indeterminates against a 25%
-    baseline -- enough to lift confidence, not enough to decide."""
+    """An admissible covscan `del` raises the confidence of an indeterminate deletion, but does not
+    decide it."""
     db = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "",
                           "call_status": "indeterminate_no_mechanism", "breakpoint_region": ""}}
     lifted = _drow(_dcs(segment_call="del"), delbreak=db)
     assert lifted["final_call"] == "deletion_tentative"
     assert lifted["confidence"] == "moderate"
-    # an INADMISSIBLE covscan must not lift it -- covscan abstains on all 36 hrp2 indeterminates
+    # an inadmissible covscan must not lift it
     silent = _drow(_dcs(segment_call="del", covscan_qc="noisy"), delbreak=db)
     assert silent["confidence"] == "low"
 
@@ -273,11 +268,11 @@ def test_a_confirmed_breakpoint_still_outranks_a_tentative_one():
 
 
 def test_covscan_rescued_predicate():
-    """Only a BORROWED null earns the covscan_rescued_null token. `own:no_donor` is a small group
-    that wanted a donor and found none -- its null is still its own, so it is NOT rescued."""
+    """Only a borrowed null earns the covscan_rescued_null token. `own:no_donor` is a small group with
+    no suitable donor: its null is still its own, so it is not rescued."""
     assert covscan_rescued({"null_source": "rescued:cohort7:r=0.83"}) is True
     assert covscan_rescued({"null_source": "own"}) is False
     assert covscan_rescued({"null_source": "own:no_donor"}) is False
-    # a loci table written before null_source existed defaults to "own"
+    # a loci table without a null_source column defaults to "own"
     assert covscan_rescued({}) is False
     assert covscan_rescued(None) is False

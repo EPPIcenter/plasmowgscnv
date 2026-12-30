@@ -1,10 +1,7 @@
 include { MAKE_COV_WINDOWS; NAIVECOV_MOSDEPTH; NAIVECOV } from '../../../modules/local/naivecov/main.nf'
 
 /*
- * Naive coverage-ratio CNV evidence. A transparent complement to gCNV: a sustained block of
- * elevated (dup) or depleted (del) windows over a gene's broad window, normalised per-sample by
- * chromosome median then per-window by the within-cohort median. Broad windows capture novel
- * events; concordance with het/gCNV (integrate) separates real blocks from sWGA noise.
+ * Simple depth ratio: a run of windows with raised or lowered depth around a gene.
  */
 workflow NAIVECOV_WF {
 

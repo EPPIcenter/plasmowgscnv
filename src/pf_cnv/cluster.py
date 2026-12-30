@@ -11,10 +11,11 @@ Method:
   2. Build a samples x windows matrix; keep windows callable in most samples.
   3. Per-sample normalise to the sample median, then log2 -> the bias *shape*, free of global
      depth. (A sample twice as deep but with the same bias clusters with its prep-mates.)
-  4. Correlation-distance hierarchical clustering (average linkage); cut into k clusters.
+  4. Hierarchical clustering on correlation distance (Ward linkage by default), cut into k clusters
+     or at a distance threshold.
 
-The point is grouping by bias, so the profile is normalised per sample (depth removed) and
-distance is correlation-based (shape, not magnitude).
+Depth is removed per sample and the distance is correlation-based, so samples group by the shape of
+their bias, not its magnitude.
 """
 
 from __future__ import annotations
@@ -57,20 +58,12 @@ def sample_id_from_path(fn: str | Path) -> str:
 
 
 def read_exclude_regions(paths) -> dict:
-    """call_regions.onebased.tsv / extra_regions.onebased.tsv -> {chrom: [(start, end), ...]} to drop from clustering.
+    """call_regions / extra_regions TSVs -> {chrom: [(start, end), ...]} to drop from clustering.
 
-    WHY CLUSTERING MUST NOT SEE THE CALL REGIONS. The clustering exists to group samples by LIBRARY
-    BIAS, but it is computed on depth, and a CNV is a depth signal too -- a far bigger one. Measured
-    on the 2204-sample run: 4 windows of 2083 (0.19% of the genome scanned) explained **60.7%** of
-    the centroid separation between the chr05/chr07 carrier cluster and its nearest neighbour, and
-    the two biggest contributors were the chr05 deletion windows at |diff| 8.0 and 7.6 against a
-    genuine between-cluster bias difference of ~1.0. A COMPLETE deletion is an order of magnitude
-    larger in log-depth than any prep effect, so a handful of windows outweighs the other 2079.
-
-    The consequence is self-segregation: carriers cluster with each other, that cluster is then
-    neutral-poor, and gCNV cannot train on it. On this run 92% of chr05/chr07 carriers landed in one
-    cluster with 8 neutrals (skipped by gcnv_min_cluster_neutrals), 51% of hrp3 and 43% of hrp2
-    likewise. Excluding these windows costs ~1% of the genome and removes the mechanism.
+    Clustering should group samples by library bias, but it runs on depth, and a CNV is a depth signal
+    too. A complete deletion is far larger in log depth than any prep effect, so a few such windows
+    can dominate the distance. Carriers would then cluster together, leaving a cluster with too few
+    CNV-neutral samples to train gCNV on.
     """
     out: dict[str, list] = {}
     for path in paths or ():
@@ -92,21 +85,17 @@ def build_matrix(
     min_callable_frac: float = 0.9,
     min_window_depth: float = 1.0,
     use_median: bool = False,
-    # NEW PARAMETERS GO AFTER use_median. covscan.main calls this POSITIONALLY with four arguments
-    # (..., args.median_callable), so inserting anything before use_median silently rebinds that
-    # bool -- which is exactly what happened when `exclude` was added in the middle: covscan died
-    # with "'bool' object has no attribute 'get'", and had it not died, use_median would have
-    # quietly reverted to False and taken the median callability rule with it.
+    # Add new parameters after use_median: the first four are a positional contract with callers.
     exclude: dict | None = None,
 ) -> tuple[list[str], list[tuple], np.ndarray]:
     """Return (samples, windows, matrix[n_samples, n_windows]) of mean depth.
 
-    Streams each file straight into a preallocated array rather than holding one
-    {window: depth} dict per sample. Holding them all (plus the n-way set intersection
-    over tuple keys) cost ~25x the array itself -- 7.2 GB for 602 samples x 41.7k
-    windows, which OOM-killed COVERAGE_CLUSTER twice before the retry ladder reached
-    9 GB. Output is unchanged: windows still come out sorted and restricted to those
-    present in every sample.
+    Windows are sorted and restricted to those present in every sample. With `use_median`, a window is
+    kept on its median depth across samples instead of on `min_callable_frac`. `exclude` is the
+    output of read_exclude_regions().
+
+    Each file is streamed into a preallocated array, because one {window: depth} dict per sample
+    takes many times the memory of the matrix.
     """
     by_sample = sorted((sample_id_from_path(fn), fn) for fn in region_files)
     samples = [sid for sid, _ in by_sample]
@@ -132,13 +121,9 @@ def build_matrix(
     mat = mat[:, keep_cols]
     windows = [grid[i] for i in keep_cols]
     if use_median:
-        # SELECTION ON OUTCOME. The fraction rule asks "is this window covered in >=90% of
-        # samples", which a real deletion polymorphism fails BY BEING REAL: every carrier reads
-        # zero there. On the hrp benchmark cohort that silently deleted every chr13 window past
-        # 2.807 Mb -- callable fraction 78-88%, just under the bar -- so hrp3 (2,840,727) had no
-        # windows and covscan returned `none` for all 1,617 samples, looking like a clean negative
-        # rather than a blind spot. The median is robust to carriers up to 50% prevalence while
-        # still dropping genuinely unmappable windows, whose median is ~0.
+        # The fraction rule drops a window that enough carriers have deleted, so a common deletion
+        # leaves the locus with no windows, which looks like a clean negative. The median tolerates up
+        # to 50% carriers and still drops unmappable windows, whose median is ~0.
         keep = np.median(mat, axis=0) >= min_window_depth
     else:
         callable_frac = (mat >= min_window_depth).mean(axis=0)
@@ -162,25 +147,17 @@ def normalise(mat: np.ndarray, inplace: bool = False,
               pseudocount: float | None = None) -> np.ndarray:
     """Per-sample median-normalise then log2 -> bias shape, global depth removed.
 
-    `inplace=True` reuses the caller's array instead of building `rel` and `logrel` as separate
-    copies. At 1,872 samples x 41.5k windows each copy is 0.62 GB, so the copying version peaks
-    near 1.9 GB before the distance step has even started -- which is most of a 3 GB reservation.
-    Only pass it where the input is a throwaway (the CLI owns its matrix; cluster_explore does not).
+    `inplace=True` overwrites the caller's array instead of allocating copies, which matters for large
+    cohorts. Only pass it when the input is not needed afterwards.
 
-    `min_ratio` FLOORS the depth ratio instead of discarding non-positive values. Without it a
-    window at zero depth becomes NaN and is then imputed with the COLUMN MEAN -- so a complete
-    homozygous deletion, the strongest signal there is, comes out reading as perfectly average.
-    Verified: hrp3-deleted samples have raw depth 0.000 across the gene, and landed within 0.2
-    log2 of the column mean. The "(rare)" in the imputation comment was the wrong assumption --
-    zero depth is not an edge case in a haploid genome, it is what a deletion looks like.
-    `pseudocount` is the better-founded version of the same idea and takes precedence: it forms
-    (depth + c) / (median + c), the standard treatment for the log of a count. It CANNOT produce a
-    non-positive ratio, so nothing is discarded and nothing is imputed -- and unlike a flat ratio
-    floor it keeps the depth information. Zero coverage at 100x median lands at log2 -6.7 while
-    zero at 10x lands at -3.5, which is right: a zero read out of 100 expected is much stronger
-    evidence of deletion than a zero out of 10.
+    `min_ratio` floors the depth ratio. Without it, a window at zero depth becomes NaN and is imputed
+    with the column mean, so a complete deletion reads as average.
 
-    Both are OFF by default so clustering output stays byte-identical; covscan opts in.
+    `pseudocount` takes precedence over `min_ratio` and forms (depth + c) / (median + c). It never
+    gives a non-positive ratio, so nothing is imputed, and it keeps the depth information: a zero in a
+    deep sample is lower than a zero in a shallow one. Unlike the floor, it shifts every window.
+
+    Both are off by default, which is what clustering uses. covscan sets `min_ratio`.
     """
     med = np.median(mat, axis=1, keepdims=True)
     med[med == 0] = 1.0
@@ -214,12 +191,8 @@ def cluster(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return (labels, linkage). Cut by k clusters or by a correlation-distance threshold.
 
-    Correlation distance is computed as a Gram matrix rather than with `pdist`, which OOM-killed
-    this step at 1,872 samples (exit 139 then 137) after every one of the 1,873 mosdepth tasks had
-    succeeded. `pdist(metric="correlation")` row-standardises internally, so it holds its own copy
-    of a samples x windows matrix on top of the ~1.9 GB `normalise` already peaks at -- ~2.5 GB
-    against a 3 GB reservation. Standardising once and taking Z @ Z.T is the same arithmetic in a
-    single BLAS call: the n x n output is 28 MB at this size, and it is faster besides.
+    Correlation distance is computed as Z @ Z.T on standardised rows rather than with `pdist`, which
+    gives the same values but is slower and needs another samples x windows copy in memory.
     """
     z = logrel - logrel.mean(axis=1, keepdims=True)
     norms = np.sqrt((z * z).sum(axis=1, keepdims=True))
@@ -251,26 +224,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--distance-threshold", type=float, help="correlation-distance cut height")
     p.add_argument("--linkage", default="ward", choices=["ward", "average", "complete", "single"])
     p.add_argument("--min-median-depth", type=float, default=0.0,
-                   help="drop samples whose RAW median depth over the clustering windows is below "
-                        "this, and report them. 0 = off. Nearly every line in this pipeline is a "
-                        "coverage measure, so a sample too shallow to call is not merely uncallable "
-                        "-- it is a liability: it joins a cluster, enters that cluster's null, and "
-                        "degrades the samples around it. But excluding is NOT free. Measured on the "
-                        "2204-sample cohort, cutoff -> (dropped, known carriers, carriers CURRENTLY "
-                        "called): 1 -> (37, 15, 3); 2 -> (62, 20, 4); 3 -> (79, 24, 7); "
-                        "5 -> (120, 42, 22). The knee is between 3 and 5, so prefer 1-2 and treat 5 "
-                        "as aggressive. Read the --out-excluded report before raising it.")
+                   help="drop samples whose raw median depth over the clustering windows is below "
+                        "this, and report them. 0 = off. A very shallow sample cannot be called and "
+                        "also degrades the null of the cluster it joins, but a high cutoff discards "
+                        "samples that could still be called, so check the --out-excluded report "
+                        "before raising it.")
     p.add_argument("--out-excluded",
                    help="TSV of the samples --min-median-depth removed, with the depth that got "
                         "them removed and the cutoff, so the cutoff can be revisited without a "
                         "re-run. Written (header-only) even when nothing is dropped.")
     p.add_argument("--exclude-regions", nargs="*", default=None,
-                   help="call_regions.onebased.tsv / extra_regions.onebased.tsv whose call_start..call_end windows are "
-                        "DROPPED before clustering. Clustering is meant to group by library bias, "
-                        "but it runs on depth and a complete deletion is ~8x larger there than any "
-                        "bias difference -- on the 2204-sample run 4 windows (0.19%% of the genome) "
-                        "explained 60.7%% of one cluster's separation, so carriers self-segregated "
-                        "into a cluster with too few neutrals for gCNV to train on.")
+                   help="call_regions.onebased.tsv / extra_regions.onebased.tsv whose "
+                        "call_start..call_end windows are dropped before clustering. Clustering is "
+                        "meant to group by library bias, but a complete deletion is a much larger "
+                        "depth signal than any bias difference and would make carriers cluster with "
+                        "each other.")
     p.add_argument("--min-callable-frac", type=float, default=0.9)
     p.add_argument("--min-window-depth", type=float, default=1.0)
     p.add_argument("--cohort-prefix", default="cohort", help="cohort label prefix (e.g. cohort1)")
@@ -299,16 +267,13 @@ def main(argv: list[str] | None = None) -> int:
 
     samples, windows, mat = build_matrix(files, args.min_callable_frac, args.min_window_depth,
                                          exclude=read_exclude_regions(args.exclude_regions))
-    # Per-sample raw median depth for --out-profile, captured BEFORE normalise(): with
-    # `inplace=True` that call OVERWRITES `mat` with log2 ratios, and the median of a per-sample
-    # median-normalised log2 ratio is log2(1) = 0 by construction -- so reading it afterwards wrote
-    # 0.00 for every sample and the column was silently useless as the depth sanity check it is
-    # meant to be.
+    # Take the raw median depth for --out-profile before normalise(inplace=True) overwrites `mat`:
+    # the median of a normalised row is 0 by construction.
     raw_median_depth = np.median(mat, axis=1)
 
-    # Depth gate BEFORE clustering, so a too-shallow sample never joins a cluster and never
-    # reaches that cluster's null. Dropping it from the manifest alone would not be enough:
-    # covscan maps an unlisted sample to an "unassigned" group rather than ignoring it.
+    # Apply the depth gate before clustering, so a shallow sample never enters a cluster's null.
+    # Dropping it from the manifest alone is not enough: covscan puts unlisted samples in an
+    # "unassigned" group rather than ignoring them.
     dropped: list[tuple[str, float]] = []
     if args.min_median_depth > 0:
         keep_s = raw_median_depth >= args.min_median_depth

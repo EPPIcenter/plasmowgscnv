@@ -1,4 +1,4 @@
-"""Tidy reporting: calls/evidence/breakpoints split, copy_estimate, GCH1 array exception."""
+"""Tidy reporting: calls/evidence/breakpoints split, copy_estimate, het co-location."""
 
 from pf_cnv.integrate import (_copy_estimate, _parse_blocks, concat_amplicon,
                               evidence_rows, integrate, load_hetblock)
@@ -14,8 +14,8 @@ def test_copy_estimate_from_dcr():
 
 
 def test_final_call_kept_simple_no_array_label():
-    # final_call is simple: no 'array_amplification' relabel for GCH1 anymore. Copy_estimate carries
-    # the dosage; any structural hint lives in the separate amplification_type column.
+    # final_call is simple: a multi-copy GCH1 array gets no label of its own. copy_estimate carries the
+    # dosage; any structural hint lives in the separate amplification_type column.
     genes = ["GCH1", "CRT"]
     gt = {("S", "GCH1"): {"gt": 1, "call_type": "dup", "region_dcr": "3.1"},
           ("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9"}}
@@ -44,8 +44,8 @@ def test_evidence_rows_long_format_and_itemized_source():
 
 
 def test_call_source_itemizes_every_contributing_line():
-    # models sample SAMPLE05 CRT: gCNV segment+amplicon, het co-located, naivecov covers gene ->
-    # call_source lists all four methods and n_supporting_lines == 4 (was 3 when coverage was folded).
+    # gCNV segment+amplicon, het co-located, naivecov covers the gene -> call_source lists all four
+    # methods and n_supporting_lines == 4
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "2.02", "coverage_qc": "pass",
                          "amplicon_ef": "1.0", "amplicon_top_structure": "CRT amplicon",
@@ -63,7 +63,7 @@ def test_call_source_itemizes_every_contributing_line():
 
 
 def test_evidence_amplicon_call_zero_when_not_source():
-    # amplicon_ef present but the call did NOT come from amplicon -> the line reports call 0.
+    # amplicon_ef present but the call did not come from the amplicon -> the line reports call 0
     genes = ["MDR1"]
     gt = {("S", "MDR1"): {"gt": 0, "call_type": "dup", "region_dcr": "1.0",
                           "amplicon_ef": "0.30", "call_source": "", "amplicon_top_structure": "x"}}
@@ -73,8 +73,8 @@ def test_evidence_amplicon_call_zero_when_not_source():
 
 
 def test_het_only_without_coverage_is_suppressed():
-    # het present + monoclonal but with NO co-located coverage (gCNV silent, no naivecov) no longer
-    # makes a call: het must overlap coverage evidence to count, so a floating het -> no_call.
+    # het present + monoclonal but with no co-located coverage (gCNV silent, no naivecov) makes no
+    # call: het must overlap coverage evidence to count
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 0, "call_type": "dup", "region_dcr": "1.3"}}
     het = {("S", "CRT"): {"present": True, "monoclonal": "True", "fws": "0.99", "median_vaf": "0.42",
@@ -115,7 +115,7 @@ def test_het_far_from_coverage_is_dropped():
 
 
 def test_het_requires_monoclonal():
-    # polyclonal -> het not interpretable -> falls back to no_evidence, NOT het_only_dup
+    # polyclonal -> het not interpretable -> falls back to no_evidence
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 0, "call_type": "dup", "region_dcr": "1.0"}}
     het = {("S", "CRT"): {"present": True, "monoclonal": "False", "fws": "0.5", "median_vaf": "0.42"}}
@@ -149,8 +149,8 @@ def test_parse_blocks():
 
 
 def test_secondary_block_colocates_when_primary_does_not():
-    # the real Uganda shape: the densest (primary) block sits downstream of the coverage call, a
-    # second qualifying block sits right under it. Testing only the primary would drop baf_het.
+    # the densest (primary) block sits downstream of the coverage call and a second qualifying block
+    # sits right under it. Testing only the primary would drop baf_het.
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
                          "cov_start": "400000", "cov_end": "415000"}}
@@ -176,7 +176,7 @@ def test_all_blocks_far_from_coverage_still_dropped():
 
 
 def test_het_without_blocks_key_falls_back_to_primary(tmp_path):
-    # a summary written before the `blocks` column existed must still co-locate
+    # a summary without a `blocks` column must still co-locate
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
                          "cov_start": "400000", "cov_end": "410000"}}
@@ -204,7 +204,7 @@ def test_load_hetblock_reads_blocks_column(tmp_path):
 
 def test_naivecov_evidence_call_requires_matching_direction():
     """evidence.tsv's contract: call=1 <-> a matching call_source token. A naivecov block that
-    covers the gene but points the WRONG way (a del over a dup locus) supports nothing."""
+    covers the gene but points the wrong way (a del over a dup locus) supports nothing."""
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 0, "call_type": "dup", "region_dcr": "1.0"}}
     nc_del = {("S", "CRT"): {"call": "del", "covers_gene": True, "in_call_region": True,
@@ -212,7 +212,7 @@ def test_naivecov_evidence_call_requires_matching_direction():
     row = next(r for r in integrate(gt, {}, {}, nc_del, {}, genes, 0.025, 40))
     assert "naive_dcr_block" not in row["call_source"]
     line = next(e for e in evidence_rows(row) if e["line"] == "naive_dcr_block")
-    assert line["call"] == 0            # was 1 -- covers_gene alone used to be enough
+    assert line["call"] == 0            # covers_gene alone is not enough
     assert "del" in line["detail"]
 
     nc_dup = {("S", "CRT"): {"call": "dup", "covers_gene": True, "in_call_region": True,
@@ -224,11 +224,11 @@ def test_naivecov_evidence_call_requires_matching_direction():
 
 
 def test_present_is_reporting_only_off_gene_block_still_counts():
-    """`present` is gene-narrow for reporting; integrate must still credit a block that sits inside
-    the called amplicon but downstream of the gene (the real 8078137476 CRT shape)."""
+    """`present` is gene-narrow, for reporting; integrate must still credit a block that sits inside
+    the called amplicon but downstream of the gene."""
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
-                         "cov_start": "398869", "cov_end": "441600"}}   # the 42 kb CRT amplicon
+                         "cov_start": "398869", "cov_end": "441600"}}   # a 42 kb CRT amplicon
     het = {("S", "CRT"): {"present": False, "monoclonal": "True", "median_vaf": "0.49",
                           "block_start": "424982", "block_end": "436560",
                           "blocks": [(424982, 436560)]}}                # off-gene, inside the amplicon
@@ -238,8 +238,8 @@ def test_present_is_reporting_only_off_gene_block_still_counts():
 
 
 def test_subthreshold_near_miss_does_not_count_as_qualifying():
-    """A pre-`blocks` summary row with present=False must not have its primary near-miss interval
-    treated as a qualifying block."""
+    """A summary row without `blocks` and with present=False must not have its primary near-miss
+    interval treated as a qualifying block."""
     genes = ["CRT"]
     gt = {("S", "CRT"): {"gt": 1, "call_type": "dup", "region_dcr": "1.9",
                          "cov_start": "400000", "cov_end": "410000"}}

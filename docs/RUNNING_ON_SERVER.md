@@ -1,18 +1,18 @@
 # Running on a server
 
 Setting up a large run on one multi-core Linux machine. For all the options, see
-[RUN_MODES.md](RUN_MODES.md).
+[Run modes and options](RUN_MODES.md).
 
 ## 1. What you need
 
-- Nextflow ≥ 24.04.2 and Java 17+
+- Nextflow ≥ 25.04 and Java 17+
 - Docker, Singularity or Apptainer (or [conda](#no-containers-use-conda))
 - a directory of **full-genome** BAMs, each with a `.bai`
 - the reference FASTA the BAMs were mapped to
 - a BED or VCF of trusted biallelic SNPs, for Fws
 
 ```bash
-git clone git@github.com:EPPIcenter/plasmowgscnv.git
+git clone https://github.com/EPPIcenter/plasmowgscnv.git
 cd plasmowgscnv
 ```
 
@@ -34,14 +34,14 @@ samtools dict Pf3D7.fasta -o Pf3D7.dict
 ### Containers (recommended)
 
 ```bash
-docker build -f docker/pf_cnv.Dockerfile -t plasmowgscnv:0.1.0 .
+bash docker/build.sh
 ```
 
 ```bash
 docker pull --platform linux/amd64 broadinstitute/gatk:4.5.0.0
 ```
 
-Keep GATK at 4.5.0.0. See [docker/README.md](../docker/README.md) for the reason, and for checking the
+Keep GATK at 4.5.0.0. See [Containers](../docker/README.md) for the reason, and for checking the
 images and Singularity/Apptainer.
 
 ### No containers: use conda

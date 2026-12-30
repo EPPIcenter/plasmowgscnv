@@ -12,9 +12,7 @@ Two flavours:
     chrom, first_breakpoint_{start,end}, second_..., third_..., fourth_...,
     first_gene_id..fourth_gene_id, breakpoint_name, breakpoint_id, target_gene, use, note
 
-The reference implementation (MalariaGEN create_breakpoint_read_counts_file) indexed these
-by positional .iloc[] which silently breaks if a column is inserted. Here everything is
-addressed by name.
+Columns are addressed by name, so inserting a column does not shift the others.
 """
 
 from __future__ import annotations

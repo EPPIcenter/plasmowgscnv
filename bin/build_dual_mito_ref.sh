@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
-# Build a reference carrying BOTH Plasmodium mitochondrion contig names, so Delly / GATK gCNV /
-# the het caller accept BAMs from BOTH reference eras in a SINGLE run.
+# Build a reference carrying both Plasmodium mitochondrion contig names, so Delly, GATK gCNV and the
+# het caller accept BAMs aligned to either naming in a single run.
 #
-# Why: over years of processing, the reference mitochondrion contig was renamed between eras --
-# Pf_M76611 <-> Pf3D7_MIT_v3 -- but it is the SAME 5967 bp sequence (GenBank M76611, which PlasmoDB
-# labels Pf3D7_MIT_v3), and the 14 nuclear chromosomes + apicoplast are byte-identical in length
-# between the two references (verified: same Pf3D7 v3 assembly). Delly, like GATK, requires every
-# BAM @SQ contig to be present in --genome and ABORTS otherwise ("BAM file chromosome X is NOT
-# present in your reference file"), so a mixed-era cohort cannot share one reference.
+# The same 5967 bp mitochondrion (GenBank M76611) is named Pf_M76611 in some Pf3D7 v3 references and
+# Pf3D7_MIT_v3 in others. Delly and GATK require every BAM @SQ contig to be present in the reference
+# and abort otherwise, so BAMs with different names cannot share one reference.
 #
-# This appends the mitochondrion under whichever requested name(s) the base reference is missing,
-# producing a SUPERSET reference that satisfies every BAM (a BAM's contigs need only be a subset of
-# the reference; extra reference contigs are inert). The mito is excluded from Delly anyway via
-# `delly_exclude_contigs` (both names are listed there), so the duplicate contig is never analysed
-# -- it exists solely to pass the contig check. Nuclear/apicoplast sequence is untouched, so calls
-# are identical to running each era against its own reference.
+# This appends the mitochondrion under whichever requested name(s) the base reference is missing. A
+# BAM's contigs need only be a subset of the reference, so the extra contig is inert. Both names are
+# listed in `delly_exclude_contigs`, and all other sequence is unchanged, so calls are not affected.
 #
-# Point --genome_fnp at the output; it fixes the whole pipeline (gCNV/het hit the same check), not
-# just Delly. Run once and reuse.
+# Point --genome_fnp at the output. Run once and reuse.
 #
 # Usage: build_dual_mito_ref.sh <base_ref.fasta> <out_ref.fasta> [mito_name ...]
 #   mito names default to: Pf_M76611 Pf3D7_MIT_v3
@@ -32,8 +25,8 @@ MITO_NAMES=("$@")
 
 [ -e "${BASE}.fai" ] || samtools faidx "$BASE"
 
-# Which requested mito name is already in the base? Use its sequence as the source of truth; if
-# none is named, fall back to any 5967 bp contig (the Pf mito length).
+# Use whichever requested mito name is already in the base as the sequence source; if none is, fall
+# back to any 5967 bp contig (the Pf mito length).
 src=""
 for n in "${MITO_NAMES[@]}"; do
     if cut -f1 "${BASE}.fai" | grep -qx "$n"; then src="$n"; break; fi

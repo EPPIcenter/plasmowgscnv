@@ -39,7 +39,7 @@ def test_exclude_regions_parse(tmp_path):
 
 def test_parse_ad_table_column_mismatch_raises(tmp_path):
     # A multi-@RG-SM BAM inflates bcftools columns: 3 AD values per site but 2 samples given.
-    # The parser must fail fast with an actionable message, not silently drop every site.
+    # The parser must fail with an actionable message, not silently drop every site.
     ad = tmp_path / "ad.tsv"
     ad.write_text("Pf3D7_01_v3\t100\tA\tT\t10,5\t8,0\t9,1\n"
                   "Pf3D7_01_v3\t200\tC\tG\t12,0\t7,3\t6,6\n")
@@ -48,9 +48,8 @@ def test_parse_ad_table_column_mismatch_raises(tmp_path):
 
 
 def test_parse_ad_table_ok_when_columns_match(tmp_path):
-    """Returns plasgenomicsutils' AlleleDepths (>=0.3.0). It is NOT a (ref, alt) tuple -- unpacking
-    it is what broke when the upstream API changed -- but ``.ref``/``.nonref`` still give the biallelic
-    pair this pipeline reasons about, and ``nonref = depth - ref`` (the ALT depth at a biallelic SNP)."""
+    """Returns plasgenomicsutils' AlleleDepths (>=0.3.0), whose ``.ref`` / ``.nonref`` give the
+    biallelic pair (``nonref`` is the ALT depth at a biallelic SNP)."""
     ad = tmp_path / "ad.tsv"
     ad.write_text("Pf3D7_01_v3\t100\tA\tT\t10,5\t8,2\n")
     d = parse_ad_table(str(ad), ["S1", "S2"])
@@ -60,8 +59,7 @@ def test_parse_ad_table_ok_when_columns_match(tmp_path):
 
 
 def test_compute_fws_accepts_the_object_and_the_two_matrices_alike(tmp_path):
-    """Both call shapes must agree: the object form is what main() uses now, the two-matrix form is
-    what the older call sites (and the synthetic fixtures here) still pass."""
+    """main() passes the object form; the two-matrix form is also accepted."""
     ad = tmp_path / "ad.tsv"
     ad.write_text("\n".join(
         f"Pf3D7_01_v3\t{100 + i}\tA\tT\t20,0\t10,10" for i in range(30)) + "\n")
@@ -73,8 +71,7 @@ def test_compute_fws_accepts_the_object_and_the_two_matrices_alike(tmp_path):
 
 
 def test_main_runs_end_to_end_and_writes_the_table(tmp_path, capsys):
-    """Covers main(), which the other tests do not touch -- and which is where the upstream API
-    change actually bit: parse_ad_table's result is consumed there, not in the wrappers."""
+    """Covers main(), where parse_ad_table's result is consumed."""
     ad = tmp_path / "ad.tsv"
     ad.write_text("\n".join(
         f"Pf3D7_01_v3\t{1000 + i}\tA\tT\t{20 if i % 3 else 0},{0 if i % 3 else 20}\t10,10"
@@ -95,7 +92,7 @@ def test_main_runs_end_to_end_and_writes_the_table(tmp_path, capsys):
 
 # --------------------------------------------------------------------------- #
 # version-agnostic adapter: `src/` is bind-mounted while plasgenomicsutils is baked into the image,
-# so this module routinely runs against a library version it was not developed on.
+# so the two can be different versions
 # --------------------------------------------------------------------------- #
 def test_ref_alt_accepts_both_library_return_shapes():
     from pf_cnv.fws import ref_alt
@@ -112,8 +109,7 @@ def test_ref_alt_accepts_both_library_return_shapes():
 
 
 def test_main_survives_a_library_that_returns_a_TUPLE(tmp_path, monkeypatch):
-    """The live failure: an older plasgenomicsutils returns (ref, alt), and reading `.n_sites` off it
-    raised `AttributeError: 'tuple' object has no attribute 'n_sites'` mid-run."""
+    """plasgenomicsutils <=0.2.x returns a (ref, alt) tuple, which has no `.n_sites`."""
     import pf_cnv.fws as f
     real = f.read_ad_table
     monkeypatch.setattr(f, "read_ad_table",
@@ -132,7 +128,7 @@ def test_main_survives_a_library_that_returns_a_TUPLE(tmp_path, monkeypatch):
 
 
 def _pair(d):
-    """Force whatever the installed library returns into the OLD (ref, alt) tuple shape."""
+    """Force whatever the installed library returns into the (ref, alt) tuple shape."""
     from pf_cnv.fws import ref_alt
     return ref_alt(d)
 

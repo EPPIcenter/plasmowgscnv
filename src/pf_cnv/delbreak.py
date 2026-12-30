@@ -1,24 +1,23 @@
-"""Deletion breakpoint / pattern classifier for pfhrp2 and pfhrp3 (automates the manual step).
+"""Deletion breakpoint / pattern classifier for pfhrp2 and pfhrp3.
 
-Implements the coverage-pattern + TARE1 logic of Hathaway, Kim et al. eLife 2024
+Implements the coverage-pattern and TARE1 logic of Hathaway, Kim et al. eLife 2024
 (https://doi.org/10.7554/eLife.93534). A coverage-based deletion is only trusted with breakpoint
-evidence; here the "breakpoint" is established from CLEAN signals on UNIQUE sequence, so the
-15.2 kb chr11/chr13 paralogous rRNA duplication (where reads multimap and the junction can't be
-pinned) is never searched for split reads.
+evidence. That evidence comes from signals on unique sequence, because reads multimap across the
+15.2 kb chr11/chr13 paralogous rRNA region and a junction inside it cannot be pinned.
 
 pfhrp3 (chromosome 13) has three patterns:
-  * 13-11++  -- chr13 deleted from the paralogy to the telomere, with the chr11 segment telomeric
-                to the paralogy DUPLICATED (~2x). Detected as: chr13 unique 3' window ~0 AND chr11
-                unique post-paralogy window ~2x. (Most common; Americas/Africa.)
-  * 13-5++   -- chr13 deleted from ~2,835,587 (3' of the paralogy, unique) to the telomere, with a
-                chr5 segment (incl. pfmdr1) DUPLICATED (~2x) + discordant chr13->chr5 mates + TARE1
-                on the chr5 duplication. (Asia.)
-  * 13-TARE1 -- simple breakage + telomere healing: TARE1 where chr13 coverage drops, no chr5/chr11.
+  * 13-11++  -- chr13 is deleted from the paralogy to the telomere and the chr11 segment telomeric
+                to the paralogy is duplicated. Signal: chr13 window near 0 and the unique chr11
+                window near 2x.
+  * 13-5++   -- chr13 is deleted from ~2,835,587 (3' of the paralogy, unique) to the telomere and a
+                chr5 segment including pfmdr1 is duplicated. Signal: chr5 window near 2x and
+                discordant chr13-to-chr5 mates.
+  * 13-TARE1 -- breakage and telomere healing: TARE1 where chr13 coverage drops, with neither of the
+                signals above.
 
-pfhrp2 (chromosome 8) occurs ONLY by breakage + telomere healing (TARE1).
+pfhrp2 (chromosome 8) is scored for breakage with telomere healing (TARE1) only.
 
-TARE1 (telomere-associated tandem repeat 1) = 7 bp TT[CT]AGGG, required >= 2 in tandem
-(Vernick & McCutchan 1988).
+TARE1 (telomere-associated tandem repeat 1) is the 7 bp unit TT[CT]AGGG (Vernick & McCutchan 1988).
 """
 
 from __future__ import annotations
@@ -31,10 +30,9 @@ from dataclasses import dataclass
 
 import pysam
 
-# TARE1 is a DEGENERATE tandem repeat of the 7 bp unit TT[CT]AGGG (Vernick & McCutchan 1988) --
-# the units are imperfect, so we count occurrences of the single unit rather than requiring a
-# perfect {2,} tandem. >= min_units occurrences of the (rare, GGG-containing) unit in one read is
-# a strong telomere signal in the AT-rich genome.
+# TARE1 units are imperfect, so occurrences of the single unit are counted rather than requiring a
+# perfect tandem run. Several copies of this GGG-containing unit in one read are a strong telomere
+# signal in an AT-rich genome.
 _TARE1 = re.compile(r"TT[CT]AGGG")
 _TARE1_RC = re.compile(r"CCCT[AG]AA")  # reverse complement
 
@@ -67,26 +65,19 @@ def _bin_means(samfile, chrom: str, start: int, end: int, bin_size: int = 2000) 
 
 
 def binned_baseline(samfile, chrom: str, start: int, end: int, bin_size: int = 2000) -> float:
-    """Median of per-bin mean depth over a unique, retained (centromeric) window."""
+    """Median of per-bin mean depth over a unique window expected to be retained."""
     return _median(_bin_means(samfile, chrom, start, end, bin_size)) or 0.0
 
 
 def amplified_ratio(samfile, chrom: str, start: int, end: int, baseline: float,
                     bin_size: int = 2000, min_covered_frac: float = 0.5) -> tuple[float, float]:
-    """Duplication ratio over the AMPLIFIED bins (>= 0.25x baseline), plus the fraction of bins
+    """Duplication ratio over the amplified bins (>= 0.25x baseline), plus the fraction of bins
     that qualified. Returns (ratio, covered_frac).
 
-    Ignoring dropout bins keeps sWGA dropout inside a genuinely duplicated window from dragging a
-    real 2x to zero. But conditioning on bins being high and then reporting how high they are is
-    only meaningful while most of the window is still covered: with 90% of a window dropped out,
-    the median of the survivors describes the survivors, not the window. In the 602-sample global
-    cohort this called "Chromosome 11 recombination" on 14 samples whose chr11 window was at 0.38x
-    measured whole -- all of them samples that had lost coverage at EVERY chromosome end, so their
-    hrp3 "deletion" and their chr11 "duplication" were one artifact. `min_covered_frac` is the
-    guard: below it the window is too gappy to score and the ratio is reported as 0.
-
-    Validated on lab strains: the four true hrp3 deletions (PfHB3, HB3-02, HB3-UCSF, PfSD01) all
-    have well-covered chr11 windows and pass; the 14 do not.
+    Ignoring dropout bins keeps sWGA dropout inside a duplicated window from pulling a real 2x
+    towards zero. The ratio then describes only the surviving bins, so it is meaningful only while
+    most of the window is covered. Below `min_covered_frac` the ratio is reported as 0; otherwise a
+    sample that lost coverage at every chromosome end could look like a deletion plus a duplication.
     """
     if baseline <= 0:
         return 0.0, 0.0
@@ -96,7 +87,7 @@ def amplified_ratio(samfile, chrom: str, start: int, end: int, baseline: float,
 
 def ratio_from_bins(bins: list[float], baseline: float,
                     min_covered_frac: float = 0.5) -> tuple[float, float]:
-    """Pure core of `amplified_ratio` -- see there for why the coverage guard exists."""
+    """Core of `amplified_ratio`, working on precomputed bin means."""
     if baseline <= 0 or not bins:
         return 0.0, 0.0
     amplified = [b for b in bins if b >= 0.25 * baseline]
@@ -181,15 +172,15 @@ def analyze(
         return empty
 
     with pysam.AlignmentFile(bam_fn, "rb") as sf:
-        # is the subtelomere present at all? (core-genome-filtered BAMs strip it, so the region is
-        # absent for EVERY sample and hrp deletion can't be assessed -- flag it explicitly)
+        # A core-genome-filtered BAM has no subtelomeric reads for any sample, so an hrp deletion
+        # cannot be assessed from it.
         sub_lo, sub_hi = (2810000, 2842000) if gene.lower() == "hrp3" else (gene_start, gene_end + 40000)
         try:
             subtelo_reads = sf.count(gene_chrom, sub_lo, sub_hi)
         except ValueError:
             subtelo_reads = 0
         subtelo_covered = subtelo_reads > 0
-        # baseline: unique, centromeric (retained) window of the gene's chromosome
+        # baseline: a unique, interior window of the gene's chromosome
         b_lo = max(0, gene_start - baseline_offset_far)
         b_hi = max(b_lo + 1, gene_start - baseline_offset_near)
         baseline = binned_baseline(sf, gene_chrom, b_lo, b_hi)
@@ -197,17 +188,15 @@ def analyze(
             return DelResult(sample, gene, False, "", 0, 0, 0, 0, 0, 0, 0, subtelo_covered,
                              "indeterminate_no_baseline", "")
 
-        # sWGA attenuates a 2x gain toward the noise floor (matched pairs: chr11 1.737 -> 0.82),
-        # so an absolute dup threshold set on WGS cannot fire. Only applied when a prep label is
-        # actually supplied -- unlabelled samples keep the WGS threshold rather than being guessed at.
+        # sWGA attenuates a 2x gain, so labelled sWGA samples use a lower threshold. Unlabelled
+        # samples keep the WGS threshold.
         dup_thr = dup_frac_swga if is_swga else dup_frac
         is_hrp3 = gene.lower() == "hrp3"
         del_win = hrp3_del_window if is_hrp3 else hrp2_del_window
         del_ratio = mean_depth(sf, *del_win) / baseline
-        # Gene-window depletion is NECESSARY but NOT SUFFICIENT: the same ~0 arises from a real
-        # deletion, sWGA subtelomere dropout, OR a core-genome-filtered BAM (the region is stripped
-        # for every sample). So the call is driven by a POSITIVE mechanism signal (chr11 dup / chr5
-        # junction / TARE1); a depleted window with no mechanism is uncallable, not a deletion.
+        # Gene-window depletion is necessary but not sufficient: a real deletion, sWGA subtelomere
+        # dropout and a core-genome-filtered BAM all give ~0. The call therefore needs a positive
+        # mechanism signal (chr11 dup, chr5 junction or TARE1).
         depleted = del_ratio < del_frac
 
         chr11_dup = chr5_dup = 0.0
@@ -223,7 +212,7 @@ def analyze(
                                                  min_covered_frac=min_covered_frac)
             n_disc5 = count_discordant_to(sf, gene_chrom, 2833000, 2842000, chr5_partner)
             tare1 = count_tare1(sf, gene_chrom, gene_start - 20000, gene_end + 5000, min_units=min_tare1)
-            if chr5_dup >= dup_thr and n_disc5 >= min_discordant:  # chr5 needs the junction reads
+            if chr5_dup >= dup_thr and n_disc5 >= min_discordant:  # chr5 also needs junction reads
                 deletion_type, bp = "Chromosome 5 recombination", f"{gene_chrom}:2835587 -> {chr5_partner}:979203"
             elif chr11_dup >= dup_thr:
                 deletion_type = "Chromosome 11 recombination"
@@ -235,15 +224,12 @@ def analyze(
             if depleted and tare1 >= 1:
                 deletion_type, bp = "Telomere healing", f"{gene_chrom} (TARE1 at coverage drop)"
 
-        # all patterns require the gene window depleted (guards the reciprocal 11-13 hybrid)
+        # every pattern requires the gene window depleted (excludes the reciprocal 11-13 hybrid)
         confirmed = {"Chromosome 11 recombination", "Chromosome 5 recombination", "Telomere healing"}
         present = deletion_type in confirmed and depleted
 
-        # A depleted window with no mechanism is NOT a negative. sWGA preserves the depletion but
-        # destroys both mechanism signals -- on matched lab-strain pairs the chr11 ratio fell 1.74
-        # -> 0.82 (HB3) and TARE1 reads 163 -> 0 (D10), turning two known deletions into confident
-        # negatives. Reporting that as `no_deletion` hides a false negative behind a real call, so
-        # it gets its own status for integrate to treat as uncallable.
+        # A depleted window with no mechanism is not a negative: sWGA keeps the depletion but can
+        # lose both mechanism signals. Its own status lets integrate report it as tentative.
         if not subtelo_covered:
             call_status = "indeterminate_no_subtelomere"
         elif present:
@@ -273,19 +259,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--del-frac", type=float, default=0.15)
     p.add_argument("--dup-frac", type=float, default=1.5)
     p.add_argument("--min-covered-frac", type=float, default=0.5,
-                   help="fraction of a dup window's bins that must clear 0.25x baseline before "
-                        "its ratio is trusted; below this the window is too gappy to score")
+                   help="fraction of a duplication window's bins that must reach 0.25x baseline "
+                        "for its ratio to be used; below this the ratio is reported as 0")
     p.add_argument("--baseline-offset-far", type=int, default=500000,
-                   help="baseline window = gene_start - far .. gene_start - near. Must be "
-                        "genuinely interior: the old 150k/70k defaults still sat subtelomeric "
-                        "for hrp3 and were themselves depressed in telomere-poor samples, "
-                        "shrinking the ratio's denominator exactly where it inflates the call")
+                   help="baseline window = gene_start - far .. gene_start - near. Keep it interior: "
+                        "a subtelomeric baseline is depressed in telomere-poor samples, which "
+                        "inflates the ratios")
     p.add_argument("--baseline-offset-near", type=int, default=300000)
     p.add_argument("--prep-manifest",
-                   help="OPTIONAL TSV sample<TAB>prep. When a sample's prep matches "
-                        "--swga-prep-pattern its chr11/chr5 duplication threshold is relaxed to "
-                        "--dup-frac-swga. Never required: without it every sample keeps the WGS "
-                        "threshold, which is the conservative direction (missed calls, not false ones).")
+                   help="optional TSV sample<TAB>prep. A sample whose prep matches "
+                        "--swga-prep-pattern uses --dup-frac-swga for its chr11/chr5 duplication "
+                        "threshold; every other sample uses --dup-frac")
     p.add_argument("--swga-prep-pattern", default="swga",
                    help="case-insensitive substring marking an sWGA prep in --prep-manifest")
     p.add_argument("--dup-frac-swga", type=float, default=1.15,

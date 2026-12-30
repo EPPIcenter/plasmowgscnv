@@ -23,11 +23,8 @@ process HETBLOCK {
     def blacklist_arg = blacklist.name != 'NO_BLACKLIST.txt'     ? "--blacklist ${blacklist}"   : ''
     def mono_arg      = "--monoclonal ${monoclonal}" + (fws ? " --fws ${fws}" : '')
     def require_arg   = params.het_require_monoclonal ? '--require-monoclonal' : ''
-    // PER-REGION bridging. Measured on 94 local BAMs, the right value is locus-specific and the two
-    // loci disagree flatly: chr11dup wants 10 kb (consolidates 25/26 fractured carriers, no call
-    // changes), CRT wants 0 (bridging there added 3-6 non-carriers to `present` and not one known
-    // dup). A global setting would have to be wrong for one of them. Emitted BEFORE ext.args is
-    // wrong -- argparse takes the LAST occurrence -- so ext.args must not carry --bridge-gap.
+    // Can differ by region (the `bridge_gap` column). Do not also set it in ext.args, which would override
+    // it.
     def bridge_arg    = "--bridge-gap ${bridge_gap}"
     """
     python -m pf_cnv.hetblock \\

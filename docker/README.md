@@ -4,7 +4,7 @@ The pipeline uses three images. Each process picks its own, so you never start a
 
 | image | used for | how to get it | parameter |
 |---|---|---|---|
-| `plasmowgscnv:0.1.0` | this repo's Python tools, samtools, bcftools, mosdepth | build it (below) | `--container_pf_cnv` |
+| `plasmowgscnv:<version>` | this repo's Python tools, samtools, bcftools, mosdepth | build it (below) | `--container_pf_cnv` |
 | `broadinstitute/gatk:4.5.0.0` | GATK gCNV | pull | `--container_gatk` |
 | `quay.io/biocontainers/delly:1.2.6--hb7e2ac5_0` | Delly, only with `--run_delly true` | pulled automatically | `--container_delly` |
 
@@ -13,17 +13,20 @@ The pipeline uses three images. Each process picks its own, so you never start a
 From the repo root:
 
 ```bash
-docker build -f docker/pf_cnv.Dockerfile -t plasmowgscnv:0.1.0 .
+bash docker/build.sh
 ```
 
 ```bash
 docker pull --platform linux/amd64 broadinstitute/gatk:4.5.0.0
 ```
 
+`build.sh` tags the image with the pipeline version, which is the name the pipeline looks for, and with
+`latest`. Extra options go to `docker build`, e.g. `bash docker/build.sh --platform linux/amd64`.
+
 Check that both work. Each command should print `ok`:
 
 ```bash
-docker run --rm plasmowgscnv:0.1.0 python -c "import pf_cnv, plasgenomicsutils; print('ok')"
+docker run --rm plasmowgscnv python -c "import pf_cnv, plasgenomicsutils; print('ok')"
 ```
 
 ```bash
@@ -42,7 +45,7 @@ nextflow run main.nf -profile docker,local \
   --outdir                results
 ```
 
-If you tag the image differently, pass the name, e.g. `--container_pf_cnv myrepo/plasmowgscnv:0.1.0`.
+If you tag the image differently, pass the name, e.g. `--container_pf_cnv myrepo/plasmowgscnv:mytag`.
 
 ## Keep GATK at 4.5.0.0
 
@@ -69,7 +72,7 @@ singularity pull docker://broadinstitute/gatk:4.5.0.0
 ```
 
 ```bash
-singularity build plasmowgscnv_0.1.0.sif docker-daemon://plasmowgscnv:0.1.0
+singularity build plasmowgscnv.sif docker-daemon://plasmowgscnv:latest
 ```
 
 The first command writes `gatk_4.5.0.0.sif`. The second needs Docker on the same machine. If the
@@ -81,7 +84,7 @@ nextflow run main.nf -profile singularity,local \
   --genome_fnp            /data/ref/Pf3D7.fasta \
   --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
   --container_gatk        /data/img/gatk_4.5.0.0.sif \
-  --container_pf_cnv      /data/img/plasmowgscnv_0.1.0.sif \
+  --container_pf_cnv      /data/img/plasmowgscnv.sif \
   --outdir                results
 ```
 
@@ -90,6 +93,7 @@ nextflow run main.nf -profile singularity,local \
 | you changed | rebuild `plasmowgscnv`? |
 |---|---|
 | `envs/pf_cnv.yml` or the Dockerfile | yes |
+| the pipeline version | yes, because the image name includes it |
 | Python code in `src/` | not for Docker, which mounts `src/` from the repo. Yes for Singularity |
 | Nextflow files or config | no |
 

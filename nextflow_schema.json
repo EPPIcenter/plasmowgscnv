@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://raw.githubusercontent.com/EPPIcenter/plasmowgscnv/main/nextflow_schema.json",
     "title": "plasmowgscnv pipeline parameters",
-    "description": "Generalizable P. falciparum CNV pipeline (coverage + faceaway + heterozygosity)",
+    "description": "Copy-number calling for P. falciparum from whole-genome sequencing",
     "type": "object",
     "$defs": {
         "input_output_options": {
@@ -52,7 +52,7 @@
                 "het_trusted_sites_fnp": {
                     "type": "string",
                     "format": "file-path",
-                    "description": "REQUIRED for the het module: curated biallelic-SNP trusted sites (VCF or BED)."
+                    "description": "Trusted biallelic SNPs (VCF or BED). Required for Fws; used by hetblock only if het_denovo is false."
                 },
                 "fws_meta_fnp": {
                     "type": "string",

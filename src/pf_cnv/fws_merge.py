@@ -1,42 +1,34 @@
 """Merge per-(region-shard x bam-group) AD tiles into one cohort AD table for pf_cnv.fws.
 
-Why this exists
----------------
-FWS normally runs ONE bcftools mpileup over the whole cohort per region shard, so every emitted
-row already carries all samples in a fixed column order and the shard tables just concatenate
-(see modules/local/fws/main.nf: FWS_MPILEUP -> FWS_COMPUTE). For very large cohorts that joint open
-(fws_shards * n_bams file handles at once) storms an NFS filer and yields transient BGZF/CRC read
-errors (see fws-nfs memory). Splitting the BAM list into groups cuts the per-task handle count, but
-then each group's mpileup discovers ALT alleles only from its own BAMs, so the group tables no
-longer share a row/column shape and can no longer be concatenated -- they must be OUTER-JOINED on
-(CHROM, POS, REF, ALT). This module is that join.
+FWS normally runs one bcftools mpileup over the whole cohort per region shard, so every row carries
+all samples in a fixed column order and the shard tables just concatenate (see
+modules/local/fws/main.nf). For large cohorts that opens fws_shards * n_bams files at once, which can
+overload a network filesystem and cause transient BGZF/CRC read errors. Splitting the BAM list into
+groups cuts the per-task handle count, but each group's mpileup discovers ALT alleles only from its
+own BAMs, so the group tables must be outer-joined on (CHROM, POS, REF, ALT). This module is that
+join.
 
-Faithfulness (merged table == the un-split full-cohort table, so every Fws is unchanged)
-----------------------------------------------------------------------------------------
-* A sample's (ref, alt) counts at a site depend only on that sample's own reads, never on cohort
-  composition, so wherever a cell is sourced it equals the full-cohort cell.
-* full-cohort mpileup lists an ALT iff >= 1 read supports it anywhere; in the split it is listed by
-  exactly the group(s) whose BAMs hold those reads. So the UNION of real (CHROM,POS,REF,ALT) keys
-  across group tiles equals the full-cohort key set.
-* For a key a group did NOT discover, none of that group's samples carry the ALT (0 alt reads), so
-  the correct cell is (that sample's ref depth, 0). That ref depth is carried by the group's <*>
-  row -- bcftools' symbolic non-ref allele, retained in split mode -- whose per-sample first field
-  is the ref-allele count. Fill (ref_from_star, 0). If the group had NO coverage at the site there
-  is no <*> row -> fill (0,0) (true zero depth; dropped downstream by --min-depth). Both match the
-  full-cohort cell exactly.
+Why the merged table equals the un-split full-cohort table
+----------------------------------------------------------
+* A sample's (ref, alt) counts at a site depend only on its own reads, never on cohort composition.
+* A full-cohort mpileup lists an ALT if at least one read supports it anywhere, and in the split it is
+  listed by the groups holding those reads. So the union of (CHROM, POS, REF, ALT) keys across tiles
+  equals the full-cohort key set.
+* If a group did not discover a key, none of its samples carry the ALT, so the cell is
+  (that sample's ref depth, 0). The ref depth comes from the group's <*> row, bcftools' symbolic
+  non-ref allele, whose first AD field is the ref count. With no coverage in the group there is no
+  <*> row and the cell is (0,0), which --min-depth drops downstream.
 
-The <*> rows are consumed here (as the ref-depth source for fills) and dropped from the output;
-pf_cnv.parse_ad_table ignores <*>/non-SNP rows anyway, so the merged table feeds Fws unchanged.
+The <*> rows are used only for these fills and are dropped from the output.
 
 Tile format (written by FWS_MPILEUP_TILE)
 -----------------------------------------
-Line 1 is a self-describing header naming the tile's columns, in column order:
+Line 1 names the tile's columns, in order:
     #samples<TAB>sid0<TAB>sid1<TAB>...
 Remaining lines are bcftools query output:
     CHROM<TAB>POS<TAB>REF<TAB>ALT<TAB>AD0<TAB>AD1<TAB>...   (AD = "ref,alt"; ALT may be <*>)
-The header makes the join robust to group membership without a side-channel manifest; it is
-stripped from the output. Tiles are grouped by region shard (the "<shard>.gNNN.ad.tsv" name), and
-each shard is merged independently so peak memory stays ~one region shard, not the whole genome.
+The header is stripped from the output. Tiles are grouped by region shard (the "<shard>.gNNN.ad.tsv"
+name) and each shard is merged on its own, so peak memory is about one shard rather than the genome.
 """
 
 from __future__ import annotations

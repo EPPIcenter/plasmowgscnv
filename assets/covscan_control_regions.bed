@@ -1,4 +1,4 @@
-# covscan control regions: finalLargeWindows_withGeneInfo INTERSECT core MINUS call_regions(call_start..call_end) MINUS paralog_genes
+# covscan control regions: core genome outside the call regions and multi-copy gene families. BED, 0-based half-open
 Pf3D7_01_v3	92900	93112	ctrl00001	0	+
 Pf3D7_01_v3	93875	93881	ctrl00002	0	+
 Pf3D7_01_v3	93960	94237	ctrl00003	0	+

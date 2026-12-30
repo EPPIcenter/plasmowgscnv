@@ -1,36 +1,25 @@
 #!/usr/bin/env python3
 """Build the het-artifact blacklist consumed by hetblock (params.het_artifact_blacklist_fnp).
 
-Whole-genome (NOT scoped to the current call windows) so that adding a new call region to
-call_regions.onebased.tsv needs no rebuild. Emits three assets:
+Covers the whole genome, not only the call windows, so adding a call region needs no rebuild. Files:
 
-  assets/tandem_repeats.bed        -- INPUT, committed source: curated tandem-repeat mask (BED3).
-  assets/paralog_genes.bed         -- OUTPUT: genes in known P. falciparum multigene / paralog
-                                      families, matched from the GFF (see PARALOG_PATTERNS below).
-                                      Name column = gene_id|description, so the list is auditable
-                                      and hand-editable.
-  assets/het_artifact_blacklist.bed-- OUTPUT: merge(tandem_repeats UNION paralog_genes). This is
-                                      what hetblock loads to hard-exclude artifact positions, so a
-                                      collapsed-paralog / tandem-repeat mismapping pileup cannot
-                                      masquerade as a divergent-copy (duplication) het block.
+  assets/tandem_repeats.bed         -- input: curated tandem-repeat mask (BED3).
+  assets/paralog_genes.bed          -- output: genes in known P. falciparum multigene / paralog
+                                       families, matched from the GFF by PARALOG_PATTERNS.
+                                       Name column = gene_id|description.
+  assets/het_artifact_blacklist.bed -- output: merge(tandem_repeats UNION paralog_genes), the
+                                       positions hetblock excludes.
 
-Why these families: de-novo het over the wide call windows was firing in truth-negative samples
-because reads from paralogous copies (e.g. the chr7 HSP90/HSP86/HSP110 cluster upstream of CRT)
-and tandem repeats mismap and stack up at ~0.3-0.5 VAF -- indistinguishable from a real divergent
-duplication on VAF alone. These families are the recurring P. falciparum mismapping sources; edit
-PARALOG_PATTERNS (or append rows to paralog_genes.bed by hand) to extend the set.
-
-Validated on a 22-sample validation set (CRT, de-novo vaf_low=0.2): all 3 truth-positive dups
-retained, 14/15 truth-negatives removed (the survivor is a polyclonal 21x-pileup already gated by
-require_monoclonal downstream).
+Reads from paralogous copies and tandem repeats mismap and pile up at intermediate VAF, which looks
+the same as a real divergent duplication on VAF alone. To extend the set, edit PARALOG_PATTERNS.
 """
 from __future__ import annotations
 
 import argparse
 import re
 
-# Known P. falciparum paralogous / multigene / hypervariable families, matched
-# case-insensitively against the GFF gene description.
+# P. falciparum paralogous / multigene / hypervariable families, matched case-insensitively against
+# the GFF gene description.
 PARALOG_PATTERNS = [
     r"erythrocyte membrane protein",   # var / PfEMP1
     r"\bPfEMP1\b",
@@ -43,36 +32,23 @@ PARALOG_PATTERNS = [
     r"acyl-CoA synthetase",
     r"cytoadherence linked asexual",   # CLAG / RhopH1 family (clag2/3.1/3.2/8/9)
     r"\bpseudogene\b",
-    # RESA family (RESA / RESA2 / RESA3 / RESA-like). Added 2026-09-01: these are paralogous and
-    # were the ONLY unmatched gene at the recurrent chr01:93-102 kb het-artifact locus (15/18
-    # surviving false-het sites sat inside PF3D7_0102200 RESA), and the same family was the
-    # "RESA2 blacklist hole" that fractured the chr11 divergence block.
+    # RESA family (RESA / RESA2 / RESA3 / RESA-like)
     r"ring-infected erythrocyte surface antigen",
     r"\bRESA\b",
-    # RUF6: a multi-copy ncRNA family in the var-gene clusters. Added 2026-09-01 -- every
-    # de-novo everted "novel junction" in the 94-sample cohort sat in chr07:521-577 kb with
-    # anchors on PfEMP1 / rifin / RUF6 family members, i.e. collapsed-paralog mismapping.
+    # RUF6: a multi-copy ncRNA family in the var-gene clusters
     r"RNA of unknown function RUF6",
     r"\bRUF6\b",
-    # DBLMSP / DBLMSP2 only (Pf3D7_10_v3:1,412,641-1,416,363 and 1,432,498-1,434,786). Added
-    # 2026-09-03 (NJH): these two are true paralogs of each other with well-known cross-mapping.
-    # The rest of the chr10 MSP3 cluster (MSP3/6/11) is the same CLASS but diverged long ago, and
-    # measurement agreed -- all 20 anchored junctions were DBLMSP<->DBLMSP2 and none touched
-    # MSP3/6/11, so they are deliberately left out. Also deliberately NOT the bare "merozoite
-    # surface protein", which matches 15 genes and would swallow MSP1/2/4/5 on other contigs.
-    # This pair produced the most recurrent de-novo everted "novel junction" in the 2,204-sample
-    # cohort (21 samples, MAPQ 60) -- see the memory note: coverage proves it is NOT a duplication.
+    # DBLMSP / DBLMSP2 only: two close paralogs on chr10 whose reads cross-map. The bare "merozoite
+    # surface protein" would also match unrelated, uniquely mapping MSP genes.
     r"duffy binding-like merozoite surface protein",
 ]
 
-#: GFF gene-level feature types. GFF3 flavours differ: some write a plain `gene`, PlasmoDB/VEuPathDB
-#: writes `protein_coding_gene` / `ncRNA_gene` / `pseudogene`. Matching only `gene` against a
-#: VEuPathDB GFF silently yields ZERO paralogs and a blacklist missing 628 genes -- which is exactly
-#: what a rebuild would have produced before this was widened. See the sanity guard in main().
+#: GFF gene-level feature types. Some GFF3 files write a plain `gene`; PlasmoDB/VEuPathDB writes
+#: `protein_coding_gene` / `ncRNA_gene` / `pseudogene`.
 GENE_FEATURES = {"gene", "protein_coding_gene", "ncRNA_gene", "pseudogene"}
 
-#: A rebuild finding fewer than this many paralogous genes almost certainly means the GFF's feature
-#: types or description field do not match, not that the genome has no paralogs. Fail loudly.
+#: Fewer matches than this almost certainly means the GFF's feature types or description field do not
+#: match, not that the genome has no paralogs, so main() stops.
 MIN_EXPECTED_PARALOGS = 100
 PARA_RE = re.compile("|".join(PARALOG_PATTERNS), re.IGNORECASE)
 
@@ -123,11 +99,8 @@ def main():
     ap.add_argument("--blacklist-out", required=True, help="output het_artifact_blacklist.bed")
     ap.add_argument("--paralog-gap-fill", type=int, default=3000,
                     help="join two paralogous genes separated by at most this many bp, masking the "
-                         "intergenic space INSIDE a variant-antigen cluster (default 3000; 0 to "
-                         "disable). Measured motive: at Pf3D7_04_v3:157.3-158.3 kb, 32/32 surviving "
-                         "false-het sites sat in the 2.3 kb gap BETWEEN a masked rifin pseudogene "
-                         "and a masked stevor -- every gene body was already excluded. Padding "
-                         "every gene instead would mask far more of the genome for no gain.")
+                         "intergenic space inside a variant-antigen cluster, where reads also "
+                         "mismap (default 3000; 0 to disable)")
     args = ap.parse_args()
 
     # 1) paralogous genes from the GFF -> paralog_genes.bed (whole genome, auditable)

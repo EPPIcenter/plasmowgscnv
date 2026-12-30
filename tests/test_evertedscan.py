@@ -40,12 +40,12 @@ def test_accepts_a_textbook_everted_pair():
 
 @pytest.mark.parametrize("field", ["is_unmapped", "is_secondary", "is_supplementary",
                                    "is_duplicate", "is_qcfail", "mate_is_unmapped"])
-def test_rejects_every_flag_the_shipped_counter_ignores(field):
+def test_rejects_every_disqualifying_read_flag(field):
     assert not _clean_everted(FakeRead(**{field: True}), 20)
 
 
 def test_rejects_a_mate_on_another_contig():
-    """The bug in the shipped faceaway counter: it checks mpos but never the mate's contig."""
+    """`mpos` alone is not enough: it is a position on the mate's contig, which can differ."""
     assert not _clean_everted(FakeRead(next_reference_id=7), 20)
 
 
@@ -56,15 +56,15 @@ def test_rejects_wrong_orientation_and_low_mapq():
     assert not _clean_everted(FakeRead(mapping_quality=19), 20)
 
 
-# --- clustering must be RECIPROCAL ----------------------------------------------------------
+# --- clustering must be reciprocal ----------------------------------------------------------
 def test_a_tight_reciprocal_cluster_stays_one_cluster():
     pairs = [Pair(1000 + i * 20, 20000 + i * 20, 60) for i in range(10)]
     assert len(cluster(pairs, tol=500)) == 1
 
 
 def test_left_aligned_but_right_smeared_pairs_do_not_merge():
-    """A chimera piles up on one anchor and scatters on the other; that must not read as one
-    junction. Clustering on the left anchor alone would wrongly merge these."""
+    """A chimera piles up on one anchor and scatters on the other. Clustering on the left anchor
+    alone would wrongly merge these."""
     pairs = [Pair(1000, 20000, 60), Pair(1010, 40000, 60), Pair(1020, 60000, 60)]
     assert len(cluster(pairs, tol=500)) == 3
 
@@ -92,8 +92,7 @@ def test_too_few_pairs_is_rejected():
 
 
 def test_short_range_background_is_rejected():
-    """The dominant everted background is short-range -- 18,264 of 28,670 pairs in the audit
-    cohort had an apparent insert under 1 kb."""
+    """Short-range everted pairs are common background and cannot be told from a junction."""
     js = _call([Pair(1000 + i * 10, 1400 + i * 10, 60) for i in range(8)])
     assert js[0].status == "rejected" and any("span<" in r for r in js[0].reasons)
 
@@ -133,8 +132,7 @@ def test_uniform_sample_calls_the_junction(tmp_path):
 
 
 def test_swga_like_sample_reports_but_does_not_call(tmp_path):
-    """Project directive: sWGA everted background is 2.4x higher, so discovery there is
-    reported and not called -- the standalone treatment Delly gets."""
+    """sWGA has a high everted background, so discovery there is reported but not called."""
     out = tmp_path / "o.tsv"
     assert write_tsv(_one_candidate(), out, "swga_like") == 0
     body = out.read_text()
@@ -142,7 +140,7 @@ def test_swga_like_sample_reports_but_does_not_call(tmp_path):
 
 
 def test_unknown_coverage_class_stays_callable(tmp_path):
-    """covscan not having run must not silently suppress every candidate."""
+    """A missing covscan table must not silently suppress every candidate."""
     out = tmp_path / "o.tsv"
     assert write_tsv(_one_candidate(), out, "unknown") == 1
 
@@ -157,7 +155,7 @@ def test_coverage_class_lookup(tmp_path):
     assert coverage_class_for(str(tmp_path / "nope.tsv"), "A") == "unknown"
 
 
-# --- known-boundary annotation: the point of a discovery table is which boundaries are NEW -----
+# --- known-boundary annotation ----------------------------------------------------------------
 from pf_cnv.evertedscan import Junction, load_known_boundaries, match_known  # noqa: E402
 
 
@@ -180,8 +178,8 @@ def test_a_boundary_beyond_the_tolerance_is_novel():
 
 
 def test_matching_only_ONE_boundary_is_not_a_match():
-    """Several MDR1 catalogue rows share a left breakpoint and differ by 20 kb on the right, so a
-    one-sided match is a DIFFERENT event, not a rediscovery."""
+    """Catalogue rows can share a left breakpoint and differ on the right, so a one-sided match is
+    a different event."""
     assert match_known(_j(rs=90000, re_=90200), KNOWN, tol=3000) == ""
 
 
@@ -190,7 +188,7 @@ def test_known_match_is_contig_aware():
 
 
 def test_load_known_boundaries_includes_use0_rows(tmp_path):
-    """`use=0` switches a row off for CALLING; it is still a known boundary."""
+    """`use=0` switches a row off for calling; it is still a known boundary."""
     f = tmp_path / "t.tsv"
     cols = ["chrom", "first_breakpoint_start", "first_breakpoint_end", "second_breakpoint_start",
             "second_breakpoint_end", "start_gene_id", "end_gene_id", "breakpoint_name",
@@ -233,7 +231,7 @@ def test_evidence_columns_are_populated(tmp_path):
         assert c in hdr
 
 
-# --- collapsed-paralog rejection: the only thing that separates artifact from junction --------
+# --- collapsed-paralog rejection --------------------------------------------------------------
 from pf_cnv.evertedscan import (  # noqa: E402
     _family_key,
     load_paralog_families,
@@ -246,16 +244,14 @@ FAMS = {"c1": [(900, 1100, "erythrocyte membrane protein 1 pfemp1"),
 
 
 def test_family_key_collapses_pseudogenes_into_their_family():
-    """`rifin` and `rifin, pseudogene` are one family; deriving the key from the description
-    keeps this in sync with build_het_blacklist.py without duplicating its pattern list."""
+    """`rifin` and `rifin, pseudogene` are one family."""
     assert _family_key("rifin, pseudogene") == _family_key("rifin") == "rifin"
     assert _family_key("erythrocyte membrane protein 1, PfEMP1") == \
         "erythrocyte membrane protein 1 pfemp1"
 
 
 def test_both_anchors_in_one_family_is_rejected():
-    """PfEMP1 <-> PfEMP1 is reads mismapping between two var genes, not a tandem duplication.
-    All 10 novel calls in the 94-sample cohort were exactly this."""
+    """PfEMP1 <-> PfEMP1 is reads mismapping between two var genes, not a tandem duplication."""
     j = _j()
     assert same_paralog_family(j, FAMS, win=3000) == "erythrocyte membrane protein 1 pfemp1"
 
@@ -301,7 +297,7 @@ def test_paralog_bed_is_parsed_with_family_keys(tmp_path):
     assert got["c1"][1][2] == "rifin"
 
 
-# --- anchor_context is an ANNOTATION, never a filter -----------------------------------------
+# --- anchor_context is an annotation, never a filter -----------------------------------------
 from pf_cnv.evertedscan import anchor_context, load_genes  # noqa: E402
 
 GENES = {"c1": [(900, 1100, "G_A", "kinase"), (19900, 20100, "G_B", "phosphatase"),
@@ -310,9 +306,7 @@ GENES = {"c1": [(900, 1100, "G_A", "kinase"), (19900, 20100, "G_B", "phosphatase
 
 
 def test_same_gene_is_annotated_not_rejected():
-    """A dup SHORTER than a gene is same-gene by construction -- 5 curated
-    PfGCH1_promoter_dup_1 matches in the 2,204-sample cohort are exactly this, so this must
-    label rather than reject."""
+    """A duplication shorter than a gene has both anchors in it, so this labels, not rejects."""
     j = _j(ls=1000, le=1100, rs=20000, re_=20100)   # both inside G_BIG
     assert anchor_context(j, GENES, {}, win=0) == "same_gene"
 
@@ -337,14 +331,14 @@ def test_unknown_without_a_gff():
 
 
 def test_anchor_context_never_changes_the_status():
-    """The whole point: annotating same_gene must leave the junction callable."""
+    """Annotating same_gene must leave the junction callable."""
     from pf_cnv.evertedscan import Pair, call_junctions
     js = call_junctions([Pair(1000 + i * 10, 20000 + i * 10, 60) for i in range(30)],
                         sample="S", chrom="c1", block=(0, 99999), block_source="t",
                         blacklist={}, min_pairs=5, min_span=1000, anchor_tol=500,
                         max_spread=2000, genes=GENES, anchor_win=0)
     assert js[0].anchor_context == "same_gene"
-    assert js[0].status == "candidate"          # annotated, NOT rejected
+    assert js[0].status == "candidate"          # annotated, not rejected
 
 
 def test_n_novel_in_sample_is_reported(tmp_path):
@@ -361,7 +355,7 @@ def test_n_novel_in_sample_is_reported(tmp_path):
 
 
 def test_load_genes_reads_veupathdb_feature_types(tmp_path):
-    """VEuPathDB writes protein_coding_gene, not `gene` -- matching only `gene` annotates nothing."""
+    """VEuPathDB writes protein_coding_gene rather than `gene`."""
     f = tmp_path / "t.gff"
     f.write_text("##gff-version 3\n"
                  "c1\tdb\tprotein_coding_gene\t100\t200\t.\t+\t.\tID=G1;description=rifin\n"
@@ -373,29 +367,28 @@ def test_load_genes_reads_veupathdb_feature_types(tmp_path):
     assert load_genes(None) == {}
 
 
-# --- covscan QC is carried as annotation: coverage_class alone misses hybrid capture ----------
+# --- covscan QC is carried as annotation ------------------------------------------------------
 from pf_cnv.evertedscan import sample_qc_for  # noqa: E402
 
 
 def test_sample_qc_carries_class_qc_and_dispersion(tmp_path):
     f = tmp_path / "covscan_samples.tsv"
     f.write_text("sample\tcoverage_class\tcovscan_qc\tdispersion\n"
-                 "OHP1525\tuniform\tnoisy\t0.7843\n"
+                 "NOISY\tuniform\tnoisy\t0.7843\n"
                  "GOOD\tuniform\tpass\t0.1554\n")
-    ohp = sample_qc_for(str(f), "OHP1525")
-    assert ohp == {"coverage_class": "uniform", "covscan_qc": "noisy", "dispersion": "0.7843"}
+    noisy = sample_qc_for(str(f), "NOISY")
+    assert noisy == {"coverage_class": "uniform", "covscan_qc": "noisy", "dispersion": "0.7843"}
     assert sample_qc_for(str(f), "GOOD")["covscan_qc"] == "pass"
     assert sample_qc_for(str(f), "MISSING")["coverage_class"] == "unknown"
     assert sample_qc_for(None, "GOOD")["coverage_class"] == "unknown"
 
 
 def test_hybrid_capture_still_CALLS_but_is_flagged(tmp_path):
-    """A capture library reads as `uniform`, so the sWGA gate does not suppress it -- by design,
-    since suppressing on QC would also drop ordinary noisy-but-real samples. The QC columns are
-    what make it triageable: OHP* ran 24.2 novel junctions/sample vs 0.027 for ordinary samples."""
+    """A capture library can read as `uniform`, so the sWGA gate does not suppress it. The QC columns
+    let a reader discount it."""
     f = tmp_path / "covscan_samples.tsv"
-    f.write_text("sample\tcoverage_class\tcovscan_qc\tdispersion\nOHP1525\tuniform\tnoisy\t0.7843\n")
-    qc = sample_qc_for(str(f), "OHP1525")
+    f.write_text("sample\tcoverage_class\tcovscan_qc\tdispersion\nNOISY\tuniform\tnoisy\t0.7843\n")
+    qc = sample_qc_for(str(f), "NOISY")
     out = tmp_path / "o.tsv"
     assert write_tsv(_one_candidate(), out, qc["coverage_class"], qc=qc) == 1   # still called
     body = out.read_text().strip().split("\n")
@@ -404,11 +397,9 @@ def test_hybrid_capture_still_CALLS_but_is_flagged(tmp_path):
     assert row[hdr.index("dispersion")] == "0.7843"
 
 
-# --- coverage_direction: a tandem dup MUST elevate coverage -----------------------------------
+# --- coverage_direction: a tandem dup must raise coverage -------------------------------------
 def test_coverage_direction_is_carried_from_the_block(tmp_path):
-    """The DBLMSP<->DBLMSP2 lesson: 21/21 carriers had a covscan de-novo DELETION and no dup
-    anywhere in 2,204 samples, yet every junction was MAPQ 60 with tight reciprocal anchors.
-    Everted pairs sitting in a `del` block are mismapping, whatever the MAPQ says."""
+    """Everted pairs in a `del` block suggest mismapping, whatever their MAPQ."""
     from pf_cnv.evertedscan import Pair, call_junctions, write_tsv
     js = call_junctions([Pair(1000 + i * 10, 20000 + i * 10, 60) for i in range(30)],
                         sample="S", chrom="c1", block=(0, 99999), block_source="covscan_discovery",

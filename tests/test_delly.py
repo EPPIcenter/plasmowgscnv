@@ -4,8 +4,8 @@ import argparse
 
 from pf_cnv.delly import Event, _parse_info, collate, parse_vcf, summarize
 
-# A minimal Delly-style VCF: a clean translocation (BND, split-read supported), a phantom INV
-# with no split reads (sWGA chimera signature), a LowQual DUP, and a well-supported DEL.
+# A minimal Delly-style VCF: a clean translocation (BND, split-read supported), an INV with no split
+# reads (sWGA chimera signature), a LowQual DUP, and a well-supported DEL.
 VCF = """\
 ##fileformat=VCFv4.2
 ##INFO=<ID=SVTYPE,Number=1,Type=String,Description="">
@@ -40,7 +40,7 @@ def test_trusted_requires_split_reads_and_pass():
     # PASS + SR>=2 + PE>=3 -> trusted
     good = Event("BND", "c", 1, "d", 2, "3to5", "PASS", pe=12, sr=6, mapq=40, srmapq=30, precise=True)
     assert good.is_trusted(min_sr=2, min_pe=3)
-    # the phantom INV: PASS but no split read -> NOT trusted (the sWGA chimera guard)
+    # PASS but no split read -> not trusted (the sWGA chimera guard)
     phantom = Event("INV", "c", 1, "c", 2, "3to3", "PASS", pe=4, sr=0, mapq=8, srmapq=0, precise=False)
     assert not phantom.is_trusted(min_sr=2, min_pe=3)
     # LowQual is never trusted regardless of support
@@ -106,9 +106,9 @@ def test_cnv_bed_is_trusted_del_dup_bed6(tmp_path):
     assert len(lines) == 1
     chrom, start, end, name, score, strand = lines[0]
     # a symbolic <DEL> has a padding base at POS that is not part of the event, so the 0-based
-    # half-open block is [POS, END) -- the start is POS itself, NOT POS-1.
+    # half-open block is [POS, END) and the start is POS itself
     assert chrom == "Pf3D7_08_v3" and start == "600000" and end == "610000"
-    # name = sample|SVTYPE|PE<n>|SR<n>; score = PE+SR (uncapped)
+    # name fields after the locus, type and gene relation: len, pe, sr; score = PE + SR (uncapped)
     toks = name.split("|")
     # shared schema: no call_regions passed, so the block is outside_target and the type is
     # lowercased into the shared dup/del vocabulary
@@ -119,7 +119,7 @@ def test_cnv_bed_is_trusted_del_dup_bed6(tmp_path):
 
 
 def _many(svtype, n, start=100000):
-    # n PASS records of one SVTYPE spread across positions (the phi29 INV flood signature)
+    # n PASS records of one SVTYPE spread across positions (many INVs mimic a chimera flood)
     return [
         f"Pf3D7_07_v3\t{start + 500 * i}\t{svtype}{i}\tN\t<{svtype}>\t20\tPASS\tIMPRECISE;SVTYPE={svtype};END={start + 500 * i + 390};PE=4;MAPQ=8;CT=3to3\tGT\t0/1"
         for i in range(n)
@@ -127,8 +127,8 @@ def _many(svtype, n, start=100000):
 
 
 def test_swga_flag_trips_on_inv_fraction(tmp_path):
-    # 40 INV + 10 DEL -> INV fraction 80%, INV count over the small-N floor -> flagged by the
-    # depth-robust fraction test, at DEFAULT thresholds (no override).
+    # 40 INV + 10 DEL -> INV fraction 80% and INV count over the floor -> flagged at default
+    # thresholds
     header = VCF.splitlines()[:3]
     body = _many("INV", 40) + _many("DEL", 10, start=900000)
     ns = _summarize(tmp_path, "\n".join(header + body) + "\n")
@@ -140,8 +140,7 @@ def test_swga_flag_trips_on_inv_fraction(tmp_path):
 
 
 def test_divergent_del_rich_sample_not_flagged(tmp_path):
-    # 200 real DELs + 10 INV (a divergent isolate) -> INV fraction ~5%, under threshold -> NOT
-    # flagged, even though total events is high. Real divergence must not read as sWGA.
+    # 200 DEL + 10 INV (a divergent isolate) -> INV fraction ~5% -> not flagged despite many events
     header = VCF.splitlines()[:3]
     body = _many("DEL", 200) + _many("INV", 10, start=2000000)
     ns = _summarize(tmp_path, "\n".join(header + body) + "\n")
@@ -176,9 +175,8 @@ def test_collate_recurrence_flags_shared_breakend(tmp_path):
 
 def test_a_translocation_mate_position_comes_from_POS2_not_END(tmp_path):
     """For an intra-chromosomal event END is the far breakpoint, but for a BND Delly emits
-    END = POS+1 and carries the mate coordinate in POS2. Reading END would report the right mate
-    CHROMOSOME with the local POSITION -- a translocation silently landing in the wrong place, and
-    undetectable by eye because the value is plausible."""
+    END = POS+1 and carries the mate position in POS2. Reading END would pair the mate's chromosome
+    with the local position."""
     vcf = (
         "##fileformat=VCFv4.2\n"
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"

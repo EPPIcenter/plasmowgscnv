@@ -1,32 +1,26 @@
 """Summarise Delly structural-variant calls into a QC-aware, translocation-focused report.
 
-Delly is an OPTIONAL, secondary evidence line here. On sWGA (phi29) data its discordant /
-split-read signal is swamped by amplification chimeras: on these BAMs ``delly -t DUP`` produced
-a recurrent phantom ~70 kb CRT "duplication" with zero split reads, and ``delly -t ALL``
-produced ~59,000 INV calls (~1 per 390 bp), 90% unpaired single junctions -- the phi29
-inverted-chimera signature (see docs/DELLY.md). So Delly is never
-trusted on its own; this summary encodes the guardrails:
+Delly is an optional, secondary evidence line. On sWGA (phi29) data its discordant and split-read
+signal is swamped by amplification chimeras, mostly false inversions (see docs/DELLY.md), so this
+summary adds guardrails:
 
 * restrict to Core (done upstream: ``delly -x`` on the non-Core regions BED);
-* report event counts by SVTYPE, split by whether a split read (precise junction) supports them;
-* foreground **translocations (BND)** -- inter-chromosomal, so they cannot arise from a single
-  local phi29 chimera the way an intra-chromosomal DUP/INV can, and they survive sWGA better;
-* **flag** a sample as likely sWGA-degraded when its event counts explode past a threshold --
-  the point of the flag is that a user ignores Delly for such samples (as they would for any
-  known-sWGA sample) rather than mistaking a chimera flood for real structure.
+* report event counts by SVTYPE, split by whether they pass the ``trusted`` bar, which includes
+  split-read support;
+* report translocations (BND) separately: they join two chromosomes, so a single local chimera
+  cannot produce one the way it can an intra-chromosomal DUP or INV;
+* flag a sample whose event counts look like a chimera flood, so its Delly calls can be discounted.
 
-COORDINATES. Delly's VCF is 1-based inclusive; everything this module REPORTS is 0-based
-half-open, matching every other coordinate the pipeline emits so the outputs cross-reference
-directly. The conversion happens once, in ``parse_vcf``, so the TSVs and the BED agree.
+Coordinates: Delly's VCF is 1-based inclusive and everything reported here is 0-based half-open, like
+the rest of the pipeline. ``parse_vcf`` does the conversion, so the TSVs and the BED agree.
 
 Two subcommands:
 
-  summarize   one sample's Delly VCF  -> per-sample events TSV, a translocations TSV, and a
-              one-row summary TSV carrying the QC flag.
-  collate     many per-sample summaries/events -> a cohort ``delly_summary.tsv`` plus a
-              cohort trusted-translocations TSV with a cross-sample recurrence annotation
-              (a breakend recurring across many samples is a shared chimera/mapping artifact,
-              in the spirit of src/pf_cnv/pon.py, not a real per-sample event).
+  summarize   one sample's Delly VCF -> per-sample events TSV, translocations TSV, SVs TSV, CNV BED
+              and a one-row summary TSV carrying the QC flag.
+  collate     many per-sample summaries/events -> a cohort summary TSV plus a TSV of recurrent
+              breakend loci (a breakend seen in many samples is likely a shared chimera or mapping
+              artifact rather than a per-sample event).
 """
 
 from __future__ import annotations
@@ -116,24 +110,22 @@ class Event:
         return self.filt in ("PASS", ".")
 
     def is_trusted(self, min_sr: int, min_pe: int) -> bool:
-        """A conservative "believe it" bar: PASS, split-read-supported (precise junction), and
-        enough paired-end support. Split reads are the key discriminator -- the sWGA phantom
-        DUP/INV floods carried SR=0 (no assembled junction)."""
+        """PASS, with enough split reads (a precise junction) and paired-end support. Chimeric
+        DUP/INV calls typically have no split read."""
         return self.is_pass and self.sr >= min_sr and self.pe >= min_pe
 
 
 def _coords(svtype: str, pos: str, info: dict) -> dict:
-    """VCF (1-based) -> the 0-based half-open coordinates this pipeline reports everywhere.
+    """VCF (1-based) -> 0-based half-open coordinates.
 
-    The two SV shapes convert DIFFERENTLY, and using one rule for both is an off-by-one:
+    The two SV shapes convert differently:
 
-    * a SYMBOLIC event (<DEL>/<DUP>/<INV>/<INS>) has a padding base at POS that is NOT part of the
-      event, so the event spans 1-based [POS+1, END] -- which is exactly 0-based half-open
-      [POS, END). Both coordinates pass through unchanged, and ``end - pos`` is the true length.
-    * a BND breakend IS the base at POS, so it converts the ordinary way, POS-1. Its mate lives in
-      POS2, NOT in END: Delly sets END = POS+1 for a breakend (a point), so reading END yields the
-      right mate CHROMOSOME with the LOCAL position -- a plausible-looking wrong number that no
-      eyeball catches. The tell is pos2 == pos1+1 on every row.
+    * a symbolic event (<DEL>/<DUP>/<INV>/<INS>) has a padding base at POS that is not part of the
+      event, so it spans 1-based [POS+1, END], which is 0-based half-open [POS, END). Both
+      coordinates pass through unchanged.
+    * a BND breakend is the base at POS, so it converts to POS-1. Its mate position is in POS2, not
+      END: Delly sets END = POS+1 for a breakend, so END would pair the mate's chromosome with the
+      local position.
     """
     p = int(pos) if pos.isdigit() else 0
     if svtype == "BND":
@@ -186,14 +178,10 @@ def summarize(args: argparse.Namespace) -> int:
         for t in SV_TYPES
     }
 
-    # QC flag: Delly is unreliable on a sample whose calls are dominated by the phi29 /
-    # low-quality INV flood (~1 INV per few hundred bp of unpaired inverted chimeras). The
-    # PRIMARY tripwire is the INV FRACTION of PASS calls, which is depth-independent -- on the
-    # calibration set non-sWGA isolates (incl. a deeply-sequenced Pf3D7) sat at 1.7-6.6% INV,
-    # while a floody library ran ~43%. Fraction (not raw count) so a deeply-sequenced clean
-    # sample is not flagged for having more of everything, and a genuinely DUP-rich sample is
-    # not flagged for its DUPs. A small-N floor avoids flagging a tiny call set, and raw INV /
-    # total-PASS backstops catch absolute floods. All thresholds calibrated on the mixed set.
+    # QC flag for a chimera flood. The main test is the INV fraction of PASS calls, which does not
+    # depend on depth, so a deeply sequenced or DUP-rich sample is not flagged for having more
+    # events. The floor avoids flagging a small call set, and the raw INV and total-PASS limits catch
+    # absolute floods.
     inv = pass_by["INV"]
     inv_frac = inv / n_pass if n_pass else 0.0
     reasons: list[str] = []
@@ -206,7 +194,7 @@ def summarize(args: argparse.Namespace) -> int:
     flagged = bool(reasons)
     flag_reason = ";".join(reasons) if reasons else "ok"
 
-    # per-event TSV (every record, annotated) -- the audit trail
+    # per-event TSV: every record, annotated
     ev_cols = ["sample", "svtype", "chrom", "pos", "chr2", "end", "ct",
                "filter", "pe", "sr", "mapq", "srmapq", "precise", "trusted"]
     with open(args.out_events, "w") as fh:
@@ -218,8 +206,7 @@ def summarize(args: argparse.Namespace) -> int:
                 int(e.is_trusted(args.min_sr, args.min_pe)),
             ]) + "\n")
 
-    # translocations TSV (trusted BND only) -- the headline product on sWGA data (BND survives
-    # amplification), both breakends
+    # translocations TSV: trusted BND only, both breakends
     with open(args.out_translocations, "w") as fh:
         fh.write("\t".join([
             "sample", "chrom1", "pos1", "chrom2", "pos2", "ct",
@@ -232,10 +219,8 @@ def summarize(args: argparse.Namespace) -> int:
                     e.pe, e.sr, e.mapq, e.srmapq, e.filt,
                 ]) + "\n")
 
-    # intra-chromosomal SVs TSV (trusted DEL/DUP/INV/INS with spans) -- the general-purpose
-    # product for NON-sWGA data, where these copy/orientation events are trustworthy too (they
-    # are the ones the sWGA flag exists to discount). BND is excluded here -- it lives in the
-    # translocations table above.
+    # intra-chromosomal SVs TSV: trusted DEL/DUP/INV/INS with spans. On sWGA data these need the QC
+    # flag above; BND is in the translocations table.
     intra = ("DEL", "DUP", "INV", "INS")
     with open(args.out_svs, "w") as fh:
         fh.write("\t".join([
@@ -250,23 +235,18 @@ def summarize(args: argparse.Namespace) -> int:
                     e.pe, e.sr, e.mapq, e.srmapq, e.filt,
                 ]) + "\n")
 
-    # CNV BED6 (trusted DEL/DUP only) -- joins the blocks/ tree next to the naivecov/het/gCNV
-    # block BEDs so the copy-number lines can be intersected. INV/INS are copy-neutral, so they
-    # stay out of the CNV BED (they are in the SVs TSV). BED6 house convention: strand always '+',
-    # empty file (no rows) when nothing trusted -- see the hetblock block-BED memory.
+    # CNV BED6: trusted DEL/DUP only, written to the blocks/ tree beside the other block BEDs.
+    # INV/INS are copy-neutral and appear only in the SVs TSV. Strand is always '+', and the file is
+    # empty when nothing is trusted.
     regions = read_call_regions(args.call_regions) if getattr(args, "call_regions", None) else []
     with open(args.out_bed, "w") as fh:
         for e in events:
             if e.svtype in ("DEL", "DUP") and e.is_trusted(args.min_sr, args.min_pe):
                 start0 = max(0, e.pos)              # already 0-based (converted in parse_vcf)
-                # score = PE + SR supporting reads, UNCAPPED (may exceed BED's 1000 max on purpose);
-                # both counts are labelled in the name so the score's meaning is explicit.
+                # score = PE + SR supporting reads, uncapped, so it may exceed BED's 1000 maximum
                 score = e.pe + e.sr
-                # Shared schema (pf_cnv.blockbed). Delly is standalone and never enters the truth
-                # table, but its BED sits in the same blocks/ tree and carried NO locus and NO gene
-                # relationship at all -- so a reader could not tell a DUP over MDR1 from one in a
-                # subtelomeric repeat without a separate intersect. svtype is lowercased to join
-                # the shared dup/del vocabulary.
+                # Shared block schema (pf_cnv.blockbed); svtype is lowercased to match its dup/del
+                # vocabulary.
                 for row in blockbed.rows(args.sample, e.chrom, start0, e.end,
                                          e.svtype.lower(), regions,
                                          f"pe={e.pe}", f"sr={e.sr}", score):
@@ -319,16 +299,11 @@ def collate(args: argparse.Namespace) -> int:
     summ_rows.sort(key=lambda r: r[0] if r else "")
 
     # ---- prep-aware trust scope -------------------------------------------------------------
-    # Delly's signal differs fundamentally by library prep. On sWGA (phi29) the discordant/split
-    # signal is swamped by inverted chimeras -- intra-chromosomal DUP/INV are dominated by
-    # artefact -- while inter-chromosomal BND survive, because a single local chimera cannot
-    # produce one. So on sWGA only translocations are trustworthy; on regular WGA the full
-    # trusted-event set is.
+    # On sWGA, chimeras dominate intra-chromosomal DUP/INV, so only translocations are trusted; on
+    # other libraries every trusted event type is.
     #
-    # Two INDEPENDENT sWGA detectors feed this: the prep label (covscan's coverage-shape
-    # autocorrelation) and this line's own INV-flood flag. They are derived from different data,
-    # so their agreement is informative -- a disagreement is recorded rather than silently
-    # resolved, since a floody NON-sWGA library trips the INV flag legitimately.
+    # Two independent detectors feed this: covscan's coverage class and the INV-flood flag above.
+    # Disagreement between them is recorded rather than resolved.
     cov_of: dict[str, str] = {}
     if getattr(args, "prep_manifest", None):
         with open(args.prep_manifest) as fh:
@@ -345,12 +320,10 @@ def collate(args: argparse.Namespace) -> int:
         for r in summ_rows:
             cov = cov_of.get(r[i_s], "unknown")
             flagged = r[i_f] == "1"
-            # keyed on the coverage PHENOTYPE, not an asserted protocol: an uneven library is
-            # untrustworthy for intra-chromosomal SV whether sWGA, hybrid capture or degradation
-            # produced it
+            # keyed on the coverage pattern, not a known protocol: an uneven library is unreliable
+            # for intra-chromosomal SVs whatever caused it
             uneven = cov == "swga_like"
-            # the flag alone also restricts scope: a degraded library is untrustworthy whatever
-            # its prep, which is why the flag was built to catch low-quality non-sWGA too
+            # the flag alone also restricts scope, since a low-quality library can flood without sWGA
             scope = "translocations_only" if (uneven or flagged) else "all_sv_types"
             if cov == "unknown":
                 agree = "no_coverage_label"
@@ -361,10 +334,9 @@ def collate(args: argparse.Namespace) -> int:
             r.extend([cov, scope, agree])
         summ_header = summ_header + ["coverage_class", "trusted_scope", "detector_agreement"]
 
-    # ---- cross-sample recurrence over trusted BND/INV breakends (pon-style) ----
-    # A breakend locus that recurs across many samples is a shared chimera / collapsed-paralog
-    # mapping artifact, not an independent per-sample translocation. Bin each breakend to
-    # merge_pad and count the distinct samples hitting it.
+    # ---- cross-sample recurrence over trusted BND/INV breakends ----
+    # A breakend that recurs across many samples is likely a shared chimera or collapsed-paralog
+    # artifact. Bin each breakend to merge_pad and count the distinct samples hitting it.
     pad = max(1, args.merge_pad)
     locus_samples: dict[tuple[str, str, int], set[str]] = {}
     n_samples = 0
@@ -442,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--min-pe", type=int, default=3, dest="min_pe",
                    help="min paired-end support for a 'trusted' event (default 3)")
     s.add_argument("--flag-inv-frac", type=float, default=0.20, dest="flag_inv_frac",
-                   help="flag if INV fraction of PASS calls exceeds this (primary, depth-robust)")
+                   help="flag if the INV fraction of PASS calls exceeds this (main test)")
     s.add_argument("--flag-inv-floor", type=int, default=30, dest="flag_inv_floor",
                    help="min PASS INV count before the INV-fraction test applies (small-N guard)")
     s.add_argument("--flag-max-inv", type=int, default=500, dest="flag_max_inv",
@@ -450,9 +422,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flag-max-pass", type=int, default=4000, dest="flag_max_pass",
                    help="raw backstop: flag if total PASS events exceed this")
     s.add_argument("--call-regions", dest="call_regions",
-                   help="call_regions.onebased.tsv -- OPTIONAL. Without it every block reports as "
-                        "`outside_target` with overlaps_gene=NA: honest, but far less useful than "
-                        "naming the target locus each block lands in.")
+                   help="optional call_regions.onebased.tsv. Without it every block is reported as "
+                        "`outside_target` with overlaps_gene=FALSE, so no block is linked to a "
+                        "target locus")
     s.add_argument("--out-summary", required=True, dest="out_summary")
     s.add_argument("--out-events", required=True, dest="out_events")
     s.add_argument("--out-translocations", required=True, dest="out_translocations")
@@ -470,11 +442,10 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--max-recurrence-frac", type=float, default=0.5, dest="max_recurrence_frac",
                    help="locus recurring in >= this frac of samples is a shared artifact")
     c.add_argument("--prep-manifest", dest="prep_manifest",
-                   help="OPTIONAL sample<TAB>class TSV (e.g. covscan_coverage_class.tsv). Sets "
+                   help="optional sample<TAB>class TSV (e.g. covscan_coverage_class.tsv). Sets "
                         "trusted_scope: swga_like samples are restricted to translocations, because "
-                        "phi29 chimeras swamp intra-chromosomal DUP/INV but cannot produce an "
-                        "inter-chromosomal BND. Without it every sample is scoped by this line's "
-                        "own INV-flood flag alone.")
+                        "chimeras swamp intra-chromosomal DUP/INV. Without it only the INV-flood "
+                        "flag sets the scope")
     c.add_argument("--out-summary", required=True, dest="out_summary")
     c.add_argument("--out-recurrent", required=True, dest="out_recurrent")
     c.set_defaults(func=collate)

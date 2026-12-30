@@ -1,28 +1,19 @@
 """Targeted coverage confirmation for de-novo everted junction candidates.
 
-`evertedscan` finds junctions from read pairs alone. This asks the independent question a read-pair
-caller cannot: **does coverage agree?** A tandem duplication must ELEVATE coverage across its span,
-so a candidate with no elevation is mismapping however clean its pairs look.
+`evertedscan` finds junctions from read pairs alone. This checks whether coverage agrees: a tandem
+duplication raises coverage across its span, so a candidate with no elevation is likely mismapping.
 
-Why this exists as its own step rather than a covscan re-run: discovery already consumes covscan's
-blocks, so feeding candidates back into covscan is a DAG cycle. This consumes the per-sample
-mosdepth COVERAGE the same run already produced, so there is no cycle and no second pass.
+It reads the per-sample mosdepth coverage directly. Feeding candidates back into covscan would make
+the workflow graph cyclic, because evertedscan consumes covscan's blocks.
 
-What it measures, and why -- every one of these was learned by getting it wrong first on the
-2,204-sample cohort:
+What it measures:
 
-* **Cohort percentile, not flank ratio.** The two most exciting-looking candidates (chr12 near
-  AP2-G) had flank ratios of 5.7x and 6.2x yet sat at only the 85-90th cohort percentile: the locus
-  is high in hundreds of samples, so it is a LOCUS effect, not a sample event. A flank ratio alone
-  is actively misleading in uneven libraries.
-* **A contiguous plateau, not a spike.** Three independent carriers of the curated `PfMDR1_dup_2`
-  junction give the same modest, contiguous 2-3x profile. A candidate scoring cr 5.4 on one window
-  with 0.9 and 3.2 either side is a spike, not a duplication.
-* **Median over small windows, not a mean over big ones.** The same locus read cr 5.4 as a 10 kb
-  MEAN and 1.05 as a 500 bp MEDIAN -- the mean was tracking one narrow spike.
+* Cohort percentile, not flank ratio. A locus that is high in many samples has a high flank ratio
+  too, but that is a property of the locus, not of the sample.
+* A contiguous run of elevated windows, so that a single spike does not pass as a duplication.
+* The median over small windows, because a mean over large ones follows a narrow spike.
 
-Nothing here changes a call. It writes a verdict column beside the candidate so a reader can
-discount it (which is the usual outcome: 9 of 11 pass-quality candidates failed).
+It writes a verdict beside each candidate and changes no call.
 """
 
 from __future__ import annotations
@@ -47,9 +38,8 @@ def sample_name(path: str, suffix: str = ".regions.bed.gz") -> str:
 def load_windows(path: str, wanted: dict[str, list[tuple[int, int]]], flank: int):
     """Return (genome_median_depth, {(chrom, start): depth}) for the windows near any candidate.
 
-    The genome median is taken over EVERY window, so it is a whole-genome normaliser rather than a
-    local one -- a local baseline cannot tell "this sample is duplicated here" from "this locus is
-    high in everyone", which is the distinction that matters.
+    The median is taken over every window in the genome. A local baseline would hide the difference
+    between "duplicated in this sample" and "high in every sample".
     """
     alld: list[float] = []
     keep: dict[tuple[str, int], float] = {}
@@ -77,7 +67,7 @@ def profile(norm: dict, chrom: str, lo: int, hi: int) -> list[tuple[int, float]]
 
 def verdict_for(cr_in: float, pct: float, n_plateau: int, *,
                 min_pct: float, min_cr: float, min_plateau: int) -> str:
-    """A duplication is a CONTIGUOUS elevation that is also unusual FOR THIS COHORT."""
+    """Supported means a contiguous elevation that is also unusual for this cohort."""
     if cr_in >= min_cr and n_plateau >= min_plateau and pct >= min_pct:
         return "supported"
     if cr_in >= min_cr and n_plateau < min_plateau:
@@ -97,12 +87,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-cr", type=float, default=1.5,
                    help="in-window copy ratio a duplication must reach (default 1.5)")
     p.add_argument("--min-cohort-pct", type=float, default=99.0,
-                   help="percentile among all samples at the SAME windows (default 99) -- this is "
-                        "what separates a sample event from a locus that is high in everyone")
+                   help="percentile among the other samples at the same windows (default 99); "
+                        "separates a sample event from a locus that is high in everyone")
     p.add_argument("--min-plateau", type=int, default=2,
                    help="contiguous windows over --min-cr required (default 2): rejects spikes")
     p.add_argument("--only-novel", action="store_true",
-                   help="confirm only novelty=novel rows (the ones needing follow-up)")
+                   help="confirm only novelty=novel rows")
     a = p.parse_args(argv)
 
     with open(a.junctions, newline="") as fh:

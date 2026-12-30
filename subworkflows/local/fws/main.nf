@@ -1,23 +1,14 @@
 include { FWS_SHARD_SITES; FWS_MPILEUP; FWS_MPILEUP_TILE; FWS_MERGE_TILES; FWS_COMPUTE } from '../../../modules/local/fws/main.nf'
 
 /*
- * Fws within-host diversity -> monoclonality. Joint mpileup at the trusted SNP sites across the
- * whole cohort (population allele frequencies), then per-sample Fws. Emits fws.tsv and a
- * per-sample [sample, monoclonal, fws] channel used to gate hetblock (het-block VAF is only
- * valid on monoclonal samples). Requires trusted sites.
+ * Fws for every sample, to find the monoclonal ones. Allele counts at the trusted sites are collected over
+ * the whole cohort, split into pieces (see modules/local/fws/main.nf).
  *
- * The mpileup is sharded by region (fws_region_batch sites/shard, or a fixed fws_shards count):
- * split the trusted BED, run mpileup per shard in parallel, concatenate the partial AD tables, then
- * compute Fws once. Large cohorts additionally split the bam list into groups (fws_bam_batch bams/
- * group, or a fixed fws_bam_shards count) and outer-join the per-group tiles. Every shard/group uses
- * the same sorted bam order so the AD columns align positionally with the sorted sids.
- *
- * With --fws_meta_fnp, Fws is computed within each population group instead of over the whole cohort
- * (FWS_COMPUTE only; the mpileup is unaffected) and a per-sample status table feeds WARNINGS.
+ * With --fws_meta_fnp, each sample is compared with its own population instead of the whole cohort.
  */
 
-// Fail on a bad metadata table before the mpileup, which takes hours on a large cohort. pf_cnv.fws
-// repeats these checks, but it only runs once every mpileup is done.
+// Check the population table before the mpileup, which can take hours. pf_cnv.fws repeats these checks, but
+// only after the mpileup.
 def check_fws_meta(meta, sids) {
     def lines = meta.readLines()
     def cols  = lines ? lines[0].replace('\uFEFF', '').split('\t', -1).collect { c -> c.trim() } : []
@@ -51,8 +42,7 @@ workflow FWS_WF {
     ch_trusted = Channel.value(file(trusted_sites_fnp, checkIfExists: true))
     ch_call_regions = Channel.value(file(call_regions_fnp, checkIfExists: true))
 
-    // sort by sample id so mpileup column order matches the sids we pass to fws.py.
-    // toSortedList + map yield value channels, so the same bam list broadcasts to every shard.
+    // Sort by sample, so that the mpileup columns match the sample list.
     ch_sorted   = ch_bams.toSortedList { a, b -> a[0] <=> b[0] }
     def meta    = meta_fnp ? file(meta_fnp, checkIfExists: true) : null
     ch_meta     = channel.value(meta ?: file("${projectDir}/etc/NO_FWS_META.txt"))
@@ -64,20 +54,13 @@ workflow FWS_WF {
     ch_bam_list = ch_sorted.map { rows -> rows.collect { it[1] } }
     ch_bai_list = ch_sorted.map { rows -> rows.collect { it[2] } }
 
-    // split trusted sites into region shards
     ch_shards = FWS_SHARD_SITES(ch_trusted).shards.flatten()
 
-    // Bam grouping: a SIZE cap (fws_bam_batch, preferred) or a fixed COUNT (fws_bam_shards).
+    // groups of at most fws_bam_batch BAMs, or a fixed number of groups
     def n_grp     = params.fws_bam_shards.toInteger()
     def bam_batch = params.fws_bam_batch.toInteger()
     if( bam_batch > 0 || n_grp > 1 ) {
-        // Large-cohort mode: also split the sorted bam list into contiguous groups and run one
-        // mpileup per (region shard x bam group), capping open handles to ~group_size*n_shards
-        // (see fws-nfs memory). Groups discover ALTs independently, so the tiles are OUTER-JOINED by
-        // FWS_MERGE_TILES -- faithful to the un-split table, so Fws is unchanged. Contiguous chunks of
-        // the sorted rows mean the groups' concatenation preserves the global sorted sample order.
-        // With fws_bam_batch a cohort <= batch yields ONE group (degenerate but correct: the merge of
-        // a single group per shard needs no cross-fill and just drops <*>).
+        // One mpileup per region piece and BAM group, to limit open files. Groups keep the sorted order.
         ch_shard_list = ch_shards.toList()   // value list: `each` fans every group over all shards
         ch_groups = ch_sorted.flatMap { rows ->
             def n = rows.size()
@@ -102,15 +85,12 @@ workflow FWS_WF {
         ch_ad    = FWS_MERGE_TILES(ch_sids, ch_tiles.collect()).ad
     }
     else {
-        // Classic mode: one joint mpileup over the whole cohort per shard; the tables concatenate.
+        // One mpileup per region piece, over every BAM.
         ch_ad = FWS_MPILEUP(ch_bam_list, ch_bai_list, ch_ref, ch_shards).ad
     }
 
-    // reduce: compute Fws once over the whole cohort. Classic mode passes the per-shard tables
-    // (concatenated in FWS_COMPUTE); split mode passes the single already-merged table.
     FWS_COMPUTE(ch_sids, ch_ad.collect(), ch_call_regions, ch_meta)
 
-    // per-sample monoclonality for gating hetblock
     ch_mono = FWS_COMPUTE.out.fws
         .splitCsv(header: true, sep: '\t')
         .map { row -> tuple(row.sample, (row.monoclonal ?: 'unknown'), (row.fws ?: '')) }

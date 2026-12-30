@@ -1,13 +1,12 @@
-"""Collect every per-sample status table into ONE human-readable WARNINGS file.
+"""Collect every per-sample status table into one human-readable WARNINGS file.
 
-Each evidence line that can skip a sample writes a status TSV with a row for EVERY sample --
-`sample`, `<source>_status`, `note` -- so "nothing was skipped" is a positive statement rather than
-the absence of a file. Those tables are per-line and easy to miss, which is the problem this solves:
-a reader should not have to know which lines can skip, or where each one puts its table, to find out
-that an input was unusable.
+Each evidence line that can skip a sample writes a status TSV with a row for every sample
+(`sample`, `<source>_status`, `note`), so "nothing was skipped" is stated rather than implied. This
+gathers those per-line tables, so a reader does not need to know which lines can skip a sample or
+where each one puts its table.
 
 Anything whose status is not `ok` is an issue. The file is written even when there are none, and
-says so explicitly -- a clean run should look clean, not empty.
+says so.
 """
 
 from __future__ import annotations

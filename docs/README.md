@@ -13,13 +13,13 @@ per sample and gene.
 
 | line | looks for | details |
 |---|---|---|
-| **gCNV** | read depth, using GATK's trained model | [METHODS](METHODS.md#gatk-gcnv) |
-| **covscan** | read depth, compared with the cohort's own quiet samples; no training | [COVSCAN](COVSCAN.md) |
-| **naivecov** | read depth, as a simple ratio to the cohort median | [METHODS](METHODS.md#naivecov) |
-| **faceaway** | read pairs pointing away from each other at known tandem-duplication breakpoints | [METHODS](METHODS.md#faceaway) |
-| **hetblock** | runs of heterozygous sites, where duplicated copies differ in sequence | [HETBLOCK_DETECTION](HETBLOCK_DETECTION.md) |
-| **delbreak** | `hrp2`/`hrp3` deletion breakpoints | [METHODS](METHODS.md#hrp2-and-hrp3-deletions) |
-| **microdup** | duplications under 1 kb, currently the `gch1` promoter | [METHODS](METHODS.md#microdup) |
+| **gCNV** | read depth, using GATK's trained model | [Methods](METHODS.md#gatk-gcnv) |
+| **covscan** | read depth, compared with the cohort's own quiet samples; no training | [covscan](COVSCAN.md) |
+| **naivecov** | read depth, as a simple ratio to the cohort median | [Methods](METHODS.md#naivecov) |
+| **faceaway** | read pairs pointing away from each other at known tandem-duplication breakpoints | [Methods](METHODS.md#faceaway) |
+| **hetblock** | runs of heterozygous sites, where duplicated copies differ in sequence | [hetblock](HETBLOCK_DETECTION.md) |
+| **delbreak** | `hrp2`/`hrp3` deletion breakpoints | [Methods](METHODS.md#hrp2-and-hrp3-deletions) |
+| **microdup** | duplications under 1 kb, currently the `gch1` promoter | [Methods](METHODS.md#microdup) |
 
 **Fws** decides which samples hetblock can be used for. In a mixed infection, heterozygous sites come
 from different strains rather than duplicated copies, so hetblock counts only in monoclonal samples.

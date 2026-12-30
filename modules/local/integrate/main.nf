@@ -1,5 +1,5 @@
 /*
- * Phase 3: rule-based coverage genotyper + truth-table integration + panel-of-normals.
+ * Genotypes from gCNV, hrp2/hrp3 deletion checks, and the final calls from all evidence lines.
  */
 
 process GENOTYPE {
@@ -8,9 +8,6 @@ process GENOTYPE {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    // per-sample outputs are NOT published individually: the gCNV block BEDs are folded into
-    // blocks/gcnv/gcnv_blocks.bed by COLLATE_GCNV_BLOCKS, and the amplicon scores are folded into
-    // integrate/amplicon_scores.tsv by INTEGRATE. Both are still staged for those downstream steps.
 
     input:
     tuple val(sample_id), path(dcr), path(intervals_vcf), path(segments_vcf)
@@ -41,15 +38,9 @@ process GENOTYPE {
         --out-amplicon ${sample_id}.amplicon_scores.tsv \\
         --out ${sample_id}.gt.tsv
 
-    # gCNV dup/del segments as BED6 (same convention as the het / naivecov block BEDs), so the three
-    # coverage lines can be intersected/plotted together. Ploidy is 1 (Pf): CN=1 is normal, CN=0 a
-    # deletion, CN>=2 a duplication. BED is 0-based half-open; VCF POS is 1-based, INFO/END inclusive.
-    # name = sample|CN<n>|<dup|del>|QS<raw>; score = QS, UNCAPPED (may exceed BED's 1000 max on
-    # purpose, so the true QS survives; QS is also in the name). strand always '+'. Empty file if none.
-    # Shared blocks/ schema -- see pf_cnv.blockbed. gCNV segments previously carried NO locus and
-    # NO gene relationship, so a reader could not tell a CN2 segment over MDR1 from one in a
-    # subtelomeric repeat. call_regions is read first (it is already staged for the genotyper), and
-    # a segment matching several adjacent genes (plasmepsin2/3) emits one row EACH.
+    # gCNV segments as BED6 in the format shared by blocks/ (see pf_cnv.blockbed). CN 1 is normal, 0 a
+    # deletion and 2 or more a duplication. The score is QS and is not capped at 1000. The VCF start is
+    # 1-based and BED is 0-based. A segment in the regions of several genes gets one row for each.
     awk -v s='${sample_id}' 'BEGIN{OFS="\\t"}
         NR==FNR {
           if (FNR==1) { for (i=1;i<=NF;i++) h[\$i]=i; next }
@@ -63,12 +54,8 @@ process GENOTYPE {
           rawqs=\$5+0; qs=(rawqs<0?0:rawqs);
           qa=\$6+0;
           bs=\$2-1; be=\$3; len=be-bs; hit=0;
-          # QS >= qshi is the SAME bar the genotyper applies (as did the published Pf8 methods
-          # before it), so the split matches how these segments are actually called rather than
-          # inventing a threshold. Low-QS segments are not deleted -- they go to their own track,
-          # because they are 95% of the volume and burying the real calls among them is the
-          # problem. NOTE: keep this whole awk program free of apostrophes -- it sits inside a
-          # shell single-quoted string, so one stray quote truncates the program mid-parse.
+          # Same quality cutoff as the genotyper. Segments below it go to a separate file. Do not use
+          # apostrophes in this awk program: it is inside a single-quoted shell string.
           out=(rawqs>=qshi) ? hi : lo;
           for (i=1;i<=n;i++) {
             if (gc[i]!=\$1 || be<=wa[i] || bs>=wb[i]) continue;
@@ -81,7 +68,7 @@ process GENOTYPE {
         qshi=${params.gcnv_block_qs_high} \\
         hi=${sample_id}.gcnv_blocks.bed lo=${sample_id}.gcnv_blocks.lowqual.bed \\
         ${call_regions} ${sample_id}.segments.tsv
-    # both tracks must exist even when empty, or publishing fails on a missing path
+    # Nextflow needs both files, even if empty
     touch ${sample_id}.gcnv_blocks.bed ${sample_id}.gcnv_blocks.lowqual.bed
     """
 }
@@ -101,9 +88,7 @@ process DELBREAK {
     path "${sample_id}.delbreak.tsv", emit: delbreak
 
     script:
-    // OPTIONAL prep label. sWGA attenuates a 2x gain toward the noise floor (matched strain pairs:
-    // chr11 1.737 -> 0.82), so an absolute threshold set on WGS cannot fire there. Never required --
-    // with no manifest every sample keeps the WGS threshold, which errs toward missed calls.
+    // Optional prep label. sWGA weakens the duplication signal, so those samples get a lower cutoff.
     def prep = prep_manifest.name != 'NO_PREP.txt'
         ? "--prep-manifest ${prep_manifest} --swga-prep-pattern ${params.delbreak_swga_prep_pattern} --dup-frac-swga ${params.delbreak_dup_frac_swga}"
         : ''
@@ -140,12 +125,8 @@ process DELBREAK_COHORT {
     path 'cohort.delbreak.tsv', emit: delbreak
 
     script:
-    // The chr11 duplication that confirms a 13-11++ hrp3 deletion is scored per-sample against a
-    // local baseline, which is right for WGS but threshold-fragile: HB3-02 (a true deletion) came
-    // in at 1.445 against a dup_frac of 1.5 and was left indeterminate purely for being a
-    // lower-depth library. Scored against what a one-copy chr11 looks like in its own prep group
-    // it is 1.61 and calls correctly. This step only ever PROMOTES an indeterminate -- it cannot
-    // demote a confirmed call, and it cannot rescue a window that failed the coverage guard.
+    // Compares each sample with others of the same prep, because the ratio also depends on the library. It
+    // can only confirm an unclear mechanism, never undo a call.
     def manifest = cohort_manifest.name != 'NO_MANIFEST.txt' ? "--cohort-manifest ${cohort_manifest}" : ''
     """
     python -m pf_cnv.delbreak_cohort --delbreak db \
@@ -187,12 +168,7 @@ process INTEGRATE {
     path 'amplicon_scores.tsv',  emit: amplicon_scores
 
     script:
-    // gCNV is NO LONGER REQUIRED. integrate builds its sample universe as the UNION over every
-    // line, and every gCNV-derived field degrades to empty rather than erroring, so a run with
-    // --run_gcnv false still produces calls.tsv from covscan + het + faceaway + naivecov +
-    // delbreak + microdup. That matters on a real cohort: covscan alone carries a lot, and the
-    // small-cohort case where gCNV is the weakest is exactly where it used to take everything
-    // else down with it.
+    // Every input is optional: a placeholder file means that line did not run.
     def gt_arg  = genotypes.name   != 'NO_GT.txt'  ? '--genotype gt'   : ''
     def md_arg  = microdup.name    != 'NO_MICRODUP.txt' ? "--microdup ${microdup}" : ''
     def het_arg = hetsummaries.name != 'NO_HET.txt' ? '--hetblock het' : ''
@@ -202,7 +178,7 @@ process INTEGRATE {
     def amp_arg = amplicons.name != 'NO_AMP.txt' ? '--amplicon amp' : ''
     def cs_arg  = covscan_loci.name != 'NO_CS.txt' ? "--covscan ${covscan_loci}" : ''
     def dbr_arg = delbreak_rrnas.name != 'NO_DB_RRNA.txt' ? '--delbreak-rrna dbr' : ''
-    // extra_regions carries the add-on loci; only its emit_call=1 rows become calls.tsv rows.
+    // only rows with emit_call=1 get their own row in calls.tsv
     def xr_arg  = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
     """
     python -m pf_cnv.integrate ${gt_arg} ${md_arg} ${het_arg} ${fa_arg} ${nc_arg} ${db_arg} ${amp_arg} ${cs_arg} \\
@@ -214,31 +190,7 @@ process INTEGRATE {
         --covscan-min-null-weight ${params.covscan_min_null_weight} \\
         --outdir .
 
-    # the scorer only writes amplicon_scores.tsv when --amplicon is given; guarantee the emit target
-    # exists (empty header) so the channel is always satisfiable when no amplicon inputs were staged.
+    # Nextflow needs this file, even without amplicon scores
     [ -f amplicon_scores.tsv ] || printf 'sample\\ttarget_gene\\tbreakpoint_id\\televation_fraction\\trank\\n' > amplicon_scores.tsv
-    """
-}
-
-process PON {
-    tag 'panel_of_normals'
-    label 'process_single'
-    conda params.conda_pf_cnv
-    container params.container_pf_cnv
-
-    publishDir "${params.outdir}/pon", mode: params.publish_dir_mode
-
-    input:
-    path features
-
-    output:
-    path 'pon_recurrence.tsv', emit: recurrence
-    path 'pon_blacklist.bed',  emit: blacklist
-
-    script:
-    """
-    python -m pf_cnv.pon --features ${features} --threshold ${params.pon_max_recurrence_frac} \\
-        --pad ${params.pon_merge_pad} \\
-        --out-recurrence pon_recurrence.tsv --out-blacklist pon_blacklist.bed
     """
 }

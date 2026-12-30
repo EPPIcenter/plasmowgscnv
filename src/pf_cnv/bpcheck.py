@@ -1,12 +1,10 @@
 """Validate the curated breakpoint TSVs.
 
-Catches the class of bug that produced ``PfMDR1_dup_5`` in the MalariaGEN assets, where
-``second_breakpoint_start=965409`` / ``second_breakpoint_end=865428`` -- a digit
-transposition (``865428 < 965409``) that silently pointed the faceaway search window at the
-wrong locus. Run this in CI and before every faceaway run.
+Catches typing errors such as transposed digits, where a breakpoint's end falls before its start and
+the faceaway search window silently points at the wrong locus.
 
 Checks per row:
-  * every ``*_start`` <= its paired ``*_end`` (catches the transposition class);
+  * every ``*_start`` <= its paired ``*_end``;
   * breakpoints are in ascending order along the contig (first < second < ... );
   * ``use`` is 0 or 1;
   * ``chrom`` and ``breakpoint_id`` are non-empty;

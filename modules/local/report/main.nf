@@ -1,6 +1,5 @@
 /*
- * Publish a static README.md to the results root, explaining the output layout. Runs once per run
- * (regardless of which lines are enabled) so every results directory is self-documenting.
+ * Write README.md in the results directory: the output layout, the pipeline version and the code revision.
  */
 process PUBLISH_README {
     tag 'results_readme'
@@ -12,12 +11,20 @@ process PUBLISH_README {
 
     input:
     path template, stageAs: 'results_README.md'
+    val version
+    val revision
 
     output:
     path 'README.md'
 
     script:
+    def code = revision ? " (code: `${revision}`)" : ''
     """
-    cp -L results_README.md README.md
+    # the version goes straight under the title
+    {
+        head -n 1 results_README.md
+        printf '\\n%s\\n' '**Made with plasmowgscnv ${version}**${code}'
+        tail -n +2 results_README.md
+    } > README.md
     """
 }

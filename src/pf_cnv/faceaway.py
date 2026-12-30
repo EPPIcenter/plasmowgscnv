@@ -1,26 +1,23 @@
 """Breakpoint read-pair evidence (faceaway + same-direction).
 
-Generalised port of MalariaGEN's ``create_breakpoint_read_counts_file_20250128.py``. The
-numeric behaviour is preserved exactly (window arithmetic, orientation predicates, the
-``pos < mpos`` guard) so results match the reference, with three deliberate changes:
+Follows MalariaGEN's ``create_breakpoint_read_counts_file`` (window arithmetic, orientation
+predicates and the ``pos < mpos`` guard), with these differences:
 
-  1. Breakpoint columns are addressed by name, not positional ``.iloc[]``.
-  2. ``--min-mapq`` is exposed (default 0, matching MalariaGEN's ``mapping_quality > 0``).
-     Raising it to ~20 is what separated real junctions from the MAPQ~48 phi29 chimera in
-     this project; kept configurable so the default reproduces MalariaGEN.
-  3. An optional ``--mate-landing`` diagnostic histograms where the mates of the reads in the
-     start window actually map. A real tandem junction sends them to a tight cluster just
-     inside the second breakpoint; a chimera scatters them elsewhere. This is what caught the
-     phantom 372 kb / 442 kb CRT "breakpoint".
+  1. Breakpoint columns are addressed by name, not by position.
+  2. ``--min-mapq`` is configurable. The default of 0 matches MalariaGEN's
+     ``mapping_quality > 0``; about 20 helps separate real junctions from amplification chimeras.
+  3. The mate must map to the same chromosome, not just to matching positions.
+  4. ``--mate-landing`` optionally writes a histogram of where the mates of the reads in the start
+     window map. A real tandem junction sends them to a tight cluster just inside the second
+     breakpoint; a chimera scatters them.
 
 Two evidence types:
 
 * tandem (everted / faceaway): for an ``A---B`` tandem duplication, a read just right of the
   first breakpoint (reverse strand) pairs with a mate just left of the second breakpoint
-  (forward strand), the pair pointing away from each other -> "faceaway".
-* DTD (same-direction): a dup-triplication-inverted-dup has an inverted middle segment, so
-  the diagnostic pairs map in the *same* direction (both forward or both reverse) rather than
-  everted. CRT has no DTD breakpoints; MDR1 and GCH1 do.
+  (forward strand), the pair pointing away from each other.
+* DTD (same-direction): a dup-triplication-inverted-dup has an inverted middle segment, so the
+  diagnostic pairs map in the same direction (both forward or both reverse).
 """
 
 from __future__ import annotations
@@ -58,11 +55,10 @@ def calc_proportion_faceaway(
     end_region: tuple[int, int],
     min_mapq: int = 0,
 ) -> tuple[float, int, int]:
-    """Everted-pair proportion in ``start_region`` whose mate lands in ``end_region``.
+    """Proportion of reads in ``start_region`` in an everted pair whose mate lands in ``end_region``.
 
     ``start_region`` sits just right of the first breakpoint; ``end_region`` just left of the
-    second. Predicate is MalariaGEN's exactly (with ``min_mapq`` parameterising the loose
-    ``> 0`` guard).
+    second, on the same chromosome. A read counts only if its MAPQ is greater than ``min_mapq``.
     """
     num_faceaway = 0
     num_reads = 0
@@ -72,10 +68,11 @@ def calc_proportion_faceaway(
             x.is_paired
             and x.is_reverse
             and (not x.mate_is_reverse)
+            and x.next_reference_id == x.reference_id
             and x.mpos >= end_region[0]
             and x.mpos <= end_region[1]
             and x.mapping_quality > min_mapq
-            and x.pos < x.mpos  # e.g. PfGCH1_promoter_dup_1 where the windows nearly touch
+            and x.pos < x.mpos  # needed when the windows nearly touch, as in PfGCH1_promoter_dup_1
         ):
             num_faceaway += 1
     proportion = num_faceaway / num_reads if num_reads > 0 else float(np.nan)
@@ -92,8 +89,8 @@ def calc_proportion_same_direction(
 ) -> tuple[float, int, int]:
     """Same-direction-pair proportion (inversion signature) in ``start_region``.
 
-    NB: MalariaGEN's same-direction counter did not apply a MAPQ guard; ``min_mapq`` defaults
-    to 0 so the default reproduces that, while allowing it to be tightened.
+    MalariaGEN's same-direction counter has no MAPQ guard. This one requires MAPQ greater than
+    ``min_mapq``, so even the default of 0 excludes MAPQ-0 reads from the numerator.
     """
     num_same = 0
     num_reads = 0
@@ -101,7 +98,8 @@ def calc_proportion_same_direction(
         num_reads += 1
         if x.mapping_quality <= min_mapq:
             continue
-        in_end = end_region[0] <= x.mpos <= end_region[1]
+        in_end = (x.next_reference_id == x.reference_id
+                  and end_region[0] <= x.mpos <= end_region[1])
         if direction == "forward":
             if x.is_paired and (not x.is_reverse) and (not x.mate_is_reverse) and in_end:
                 num_same += 1
@@ -123,8 +121,8 @@ def mate_landing(
 ) -> Counter:
     """Histogram where the mates of everted reads in ``start_region`` actually map.
 
-    Keys are ``(mate_chrom, binned_mate_pos)``; values are counts. A real junction
-    concentrates the mass in one bin near the second breakpoint; a chimera smears it.
+    Keys are ``(mate_chrom, binned_mate_pos)``; values are counts. A real junction concentrates
+    the counts in one bin near the second breakpoint; a chimera spreads them.
     """
     hist: Counter = Counter()
     for x in samfile.fetch(chrom, start_region[0], start_region[1]):
@@ -255,8 +253,7 @@ def write_tsv(sample: str, evidence: list[Evidence], out_fn: str | Path) -> None
                         e.breakpoint_id,
                         e.target_gene,
                         e.chrom,
-                        # regions derive from the 1-based breakpoint asset; the report is
-                        # 0-based half-open like every other output (pf_cnv.coords).
+                        # breakpoint asset is 1-based; the report is 0-based half-open
                         *interval0(*e.start_region),
                         *interval0(*e.end_region),
                         e.n_evidence,
@@ -337,8 +334,8 @@ def main(argv: list[str] | None = None) -> int:
         "--min-mapq",
         type=int,
         default=0,
-        help="minimum MAPQ (default 0 == MalariaGEN's 'mapping_quality > 0'; "
-        "~20 separates real junctions from phi29 chimeras)",
+        help="count reads with MAPQ greater than this (default 0, as MalariaGEN); "
+        "about 20 helps separate real junctions from amplification chimeras",
     )
     p.add_argument("--out", required=True, help="output TSV path")
     p.add_argument(

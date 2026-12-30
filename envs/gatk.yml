@@ -1,31 +1,18 @@
-# GATK 4.5.0.0 environment for the gCNV steps (DetermineGermlineContigPloidy,
-# GermlineCNVCaller, PostprocessGermlineCNVCalls, PreprocessIntervals, AnnotateIntervals,
-# CollectReadCounts, IntervalListTools, FilterIntervals).
+# GATK command line only. This is enough for the read-count and interval steps, but not for the two gCNV
+# model steps, which need the `gcnvkernel` Python package. That ships inside GATK and is not on conda or
+# PyPI, so they fail with "No module named 'gcnvkernel'". For those, either:
 #
-# NOTE: this env installs ONLY the gatk4 CLI. That is enough for the non-gCNV GATK tools
-# (CollectReadCounts, PreprocessIntervals, AnnotateIntervals, FilterIntervals, ...) but NOT
-# for the gCNV steps (DetermineGermlineContigPloidy, GermlineCNVCaller): those import the
-# `gcnvkernel` Python package, which is not on conda/PyPI — it ships inside GATK as
-# gatkPythonPackageArchive.zip and must be layered on with a pinned Theano/PyMC/Python-3.6
-# stack. Building from THIS yml alone and running gCNV fails mid-run with:
-#     ModuleNotFoundError: No module named 'gcnvkernel'
-#
-# Two ways to get working gCNV:
-#   1. Container (reproducible): broadinstitute/gatk:4.5.0.0 has gcnvkernel baked in — use a
-#      container profile (see conf/profiles.config, docs/RUNNING_ON_SERVER.md §3).
-#   2. Conda-only (container-free fallback): build a dedicated gcnv env once and point the
-#      pipeline at it, keeping conda for everything else:
+#   1. use a container profile: broadinstitute/gatk:4.5.0.0 includes it (docs/RUNNING_ON_SERVER.md), or
+#   2. build a complete environment once and point the pipeline at it:
 #          bash envs/build_gatk_gcnv_conda_env.sh
-#          nextflow run main.nf -profile conda,local --conda_gatk <printed-env-prefix> ...
+#          nextflow run main.nf -profile conda,local --conda_gatk <printed path> ...
 #
-# On Apple Silicon, gatk4 resolves via osx-64 (Rosetta) — build with CONDA_SUBDIR=osx-64 if a
-# native solve fails (gCNV/Theano is x86-only, so the container is strongly preferred on arm64).
+# gCNV is x86 only, so on Apple Silicon use the container.
 name: pf_cnv_gatk
 channels:
   - conda-forge
   - bioconda
 dependencies:
   - gatk4=4.5.0.0
-  # samtools: only used to reheader merged BAMs carrying >1 @RG SM value before CollectReadCounts
-  # (GATK rejects multi-SM BAMs). The broadinstitute/gatk container already bundles samtools.
+  # samtools: rewrites the header of merged BAMs with more than one sample name, which GATK rejects
   - samtools>=1.13

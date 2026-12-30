@@ -1,47 +1,22 @@
 #!/usr/bin/env python
-"""Cohort stage for sub-kilobase duplications: build the null from likely NEGATIVES, then require
-both signals to agree -- with an explicit fallback for when carriers are the majority.
+"""Cohort stage for sub-kilobase duplications: score each sample against likely-neutral samples.
 
-THE PROBLEM THIS IS SHAPED AROUND. The GCH1 promoter duplication runs to ~97% in Malawi and 52-74%
-in the PT studies measured here. At that prevalence a cohort-median null IS the duplicated state,
-and a normalised caller reports nothing. Measured on covscan at CRT: with no neutral list, carrier z
-falls 5.29 -> 1.15 and confident recall 0.67 -> 0.15 as prevalence goes 10% -> 75%, while PRECISION
-RISES from 0.88 to 1.00 because there are fewer negatives left to get wrong. Precision alone hides
-this failure completely.
+Where carriers are the majority, a cohort-median null is itself the duplicated state and nothing
+stands out against it. The null is therefore built as follows:
 
-THE THREE-WAY DESIGN, and what each part is for.
+  1. Seed. `microdup.py` gives every sample a verdict from its own reads. The samples it calls
+     `likely_neutral` form the null, so prevalence does not bias which samples are used.
+  2. Per cluster. Coverage bias comes from library prep, and the single-copy level can differ between
+     coverage clusters by more than the event, so each cluster has its own null.
+  3. Fallback. When there are too few neutrals, or so few relative to the group that they are likely
+     to be mislabelled carriers, the baseline is the lowest mode of the group's ratio distribution
+     (see `lowest_mode`). At very high prevalence that mode can itself be the duplicated state, so
+     these rows carry `baseline_copies_uncertain` and junction reads decide the call. A group too
+     small for a mode estimate uses whatever neutrals it has.
 
-  1. SEED. `microdup.py` already gave every sample a null-free verdict from its own reads (edge
-     steps and junction-spanning reads). The samples it calls `likely_neutral` become the null.
-     Nothing about that seeding depends on the cohort, so prevalence cannot poison it.
-
-  2. NULL, PER CLUSTER. Coverage bias is a property of library prep, so the null is built inside
-     whole-genome clusters and never across them. That is not a nicety: pooling clusters inflated
-     both the apparent noise and z everywhere it was measured, and at CRT the single-copy level
-     itself varies 2.8x BETWEEN clusters (0.482 / 1.344 / 0.760), so one cohort-wide baseline would
-     be wrong by more than the effect being measured.
-
-  3. FALLBACK, when the neutrals run out. Two ways that happens: too few likely-neutral samples to
-     form a stable null, or prevalence so high that the surviving "neutrals" are mostly mislabelled
-     carriers. Then the caller stops trusting the neutral set and estimates the baseline as the
-     LOWEST MODE of the cohort's own ratio distribution -- see `lowest_mode`. Crucially it then
-     reports `baseline_copies_uncertain`, because above ~90% prevalence the lowest mode genuinely IS
-     the 2-copy state and nothing in the depth data distinguishes that case. Measured: the mode
-     estimator lands within 15% of truth in 87% of draws at 75% prevalence but reads 31% HIGH at
-     90-100%. In that regime the junction-read count is the only signal that still means what it
-     says, so it becomes the arbiter.
-
-A FINAL CALL NEEDS BOTH the per-sample signal and the cohort z. Either alone was measured to be the
-weaker half: the per-sample screen has no sense of what is normal for the locus, and the cohort z is
-exactly what prevalence attacks.
-
-AND THE TWO HALVES ARE NOT INTERCHANGEABLE. The per-sample signal alone downgrades to
-`dup_tentative`; the cohort z alone downgrades to `ambiguous` and can NEVER reach a dup call. That
-asymmetry is measured, not stylistic: on the global 602 cohort a z-only rule promoted 10 samples
-with no junction read and no depth step, and it is the exact channel a whole-gene amplification uses
-to masquerade as a promoter duplication (its breakpoints fall outside both step windows but inside
-the flank, so the steps cancel while the ratio doubles). Depth says "something here is elevated",
-which is worth reporting; it does not say "this sub-kb unit is duplicated".
+With a neutral null, `dup` needs both the per-sample signal and the cohort z. The per-sample signal
+alone gives `dup_tentative`. Depth alone gives `ambiguous`: a whole-gene amplification also raises
+the ratio, so depth does not show that this unit is duplicated.
 """
 
 from __future__ import annotations
@@ -91,19 +66,15 @@ def read_sample_tables(specs: list[str]) -> list[dict]:
 
 
 def lowest_mode(values, bw: float = 0.18, min_frac: float = 0.35) -> float | None:
-    """Lowest local maximum of a KDE on the LOG ratio -- the single-copy level when carriers are
-    the majority.
+    """Lowest local maximum of a KDE on the log ratio: the single-copy level when carriers are the
+    majority. None when there are fewer than 20 usable values or scipy is missing.
 
-    Copy states are multiplicative in this statistic, so the baseline is the lowest mode and finding
-    it needs no truth and no reference set. The two constants are measured, not guessed, and neither
-    is free:
+    Copy states are multiplicative in this statistic, so the baseline is the lowest mode.
 
-      * `bw` 0.18 beats 0.12 and 0.08 at every noisy locus tested (plasmepsin within-15% hit rate
-        0.93 / 0.59 / 0.33) and costs nothing at the quiet ones.
-      * `min_frac` 0.35 is the ONLY value that holds both ends. Below it a junk low-side shoulder
-        wins (CRT scored 0.00 at 0.03); above it the single-copy mode is discarded exactly when it
-        is a minority, which is the case this fallback exists for -- MDR1 at 75% prevalence scores
-        1.00 / 0.98 / 0.12 / 0.00 at min_frac 0.20 / 0.35 / 0.50 / 0.65. Do not raise it.
+      * `bw` is the KDE bandwidth. Narrower values split noisy distributions into spurious modes.
+      * `min_frac` is the height a peak needs relative to the tallest one. Lower values accept a
+        low-side noise shoulder; higher values discard the single-copy mode when it is a minority,
+        which is the case this fallback exists for.
     """
     try:
         from scipy.signal import argrelextrema
@@ -123,12 +94,9 @@ def lowest_mode(values, bw: float = 0.18, min_frac: float = 0.35) -> float | Non
 
 
 def _mad(xs, floor_frac: float = 0.05) -> float:
-    """Robust spread, FLOORED rather than allowed to reach zero.
+    """Robust spread, floored at `floor_frac` of the median.
 
-    A degenerate spread must not silently disable calling. covscan learned the same lesson: where
-    the reference samples happen to agree exactly, a zero MAD makes every z infinite or undefined
-    and the locus goes quiet with no error. Flooring at a fraction of the level keeps z finite and
-    conservative instead.
+    If the reference samples agree exactly, a zero MAD would make z undefined and disable calling.
     """
     if not xs:
         return 0.0
@@ -156,12 +124,9 @@ def score_group(rows: list[dict], *, min_neutrals: int, high_prev: float,
             near = [r["ratio"] for r in usable if 0.7 * baseline <= r["ratio"] <= 1.3 * baseline]
             spread = _mad(near) if len(near) >= 5 else None
         elif neutrals:
-            # SMALL-COHORT RESCUE. A group can be too small for the mode estimator (it needs ~20
-            # samples) while still holding perfectly good neutrals -- seen on a real 15-sample
-            # cluster with 12 neutrals, which fell through to NO baseline at all and left every
-            # call resting on junction reads alone. A handful of neutrals beats nothing, so use
-            # them and say so; `baseline_copies_uncertain` stays FALSE because these ARE
-            # per-sample-verified negatives, unlike a lowest-mode guess.
+            # The group is too small for the mode estimator (which needs 20 samples) but has some
+            # neutrals. These are verified per sample, unlike a lowest-mode guess, so
+            # `baseline_copies_uncertain` stays False.
             vals = [r["ratio"] for r in neutrals]
             baseline, spread, source = st.median(vals), _mad(vals), FALLBACK_FEW_NEUTRALS
 
@@ -186,9 +151,12 @@ def score_group(rows: list[dict], *, min_neutrals: int, high_prev: float,
         if r["likely_call"] == "unusable":
             r["final_call"], r["call_reason"] = "no_call", r["reason"]
         elif source == FALLBACK_MODE:
-            # The baseline may itself be a duplicated state, so depth alone cannot settle it and the
-            # junction reads become the arbiter.
-            if junc and (z_ok or per_sample_ok):
+            # The baseline may itself be a duplicated state, so the junction reads decide.
+            # Junction reads too few for the clipped reads at the edges are not evidence, so those
+            # samples stay ambiguous here as they do against a neutral baseline.
+            if r["likely_call"] == "ambiguous" and junc:
+                r["final_call"], r["call_reason"] = "ambiguous", r["reason"]
+            elif junc and (z_ok or per_sample_ok):
                 r["final_call"], r["call_reason"] = "dup", "junction + elevated over lowest mode"
             elif junc:
                 r["final_call"], r["call_reason"] = "dup_tentative", "junction only, baseline uncertain"
@@ -201,18 +169,8 @@ def score_group(rows: list[dict], *, min_neutrals: int, high_prev: float,
         elif per_sample_ok:
             r["final_call"], r["call_reason"] = "dup_tentative", "per-sample only"
         elif z_ok:
-            # DEPTH ALONE IS NOT A DUP CALL. This used to read `dup_tentative` ("cohort z only"),
-            # and on the global 602 cohort that promoted 10 samples with ZERO junction reads and no
-            # depth step at all (median copy_ratio 2.95, z 5.49) -- the route by which a WHOLE-GENE
-            # GCH1 amplicon becomes a promoter call. The geometry is unavoidable: amplicons
-            # PfGCH1_dup_1/8/9 cover this unit AND both step windows while the flank windows sit
-            # OUTSIDE them, so the steps cancel to ~1.0 while the ratio genuinely doubles. Measured
-            # consequence: Pf8 gene-dup carriers were promoter-called at 18.6% vs 10.9% of
-            # gene-negatives in the tentative tier, while the CONFIDENT tier was already flat
-            # (1/43 vs 12/466, OR 0.90). So the leak was entirely here.
-            # `ambiguous` is the honest state and it matches what the FALLBACK_MODE branch above
-            # already does with the same evidence. The module's contract has always been that a
-            # call needs BOTH signals; this makes the neutral path obey it.
+            # Depth alone is not a dup call. A whole-gene amplicon that covers this unit and both
+            # step windows, but not the flank windows, cancels the steps while doubling the ratio.
             r["final_call"], r["call_reason"] = "ambiguous", (
                 "cohort z with a partial per-sample signal, no junction"
                 if r["likely_call"] == "ambiguous" else
@@ -230,8 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--per-sample", nargs="+", required=True,
                    help="microdup.py outputs: dir, glob or files")
     p.add_argument("--cohort-manifest",
-                   help="cluster assignment. STRONGLY recommended: the null is built per cluster "
-                        "because the single-copy level varies between them by more than the effect.")
+                   help="TSV with sample and cohort columns giving the cluster assignment. "
+                        "Recommended: the single-copy level can differ between clusters by more "
+                        "than the event")
     p.add_argument("--out", required=True)
     p.add_argument("--min-neutrals", type=int, default=15,
                    help="below this the neutral null is abandoned for the lowest-mode fallback")

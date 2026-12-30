@@ -1,25 +1,11 @@
 /*
- * Delly structural-variant discovery (OPTIONAL secondary line), restricted to Core.
+ * Structural variants with Delly: an optional report that no call depends on. See docs/DELLY.md.
  *
- * Guardrails baked in (see docs/DELLY.md + src/pf_cnv/delly.py):
- *   - runs only over Core (the non-Core regions are handed to `delly -x`), where the coverage
- *     and het lines already operate, so subtelomere/hypervariable sWGA chimeras are skipped;
- *   - foregrounds translocations (BND), which survive sWGA better than intra-chromosomal
- *     DUP/INV chimeras;
- *   - never trusted on its own -- the summary emits a per-sample sWGA-artifact flag so a user
- *     can ignore Delly for degraded (e.g. known-sWGA) samples.
- *
- * Flow: DELLY_EXCLUDE (once) -> DELLY_CALL (per sample) -> DELLY_SUMMARY (per sample)
- *       -> DELLY_COLLATE (cohort).
+ * Searches the core genome only, and flags samples with the many false inversions typical of sWGA.
  */
 
-// Build a Delly-local reference carrying EVERY interchangeable mitochondrion name, so a cohort
-// spanning both reference eras (Pf_M76611 vs Pf3D7_MIT_v3 -- same 5967 bp sequence) runs in one
-// pass without the user prepping a reference. Only the missing alias(es) are appended (sequence
-// copied from whichever mito name is already present); the duplicate contig is excluded from
-// calling anyway (delly_exclude_contigs), so it is inert -- it exists only to pass Delly's
-// "BAM @SQ contig must be present in the reference" check. Runs ONCE; used for the Delly step ONLY
-// (the rest of the pipeline keeps --genome_fnp). Toggle with delly_auto_dual_mito.
+// Delly stops if a BAM has a contig that the reference lacks, and the mitochondrion has two names in use.
+// Build a copy of the reference with both names, for Delly only. The mitochondrion is not searched.
 process DELLY_REF {
     tag 'delly_ref'
     label 'process_single'
@@ -36,7 +22,6 @@ process DELLY_REF {
     def aliases = (params.delly_mito_aliases ?: []).join(' ')
     """
     cp ${ref} delly_ref.fasta
-    # source the mito sequence from whichever alias is already present in the reference
     src=""
     for n in ${aliases}; do
         if cut -f1 ${fai} | grep -qx "\$n"; then src="\$n"; break; fi
@@ -55,9 +40,7 @@ process DELLY_REF {
     """
 }
 
-// Build the `delly -x` exclude BED: everything that is NOT Core, restricted to the organism
-// contigs. Same builder the gCNV core-mask uses (src/pf_cnv/exclude.py), cut to the 3 columns
-// Delly's region parser expects.
+// BED of regions Delly should skip: everything outside the core genome.
 process DELLY_EXCLUDE {
     tag 'delly_exclude'
     label 'process_single'
@@ -73,8 +56,7 @@ process DELLY_EXCLUDE {
 
     script:
     def contigs = params.target_contigs.join(',')
-    // Circular organelles (mito/apicoplast) excluded ENTIRELY -- Delly's linear breakpoint model
-    // cannot handle circular topology (origin-spanning reads mimic translocations/inversions).
+    // Skip the circular genomes completely: reads that cross the start look like rearrangements.
     def excl = params.delly_exclude_contigs ?: []
     def excl_arg = excl ? "--exclude-whole ${excl.join(',')} --fai ${fai}" : ''
     """
@@ -96,14 +78,8 @@ process DELLY_CALL {
     path exclude
 
     output:
-    // Native Delly BCF. The BCF->VCF.gz conversion is deferred to DELLY_SUMMARY, which runs in the
-    // pf_cnv container -- the delly biocontainer ships delly ONLY (no bcftools), so converting here
-    // fails under -profile docker even though it works under conda (envs/delly.yml bundles bcftools).
-    //
-    // OPTIONAL because a timed-out sample produces no BCF (see the script). It then drops out of
-    // DELLY_SUMMARY -- correctly, there is nothing to summarize -- but it is NOT lost: the status
-    // TSV below is emitted for EVERY sample and collated into delly_status.tsv, so a timeout is
-    // reported as an explicit no-call rather than a sample that silently vanishes from the report.
+    // BCF, because the Delly container has no bcftools to convert it. Optional, because a sample that times
+    // out has none; the status table still lists it.
     tuple val(sample_id), path("${sample_id}.delly.bcf"), emit: bcf, optional: true
     path "${sample_id}.delly_status.tsv", emit: status
 
@@ -111,25 +87,11 @@ process DELLY_CALL {
     def extra_args = task.ext.args ? task.ext.args : ''
     """
     export OMP_NUM_THREADS=${task.cpus}
-    # Every sample writes a status row, success or not -- this is what makes a timeout REPORTABLE.
     printf 'sample\tdelly_status\tnote\n' > ${sample_id}.delly_status.tsv
-    # Delly requires every BAM @SQ contig to be present in --genome_fnp (same rule as GATK gCNV) and
-    # exits non-zero otherwise; the `-x` exclude does NOT relax that check. FAIL LOUDLY on any Delly
-    # error rather than masking it as a silently-empty result -- with an actionable hint for the
-    # common mixed-reference (mitochondrion rename) case. A BAM that simply has no SVs still exits 0
-    # with a header-only BCF (contig lines present), handled by the normal path below.
+    # Any other Delly error stops the task, with a hint if a contig is missing from the reference.
     #
-    # TIMEOUT. Delly's split-read/discordant-pair clustering is ~O(anomalous pairs), and sWGA/phi29
-    # libraries carry MILLIONS of discordant pairs: measured samples ran 3+ HOURS without finishing
-    # while even "normal" sWGA took 27-45 min. Un-bounded, one such sample jams an entire run. So it
-    # is bounded, and exceeding the bound is reported as a no-call rather than a failure -- delly is
-    # optional and standalone, and its signal on these libraries is swamped by chimeras anyway.
-    # `timeout` is coreutils on the conda path and BUSYBOX in the delly biocontainer, and the two
-    # report a timeout DIFFERENTLY: GNU exits 124, busybox exits 143 (128+SIGTERM) -- verified in
-    # quay.io/biocontainers/delly:1.2.6. Accepting only 124 would turn every containerised timeout
-    # into a hard run failure, i.e. exactly the jam this bound exists to prevent. A stray SIGTERM
-    # from elsewhere also lands on 143 and would be reported as a timeout; that trade is deliberate
-    # and safe, since both mean "delly did not finish and produced no call here".
+    # Time limit: sWGA libraries can have millions of odd read pairs, and Delly may take many hours on them.
+    # GNU `timeout` exits with 124 and the busybox version in the Delly container with 143, so accept both.
     TO=""
     if command -v timeout >/dev/null 2>&1; then
         TO="timeout ${params.delly_timeout}"
@@ -147,12 +109,8 @@ process DELLY_CALL {
         cat delly_call.err >&2
         exit 0
     fi
-    # A sample Delly cannot ESTIMATE A LIBRARY for is a property of that sample's data, not a run
-    # error: delly needs enough properly-paired reads to fit an insert-size distribution, and a
-    # shallow or badly-paired library never will. It fails DETERMINISTICALLY, so the `retry`
-    # errorStrategy just burns attempts before killing the run -- which is how one such sample took
-    # down a 2204-sample cohort at 99.5% complete, 7.5 h in. Report it the same way a timeout is
-    # reported: an explicit per-sample no-call that survives into delly_status.tsv, exit 0.
+    # Delly needs enough proper pairs to estimate the insert size. A sample without them fails every time,
+    # so report it as not called rather than retrying.
     if [ "\$rc" -ne 0 ] && grep -q 'not enough data to estimate library parameters' delly_call.err; then
         rm -f ${sample_id}.delly.bcf
         printf '%s\tno_call_insufficient_data\tdelly could not estimate insert-size parameters for this library (too few properly-paired reads); no SV call was made. This is a property of the sample, not a run error -- delly is optional and standalone, so the sample is simply absent from the delly report.\n' \\
@@ -194,8 +152,7 @@ process DELLY_SUMMARY {
     script:
     def extra_args = task.ext.args ? task.ext.args : ''
     """
-    # Convert Delly's native BCF to bgzipped+indexed VCF here (pf_cnv container HAS bcftools; the
-    # delly container does not -- see DELLY_CALL). The .vcf.gz is published as the delly SV record.
+    # this container has bcftools; the Delly one does not
     bcftools view -Oz -o ${sample_id}.delly.vcf.gz ${bcf}
     bcftools index -t ${sample_id}.delly.vcf.gz
 
@@ -228,12 +185,7 @@ process DELLY_COLLATE {
     path 'delly_recurrent.tsv', emit: recurrent
 
     script:
-    // OPTIONAL coverage-uniformity label (covscan_coverage_class.tsv). Delly's signal degrades on
-    // an uneven library: the inverted-chimera flood swamps intra-chromosomal DUP/INV, while
-    // inter-chromosomal BND survive because a single local chimera cannot produce one. So
-    // swga_like samples are scoped to translocations only. sWGA is the usual cause of that
-    // phenotype but not the only one, which is why the label names the coverage, not the protocol.
-    // Without a label each sample is scoped by this line's own INV-flood flag alone.
+    // Optional coverage label. In samples with sWGA-like coverage, only translocations are reported.
     def prep = prep_manifest.name != 'NO_PREP.txt' ? "--prep-manifest ${prep_manifest}" : ''
     def extra_args = task.ext.args ? task.ext.args : ''
     """

@@ -1,4 +1,4 @@
-"""bpcheck must catch the PfMDR1_dup_5 transposition class and pass clean files."""
+"""bpcheck must catch transposed breakpoint coordinates and pass clean files."""
 
 import textwrap
 
@@ -19,7 +19,7 @@ def _write(tmp_path, rows):
 
 
 def test_detects_transposition(tmp_path):
-    # second_breakpoint_end (865428) < second_breakpoint_start (965409): the real typo
+    # second_breakpoint_end (865428) < second_breakpoint_start (965409)
     row = "Pf3D7_05_v3\t953961\t953982\t965409\t865428\tg1\tg2\tname\tPfMDR1_dup_5\tMDR1\t1\t"
     problems = bpcheck.check(_write(tmp_path, [row]), None)
     assert any("PfMDR1_dup_5" in m and "865428" in m for m in problems)

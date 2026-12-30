@@ -7,15 +7,15 @@ pairs and heterozygosity.
 
 ## Quick start (Docker)
 
-You need [Nextflow](https://www.nextflow.io/) ≥ 24.04.2, Java 17+ and Docker.
+You need [Nextflow](https://www.nextflow.io/) ≥ 25.04, Java 17+ and Docker.
 
 ```bash
 # 1. get the code
-git clone git@github.com:EPPIcenter/plasmowgscnv.git
+git clone https://github.com/EPPIcenter/plasmowgscnv.git
 cd plasmowgscnv
 
 # 2. get the images: build ours, pull the pinned GATK
-docker build -f docker/pf_cnv.Dockerfile -t plasmowgscnv:0.1.0 .
+bash docker/build.sh
 docker pull --platform linux/amd64 broadinstitute/gatk:4.5.0.0
 
 # 3. run
@@ -31,17 +31,24 @@ processed. `results/README.md` explains every output file.
 
 ## Documentation
 
+Also online at [eppicenter.github.io/plasmowgscnv](https://eppicenter.github.io/plasmowgscnv/).
+
 | | |
 |---|---|
-| [docs/README.md](docs/README.md) | how it works, inputs, how evidence becomes a call |
-| [docker/README.md](docker/README.md) | building, pinning and running the container images |
-| [docs/RUNNING_ON_SERVER.md](docs/RUNNING_ON_SERVER.md) | setting up a large run on a server |
-| [docs/RUN_MODES.md](docs/RUN_MODES.md) | options, gCNV modes, cohorts and common recipes |
-| [assets/results_README.md](assets/results_README.md) | output files and how to read them |
-| [docs/METHODS.md](docs/METHODS.md) | methods, thresholds and where they come from |
+| [How it works](docs/README.md) | the lines of evidence, inputs, how evidence becomes a call |
+| [Containers](docker/README.md) | building, pinning and running the container images |
+| [Running on a server](docs/RUNNING_ON_SERVER.md) | setting up a large run on a server |
+| [Run modes and options](docs/RUN_MODES.md) | options, gCNV modes, cohorts and common recipes |
+| [Results guide](assets/results_README.md) | output files and how to read them |
+| [Methods](docs/METHODS.md) | methods, thresholds and where they come from |
 
 All parameters and defaults are in [conf/params/pf_cnv.config](conf/params/pf_cnv.config). Gene
 coordinates and breakpoints are in [assets/](assets/).
 
 Partly ported from MalariaGEN's
 [Pf8 CNV-calling code](https://github.com/malariagen/malariagen-pf8-cnv-calling).
+
+## License
+
+[GPL-3.0](LICENSE). Code and tables adapted from MalariaGEN are under the MIT license; see
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

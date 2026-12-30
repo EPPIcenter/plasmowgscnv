@@ -1,27 +1,27 @@
 """Heterozygosity-block caller.
 
 In a monoclonal haploid, a contiguous block of ~0.5-VAF SNPs is a duplication of divergent
-copies. This signal is independent of coverage and of any SV caller, and is junction-agnostic
--- it finds novel duplication architectures that faceaway (fixed curated breakpoints) cannot.
+copies. This signal is independent of coverage and of any SV caller, and does not depend on where
+the junction is, so it can find duplication architectures that faceaway (fixed curated breakpoints)
+cannot.
 
 Design:
 
-* Trusted sites are OPTIONAL. If ``--trusted-sites`` is given (VCF or BED), VAF is computed only
+* Trusted sites are optional. If ``--trusted-sites`` is given (VCF or BED), VAF is computed only
   at those positions; otherwise biallelic SNPs are called de novo within the region.
-* Whether de novo or trusted, every candidate is passed through a STRAND-BIAS artifact filter.
-  A real het/CNV allele is strand-balanced; an Illumina sequence-specific error (SSE, Nakamura
-  2011) is strand-restricted and lands at exactly the 0.25/0.33 VAF a 3-4 copy locus would show,
-  so it must be excluded from VAF/CN estimation. See docs/strand_bias_artifact_exclusion.md.
+* Every candidate, de novo or trusted, passes through a strand-bias artifact filter. A real
+  het/CNV allele is strand-balanced; an Illumina sequence-specific error (SSE, Nakamura 2011) is
+  strand-restricted and can land at the 0.25/0.33 VAF a 3-4 copy locus would show. See
+  docs/strand_bias_artifact_exclusion.md.
 * A position blacklist (assets/het_artifact_blacklist.bed) hard-excludes tandem-repeat and
   paralogous-gene loci where mismapping pileups fake a divergent-copy het block.
 
-We report the median VAF of surviving het sites, but do NOT infer copy number from it. VAF->CN
-is only well-defined for the simplest architectures (median ~0.50 could be 2 copies, or 4 copies
-with one divergent, ...); with >2 copies or multiple distinct haplotypes the mapping is ambiguous
-and a single median is misleading. Downstream callers get the median VAF and decide.
+The median VAF of the block's het sites is reported, but copy number is not inferred from it: with
+more than 2 copies or multiple distinct haplotypes the VAF -> CN mapping is ambiguous (a median of
+~0.50 could be 2 copies, or 4 copies as two pairs).
 
 The het VAF window is symmetric about 0.5: a single ``vaf_low`` sets the window to
-[vaf_low, 1 - vaf_low], so it cannot be configured lopsided.
+[vaf_low, 1 - vaf_low].
 """
 
 from __future__ import annotations
@@ -55,13 +55,8 @@ def fisher_sb_phred(ref_fwd: int, alt_fwd: int, ref_rev: int, alt_rev: int) -> f
 def strand_odds_ratio(ref_fwd: int, alt_fwd: int, ref_rev: int, alt_rev: int) -> float:
     """GATK's StrandOddsRatio on the 2x2 ref/alt-by-strand table, with the +1 pseudocount.
 
-    Why this and not the Fisher Phred above: SOR is an **effect size** -- scale every count by
-    the same factor and it does not move -- whereas a Fisher p-value answers "am I sure there is
-    a skew", a question whose answer is always yes once depth is high enough. In sWGA the
-    per-site depth spans 20 to thousands WITHIN one sample, so a p-value threshold silently
-    becomes a different filter in every window. Measured on this project: a fixed mild skew
-    (per-strand VAF 0.40/0.25) scores Fisher Phred 4 at 50x and 290 at 5000x, crossing a
-    Phred-60 cut at ~1000x, while its SOR is flat.
+    SOR is an effect size, so unlike a Fisher p-value it does not grow with depth. sWGA depth varies
+    widely within one sample, and a p-value cutoff would be a different filter in every window.
     """
     rf, af = ref_fwd + 1, alt_fwd + 1
     rr, ar = ref_rev + 1, alt_rev + 1
@@ -95,10 +90,9 @@ def strand_bias_verdict(
     """Drop a site if the alt is strand-restricted (with adequate minor-strand depth to have
     detected it) or shows extreme strand bias.
 
-    Strand bias is tested as SOR (an effect size, ``sor_hard``, GATK's own cutoff of 3) rather
-    than as a Fisher p-value. ``sb_hard`` re-enables the old Phred arm if set, but it is off by
-    default: see :func:`strand_odds_ratio` for why a p-value cutoff is a depth-varying filter.
-    The Phred value is still computed and reported either way."""
+    Strand bias is tested as SOR (``sor_hard``; 3 is GATK's own cutoff). ``sb_hard`` adds a Fisher
+    Phred cutoff and is off by default: see :func:`strand_odds_ratio` for why. The Phred value is
+    computed and reported either way."""
     dpf, dpr = ref_fwd + alt_fwd, ref_rev + alt_rev
     vaf_f = alt_fwd / dpf if dpf else 0.0
     vaf_r = alt_rev / dpr if dpr else 0.0
@@ -123,10 +117,9 @@ def strand_bias_verdict(
 
 QC_TAGS = ("MQ", "MQBZ", "MQSBZ", "RPBZ", "SCBZ", "BQBZ", "MQ0F")
 
-#: threshold name -> (INFO tag(s) it reads, comparison). Mirrors plasgenomicsutils'
-#: `_bcftools_qc_expr` / `_BCFTOOLS_QC_NEEDS` so the two codebases ask the same questions of a
-#: bcftools callset. The *BZ tags are tested on abs(): they are documented "closer to 0 is
-#: better", and a read-position or mapping artifact leans either way.
+#: threshold name -> (INFO tag(s) it reads, comparison). Matches plasgenomicsutils'
+#: `_bcftools_qc_expr` / `_BCFTOOLS_QC_NEEDS`. The *BZ tags are tested on abs(): closer to 0 is
+#: better, and an artifact can lean either way.
 QC_RULES = {
     "min_mq":     (("MQ",),            "lt"),   # site RMS mapping quality
     "max_bias_z": (("MQBZ", "MQSBZ"),  "abs"),  # alt reads mismapped, or MQ skewed by strand
@@ -139,11 +132,9 @@ QC_RULES = {
 def qc_verdict(qc: dict, thresholds: dict) -> tuple[bool, list[str]]:
     """Drop verdict from the caller's own QC metrics. Returns (drop, reasons).
 
-    An absent tag never drops a site. That is deliberate and is the trap plasgenomicsutils'
-    call_variants documents: *"a comparison against a tag that is not there is simply false"*,
-    so a filter applied to a callset lacking the tag silently passes everything. The static
-    guard for that is in :func:`check_qc_available`; the runtime one is
-    :func:`unpopulated_qc_tags`.
+    An absent tag never drops a site, so a threshold on a tag the callset lacks would silently pass
+    everything. :func:`check_qc_available` guards against that before the run and
+    :func:`unpopulated_qc_tags` after it.
     """
     drop, reasons = False, []
     for name, (tags, how) in QC_RULES.items():
@@ -164,9 +155,9 @@ def qc_verdict(qc: dict, thresholds: dict) -> tuple[bool, list[str]]:
 def check_qc_available(thresholds: dict, use_call: bool) -> None:
     """Refuse to run a QC threshold whose tag the chain cannot produce.
 
-    `bcftools mpileup` alone writes only DP / I16 / QS / MQ0F to INFO -- MQ and every *BZ tag
-    appear only after `bcftools call`. Without this guard those thresholds would be set, match
-    nothing, and report a clean callset.
+    Of the tags used here, `bcftools mpileup` alone writes only MQ0F; MQ and every *BZ tag need
+    `bcftools call`. Without this guard those thresholds would match nothing and report a clean
+    callset.
     """
     if use_call:
         return
@@ -177,7 +168,7 @@ def check_qc_available(thresholds: dict, use_call: bool) -> None:
         raise SystemExit(
             "hetblock: --no-call was given, but these QC thresholds read INFO tags that only "
             f"`bcftools call` produces: {', '.join(need)}. Either drop the thresholds or keep "
-            "the call step (it is FASTER with --skip-indels, which hetblock uses by default).")
+            "the call step.")
 
 
 def unpopulated_qc_tags(sites: "list[Site]", thresholds: dict) -> list[str]:
@@ -197,9 +188,8 @@ Blacklist = "dict[str, tuple[list[int], list[int]]]"  # chrom -> (starts, ends),
 def load_blacklist(bed_fn: str | Path | None) -> Blacklist:
     """Load a BED of artifact regions -> per-chrom merged intervals for O(log n) membership.
 
-    Stored as {chrom: (starts, ends)} with parallel sorted lists (1-based inclusive), so a
-    whole-genome blacklist costs a few tens of thousands of intervals rather than a position set
-    with millions of entries. Membership: see ``in_blacklist``.
+    Stored as {chrom: (starts, ends)} with parallel sorted lists (1-based inclusive). Membership:
+    see ``in_blacklist``.
     """
     raw: dict[str, list[tuple[int, int]]] = {}
     if not bed_fn:
@@ -252,10 +242,8 @@ class Site:
     alt_fwd: int
     ref_rev: int
     alt_rev: int
-    # bcftools' own per-site QC metrics (MQ, MQBZ, MQSBZ, RPBZ, SCBZ, BQBZ, MQ0F). Only
-    # populated when the pileup is run through `bcftools call` -- mpileup alone writes none
-    # of them. Missing/"." stays None, and a None is never a reason to drop (mirroring
-    # bcftools' own `TAG!="."` guard: a comparison against an absent tag is simply false).
+    # bcftools' own per-site QC metrics (QC_TAGS). Only populated when the pileup is run through
+    # `bcftools call`. Missing/"." is None, which is never a reason to drop.
     qc: dict = field(default_factory=dict)
 
     @property
@@ -291,20 +279,15 @@ def iter_sites(
 ) -> "list[Site]":
     """Run mpileup[|call]|norm|query and yield biallelic-SNP candidates with strand depths.
 
-    ``use_call`` inserts ``bcftools call -m``, which is the ONLY way to obtain the per-site QC
-    metrics (MQ, RPBZ, SCBZ, MQBZ, MQSBZ, BQBZ) that :func:`qc_verdict` reads -- ``mpileup``
-    alone writes just DP / I16 / QS / MQ0F. ``skip_indels`` (``-I``) costs nothing because
-    indels are discarded below anyway, and it more than pays for the call step: measured on a
-    79 kb region, mpileup+call+`-I` ran in 0.46 s against 0.65 s for the old mpileup-only chain
-    (PfDd2) and 0.96 s against 1.56 s (FCR3-UCSF).
+    ``use_call`` inserts ``bcftools call -m``, the only way to obtain most of the per-site QC metrics
+    that :func:`qc_verdict` reads (see :func:`check_qc_available`). ``skip_indels`` (``-I``) loses
+    nothing, because indels are discarded below anyway, and it saves time.
     """
     bcf = _bcftools()
-    # --ignore-RG: pile the WHOLE bam up as ONE sample. A merged/multi-@RG-SM bam (e.g. two ENA runs
-    # of the same biological isolate) otherwise emits one FORMAT column PER sample, so the per-sample
-    # `[%ADF]`/`[%ADR]` iteration concatenates their "ref,alt" strings with no separator
-    # (e.g. "69,1" + "62,0" -> "69,162,0"); the downstream `.split(",")[:2]` then reads the second
-    # sample's ref-forward as a bogus alt depth, faking a ~0.5-VAF het at every covered site across
-    # the whole region. Treating the bam as a single sample restores the correct single "ref,alt".
+    # --ignore-RG: pile the whole BAM up as one sample. A BAM with several @RG SM values otherwise
+    # emits one FORMAT column per sample, and `[%ADF]`/`[%ADR]` concatenates their "ref,alt" strings
+    # with no separator ("69,1" + "62,0" -> "69,162,0"). The `.split(",")[:2]` below would then read
+    # a bogus alt depth and fake a het at every covered site.
     mpileup = [
         bcf, "mpileup", "--ignore-RG", "-B", "-d", str(max_depth), "-q", str(q), "-Q", str(Q),
         "-a", "FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/SP,FORMAT/DP",
@@ -316,8 +299,8 @@ def iter_sites(
         mpileup += ["-T", trusted_sites]
     mpileup += [bam, "-Ou"]
 
-    # --ploidy 2 so `call` can express a het; hetblock never reads GT, but a haploid model
-    # would collapse the very sites this tool exists to find.
+    # --ploidy 2 so `call` can express a het. hetblock never reads GT, but a haploid model would
+    # collapse the sites this tool looks for.
     call = [bcf, "call", "-m", "--ploidy", "2", "-Ou"]
     norm = [bcf, "norm", "-m-", "-f", ref, "-Ou"]
     view = [bcf, "view", "-e", 'ALT="."', "-Ou"]
@@ -367,7 +350,7 @@ def iter_sites(
                 try:
                     qc[tag] = float(raw)
                 except ValueError:
-                    qc[tag] = None          # "." -- absent, never a reason to drop
+                    qc[tag] = None          # "."
         sites.append(Site(chrom, int(pos), ref_b, alt_b, rf, af, rr, ar, qc))
     return sites
 
@@ -379,7 +362,7 @@ def iter_sites(
 class HetSite:
     site: Site
     verdict: SBVerdict
-    status: str  # "het" | "artifact" | "blacklist"
+    status: str  # "het" | "artifact" | "lowqc" | "blacklist"
     reason: str
 
 
@@ -399,9 +382,8 @@ def classify_sites(
 ) -> list[HetSite]:
     """Return het-looking candidates, labelled het / artifact / lowqc / blacklist.
 
-    ``lowqc`` is tested AFTER the strand-bias arm on purpose, so its count is the INCREMENTAL
-    number of sites the caller's own QC metrics remove beyond the rules already in place --
-    which is the number worth knowing when deciding whether they earn their keep."""
+    ``lowqc`` is tested after the strand-bias arm, so its count is the number of sites the caller's
+    own QC metrics remove beyond that arm."""
     out: list[HetSite] = []
     for s in sites:
         # only het-looking sites are candidates
@@ -434,25 +416,15 @@ def _bridge_runs(
     bridge_min_sites: int,
     bridge_min_len: int,
 ) -> list[tuple[int, int, int]]:
-    """ANCHORED bridging: join two runs across a gap wider than ``max_gap`` only when BOTH sides are
+    """Anchored bridging: join two runs across a gap wider than ``max_gap`` only when both sides are
     substantial blocks in their own right.
 
-    A plain ``max_gap`` is a single knob doing two incompatible jobs. Raise it and isolated het calls
-    scattered across the window chain into one meaningless block; leave it low and a genuinely
-    divergent duplication shatters. The two divergent loci this pipeline has actually handled BOTH
-    fracture at 4 kb: the Uganda CRT amplicon (two blocks split by 4-13 kb of identity) and the
-    chr11 13-11++ segment, whose divergent sites span the full 70 kb but with internal gaps of
-    7.7-14.5 kb in the strongest carriers (measured on the eLife 2024 Pattern-1 haplotype set:
-    n=19-61 divergent microhap targets shattering into 5-8 runs at 4 kb).
+    Raising ``max_gap`` instead would chain isolated het calls scattered across the window into one
+    meaningless block. A stretch of identity between two dense blocks is expected in a duplication
+    whose copies share sequence there, whereas a lone het site far from anything is likely an artifact.
 
-    The asymmetry is the point: a stretch of identity between two dense blocks is EXPECTED under
-    duplication-then-recombination (the copies agree where the parents agreed), whereas a lone het
-    site 15 kb from anything is a mapping artifact or a stray. So an anchor must clear
-    ``bridge_min_sites`` (and ``bridge_min_len``); non-anchor runs are never a bridge END, though
-    they ARE absorbed when they sit between two anchors that bridge over them.
-
-    Distinct from the AF/informativeness-weighted joining that was considered and dropped: this
-    needs no population allele-frequency panel, only the block sizes already computed.
+    An anchor must have at least ``bridge_min_sites`` sites and span ``bridge_min_len`` bp. Other runs
+    never end a bridge, but they are absorbed when they sit between two anchors that are joined.
     """
     def is_anchor(r: tuple[int, int, int]) -> bool:
         return r[2] >= bridge_min_sites and (r[1] - r[0] + 1) >= bridge_min_len
@@ -467,7 +439,7 @@ def _bridge_runs(
             continue
         j = i
         while True:
-            # the next ANCHOR to the right (skipping small runs, which cannot terminate a bridge)
+            # the next anchor to the right (smaller runs cannot terminate a bridge)
             k = next((m for m in range(j + 1, len(runs)) if is_anchor(runs[m])), None)
             if k is None or runs[k][0] - cur[1] > bridge_gap:
                 break
@@ -490,15 +462,11 @@ def find_blocks(
 ) -> list[tuple[int, int, int]]:
     """Every maximal run of positions with internal gaps <= max_gap, in coordinate order.
 
-    A duplication can carry more than one divergence block -- two divergent stretches separated by a
-    span where the copies are identical (on the Uganda CRT amplicon: a gene-proximal block and a
-    distal one, separated by 4-13 kb of identity). Reporting only the longest run would drop the
-    other, which is how a gene-spanning block gets lost behind a denser one further along the window.
-    ``find_block`` remains the single-best pick used for the primary/summary fields.
+    A duplication can carry more than one divergence block: divergent stretches separated by a span
+    where the copies are identical. ``find_block`` picks the single best one.
 
-    With ``bridge_gap > max_gap`` the runs are then joined by ``_bridge_runs`` -- anchored bridging,
-    which merges across the wider gap only between two substantial blocks. Default 0 = off, so the
-    behaviour is unchanged unless asked for.
+    With ``bridge_gap > max_gap`` the runs are then joined by ``_bridge_runs``, which merges across
+    the wider gap only between two substantial blocks. The default 0 disables this.
     """
     if not positions:
         return []
@@ -527,7 +495,7 @@ def find_block(
     bridge_min_sites: int = 5,
     bridge_min_len: int = 0,
 ) -> tuple[int, int, int] | None:
-    """Longest run of positions with internal gaps <= max_gap. Returns (start,end,n_sites)."""
+    """The run with the most sites (internal gaps <= max_gap). Returns (start,end,n_sites)."""
     runs = find_blocks(positions, max_gap, bridge_gap, bridge_min_sites, bridge_min_len)
     if not runs:
         return None
@@ -558,21 +526,19 @@ class HetResult:
     gene: str = ""               # call-region label (for integrate joins)
     monoclonal: str = "unknown"  # "True" | "False" | "unknown" (from Fws, see fws.py)
     fws: float | None = None
-    # why the block is NOT present ("" when present): no_block | short_block | few_sites |
-    # low_fold_enrich | polyclonal. polyclonal is assigned in main() once monoclonality is known.
+    # why the block is not present ("" when present): no_block | short_block | few_sites |
+    # low_fold_enrich | off_gene | polyclonal. polyclonal is assigned in main().
     reason: str = ""
-    # gene body bounds (1-based inclusive) for the covers_gene flag in the BED name. None when the
-    # caller did not supply them -> covers_gene=NA rather than a misleading FALSE.
+    # gene body bounds (1-based inclusive) for the gene fields in the BED name. None when the
+    # caller did not supply them.
     gene_start: int | None = None
     gene_end: int | None = None
-    # EVERY run clearing min_block_len / min_block_sites / min_fold_enrich, as (start, end, n_sites)
-    # in coordinate order -- a sample can carry several divergence blocks. block_start/block_end above
-    # are the PRIMARY block (the qualifying one with the most sites), kept for the summary columns and
-    # for downstream code that wants a single interval.
+    # Every run clearing min_block_len / min_block_sites / min_fold_enrich, as (start, end, n_sites)
+    # in coordinate order. block_start/block_end above are the primary block (the qualifying one with
+    # the most sites, or the best non-qualifying run when none qualifies).
     blocks: list[tuple[int, int, int]] = field(default_factory=list)
-    # widest gap BETWEEN consecutive qualifying blocks (bp), None with fewer than two. This is the
-    # number that says what --bridge-gap would have to be to join them, so the gappiness of a locus
-    # can be measured from a normal run before any bridging is enabled.
+    # Widest gap between consecutive qualifying blocks (bp), None with fewer than two: the
+    # --bridge-gap value that would be needed to join them.
     max_block_gap: int | None = None
 
 
@@ -583,23 +549,20 @@ def covers_gene(
     gene_end: int | None,
     call_type: str = "dup",
 ) -> str:
-    """Does the divergence block hit the GENE BODY, not merely land somewhere in the wide call window?
+    """Does the divergence block hit the gene body, not merely land somewhere in the wide call window?
 
-    Same rule (and same field name) as naivecov's ``covers_gene`` so the two BED tracks mean the same
-    thing side by side:
+    Same rule as naivecov's ``covers_gene``:
 
-      * dup -- the amplification should ENCOMPASS the gene => block must span the whole gene body;
-      * del -- the event only has to remove PART of the gene => any overlap of the gene body.
+      * dup -- the amplification should encompass the gene => block must span the whole gene body;
+      * del -- the event only has to remove part of the gene => any overlap of the gene body.
 
     Returns "TRUE" / "FALSE", or "NA" when there is no block or no gene bounds were supplied (an
     unknown must not read as FALSE).
 
-    CAVEAT for dup, worth knowing before filtering on it: a het block's edges ARE its first and last
-    divergent SNP -- it cannot extend past a het site by construction. Containment therefore requires
-    divergent SNPs on BOTH flanks of the gene, which is strictly stronger than "the duplication spans
-    the gene". On the CRT validation cohorts the containment test fails by as little as 44 bp on blocks
-    that plainly cover the locus. Prefer overlap, or the presence of het sites inside the gene body
-    (het_sites.tsv, status=="het"), when the question is "are the copies divergent AT this gene".
+    For dup this is stricter than "the duplication spans the gene": a het block's edges are its first
+    and last divergent SNP, so containment needs divergent SNPs on both flanks. To ask whether the
+    copies are divergent at this gene, prefer overlap, or het sites inside the gene body
+    (het_sites.tsv, status=="het").
     """
     if block_start is None or block_end is None or gene_start is None or gene_end is None:
         return "NA"
@@ -609,8 +572,8 @@ def covers_gene(
 
 
 def _call_type_for(gene: str) -> str:
-    """hrp2/hrp3 are deletion loci; everything else is a duplication locus. Same rule as
-    genotype.py::_load_call_regions and integrate.py, kept in sync by convention."""
+    """hrp2/hrp3 are deletion loci; everything else is a duplication locus. Must match the same rule
+    in genotype.py::_load_call_regions and integrate.py."""
     return "del" if gene.lower().startswith("hrp") else "dup"
 
 
@@ -710,10 +673,8 @@ def summarize(
     """Turn surviving het sites into a HetResult: find every qualifying divergence block, pick the
     primary, and decide `present`.
 
-    ``het`` is the status=="het" survivors as (pos, vaf, sb_phred) -- deliberately NOT HetSite, so
-    this can be driven either by ``analyze`` (fresh from a BAM) or from a published
-    ``het_sites.tsv`` without a pileup. Keeping it in one place is what stops the two paths drifting;
-    see bin/backfill_from_results.py.
+    ``het`` is the status=="het" survivors as (pos, vaf, sb_phred) tuples, not HetSite, so this can
+    be driven from a BAM (``analyze``) or from an existing ``het_sites.tsv`` without a pileup.
     """
     het = sorted(het)
     het_pos = [p for p, _, _ in het]
@@ -733,13 +694,9 @@ def summarize(
     runs = find_blocks(het_pos, max_gap, bridge_gap, bridge_min_sites, bridge_min_len)
     qualifying = [r for r in runs if _score(r)[2]]
 
-    # `present` answers "are the copies divergent AT THIS GENE", so a qualifying block has to reach
-    # the gene body (+/- present_gene_flank). It is NOT "a qualifying block exists somewhere in the
-    # call window": these windows are mostly not gene -- plasmepsin2 is 1.4 kb of an 84 kb window
-    # (1.6%), MDR1 4.3 kb of 213 kb -- so window-wide presence lets divergence anywhere set the flag
-    # (on the published cohorts that read 3 -> 63 plasmepsin2 samples, every one of them off-gene).
-    # The off-gene blocks are still REPORTED -- they are real, and a novel duplication elsewhere in
-    # the window is worth seeing -- just not as evidence about this gene; see write_block_bed.
+    # `present` answers "are the copies divergent at this gene", so a qualifying block has to reach
+    # the gene body (+/- present_gene_flank). Call windows are mostly not gene, so presence anywhere in
+    # the window would say little about it. Off-gene blocks are still reported (see write_block_bed).
     # With no gene bounds supplied, fall back to window-wide presence.
     if gene_start is None or gene_end is None:
         near_gene = list(qualifying)
@@ -748,11 +705,9 @@ def summarize(
         near_gene = [(bs, be, n) for bs, be, n in qualifying if bs <= hi and be >= lo]
     present = bool(near_gene)
 
-    # PRIMARY block -> the summary's single-interval columns. Prefer the qualifying run with the most
-    # sites; with none qualifying, fall back to the overall best run so `reason` explains the real
-    # near-miss. (Picking the primary from the qualifying set matters: the densest run in the window
-    # is not always one that passes, and block_start/block_end must never point at a rejected run
-    # while present is True.)
+    # Primary block -> the summary's single-interval columns: the qualifying run with the most sites.
+    # With none qualifying, use the best run overall so `reason` explains the near-miss. The run with
+    # the most sites in the window does not always qualify, so qualifying runs come first.
     pool = qualifying or runs
     block = max(pool, key=lambda r: r[2]) if pool else None
 
@@ -765,13 +720,11 @@ def summarize(
         block_len, fold, _ = _score(block)
         in_sites = [(p, v, sb) for p, v, sb in het if block_start <= p <= block_end]
         median_vaf = median(v for _, v, _ in in_sites) if in_sites else None
-        # median strand-bias of the block, reported as a diagnostic: a real divergent-copy block is
-        # strand-balanced (low Phred); a collapsed-paralog/mismapping block carries residual bias.
-        # (No gate: once the artifact blacklist masks the repeat/paralog loci, gating on median SB
-        # is redundant and can clip a genuine block to a few high-SB survivors.)
+        # Diagnostic only: a real divergent-copy block is strand-balanced (low Phred), while a
+        # collapsed-paralog or mismapping block carries residual bias.
         median_sb = median(sb for _, _, sb in in_sites) if in_sites else None
 
-    # why not present (for the BED name + summary); polyclonal is layered on later in main()
+    # why not present (for the BED name + summary); main() overrides this for polyclonal samples
     if present:
         reason = ""
     elif qualifying:
@@ -860,16 +813,16 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
         if c == "n_blocks":
             return str(len(result.blocks))
         if c == "blocks":
-            # every qualifying block as "start-end:nsites", ';'-joined, coordinate order. Lets
-            # integrate.py co-locate coverage against ANY block rather than only the primary one.
-            # blocks are held 1-based inclusive internally; report 0-based half-open
+            # every qualifying block as "start-end:nsites", ';'-joined, in coordinate order, so
+            # integrate.py can co-locate coverage against any of them. Held 1-based inclusive,
+            # reported 0-based half-open.
             return ";".join("%d-%d:%d" % (*interval0(a, b), n) for a, b, n in result.blocks)
         v = getattr(result, c)
         if v is None:
             return ""
-        # Coordinates are held 1-based inclusive throughout the module (the blacklist and the
-        # pileup both work in VCF space); the REPORT is 0-based half-open like every other output,
-        # so only the interval STARTS move -- see pf_cnv.coords.interval0.
+        # Coordinates are held 1-based inclusive throughout the module (the blacklist and the pileup
+        # both work in VCF space) and reported 0-based half-open, so only the interval starts move
+        # (see pf_cnv.coords.interval0).
         if c in ("region_start", "block_start"):
             return str(pos0(v))
         if c in ("median_vaf", "fws"):
@@ -885,30 +838,26 @@ def write_summary_tsv(result: HetResult, out_fn: str | Path) -> None:
 
 def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | None = None,
                     present_gene_flank: int = 2000) -> None:
-    """Write the divergence block as BED6, routed by outcome so the MAIN track holds only the calls
-    that matter (present, interpretable) and the caller doesn't have to filter afterwards:
+    """Write the divergence blocks as BED6, routed by outcome:
 
-      * EVERY qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each.
-        The gene relationship is two named fields (pf_cnv.blockbed): ``overlaps_gene`` for a bare
-        overlap with the gene body, ``near_gene`` for the gene body +/- flank -- the latter is what
-        the retired ``present``/``off_gene`` token meant. The summary TSV keeps ``reason=off_gene``.
-      * NO block qualified (few_sites / short_block / low_fold_enrich), non-polyclonal
-                                                   -> ``sub_fn``  (blocks/het_subthreshold/), if given
-      * POLYCLONAL sample                          -> EXCLUDED from both (het VAF is not interpretable
-                                                      when ~0.5-VAF sites are mixed strains, not copies)
-      * no block                                   -> both files empty
+      * every qualifying block on a non-polyclonal sample -> ``out_fn`` (blocks/het/), one row each,
+        in coordinate order;
+      * no block qualified (few_sites / short_block / low_fold_enrich), non-polyclonal
+                                        -> ``sub_fn`` (blocks/het_subthreshold/), if given; one row for
+                                           the best near-miss;
+      * polyclonal sample               -> excluded from both (~0.5-VAF sites are mixed strains, not
+                                           copies);
+      * no block                        -> both files empty.
 
-    A sample can carry SEVERAL divergence blocks (two divergent stretches separated by a span where
-    the copies are identical), so the main track gets one row per qualifying block, in coordinate
-    order -- reporting only the densest run silently drops a gene-spanning block sitting behind it.
-    The sub-threshold track stays single-row: nothing qualified, so there is one near-miss to explain.
+    The name follows pf_cnv.blockbed, with ``nsites=<N>`` and ``subthreshold=<reason|none>`` as the two
+    extras, plus a trailing ``near_gene=<TRUE|FALSE>``:
 
-    name = sample|gene|<present|subthreshold:<reason>>|nsites<N>|covers_gene=<TRUE|FALSE|NA>; score =
-    n_block_sites, UNCAPPED (may exceed the BED 1000 max -- intentional; the count is also in the
-    name). strand always '+'. nsites and covers_gene are per-ROW, so the rows of a multi-block sample
-    are distinguishable. covers_gene says whether that block hits the GENE BODY rather than merely
-    landing somewhere in the wide call window -- see covers_gene() for the rule and its caveat. Both
-    files are always created (possibly empty) so publishing never fails on a missing path."""
+      * overlaps_gene -- the block touches the gene body itself (no flank)
+      * near_gene     -- it reaches the gene body +/- present_gene_flank, the rule behind the summary's
+                         ``present``; TRUE when the gene bounds are unknown
+
+    score = number of het sites, uncapped (may exceed the BED maximum of 1000). Strand is always '+'.
+    Both files are always created (possibly empty) so publishing never fails on a missing path."""
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
     sub_path = Path(sub_fn) if sub_fn else None
@@ -919,17 +868,10 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
     polyclonal = result.monoclonal == "False"
 
     # BED is 0-based half-open; block_start/end are 1-based inclusive.
-    # Shared schema across every blocks/*.bed -- see pf_cnv.blockbed. The old third token
-    # (`present`/`off_gene`) is gone: it duplicated the gene relationship that overlaps_gene now
-    # states explicitly, and NJH preferred the explicit form.
     def _row(bs: int, be: int, n: int, sub: str) -> str:
         s0 = bs - 1
-        # `near_gene` is hetblock's THIRD extra and it is not decoration: the shared
-        # `overlaps_gene` is a bare overlap, while the old `present`/`off_gene` token it replaces
-        # was gene body +/- present_gene_flank (2 kb). Dropping the flank would silently invert
-        # exactly the near-misses it exists for -- a block 1.5 kb off the gene reads present today
-        # and would read overlaps_gene=FALSE. So the flanked predicate is kept alongside, and
-        # `grep '|near_gene=TRUE|'` replaces the documented `grep '|present|'` idiom.
+        # near_gene is separate from overlaps_gene because a block just outside the gene body
+        # still counts toward `present`.
         nm = blockbed.name(result.sample, result.gene, "het_block", s0, be,
                            result.gene_start, result.gene_end,
                            f"nsites={n}", f"subthreshold={sub}")
@@ -941,15 +883,7 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
             return False
         return blockbed.overlaps(bs - 1, be, result.gene_start, result.gene_end)
 
-    # Every qualifying block goes to the MAIN track. The gene relationship is now stated by two
-    # named fields instead of the old `present`/`off_gene` token (see pf_cnv.blockbed):
-    #   overlaps_gene=TRUE  -- the block touches the gene body itself (bare overlap, no flank)
-    #   near_gene=TRUE      -- it reaches the gene body +/- present_gene_flank; this is the old
-    #                          `present`, and `grep '|near_gene=TRUE|'` is the gene-level idiom
-    # Blocks that are neither stay visible (a novel duplication elsewhere in a 213 kb window is
-    # worth seeing, just not as evidence about the gene).
-    # NB the summary TSV keeps its own `present` COLUMN untouched -- integrate.py reads that, not
-    # these names, so this rename is cosmetic with respect to calling.
+    # Unknown gene bounds count as near, matching summarize()'s window-wide fallback for `present`.
     def _near_gene(bs: int, be: int) -> bool:
         if result.gene_start is None or result.gene_end is None:
             return True
@@ -961,9 +895,8 @@ def write_block_bed(result: HetResult, out_fn: str | Path, sub_fn: str | Path | 
         main_lines = "".join(_row(bs, be, n, "none") for bs, be, n in result.blocks)
     sub_line = ""
     if has_block and not result.blocks and not polyclonal:
-        # A ONE-SITE subthreshold block that does not even touch the gene is a single het call
-        # somewhere in a call window up to 500 kb wide -- noise, and it dominated the file. Keep
-        # the singleton when it lands ON the gene, where one divergent site is worth seeing.
+        # A one-site block that does not touch the gene is a single het call somewhere in a wide
+        # window, i.e. noise. Keep a singleton only when it lands on the gene.
         keep = (result.n_block_sites > 1
                 or _overlaps_gene(result.block_start, result.block_end))
         if keep:
@@ -989,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--region", help="CHROM:START-END (1-based)")
     p.add_argument("--call-regions", help="call_regions.onebased.tsv (use with --gene)")
     p.add_argument("--gene", help="gene row to look up in --call-regions")
-    p.add_argument("--trusted-sites", help="OPTIONAL VCF/BED of trusted biallelic SNPs")
+    p.add_argument("--trusted-sites", help="optional VCF/BED of trusted biallelic SNPs")
     p.add_argument("--blacklist", help="BED of known-artifact positions to hard-exclude")
     p.add_argument("--out-prefix", required=True, help="output prefix (.het_sites.tsv / .het_summary.tsv)")
     # thresholds
@@ -1002,8 +935,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="lower bound of the het VAF window; upper bound is 1 - vaf_low (symmetric)")
     p.add_argument("--max-gap", type=int, default=4000)
     p.add_argument("--bridge-gap", type=int, default=0,
-                   help="ANCHORED bridging: join two blocks across a gap up to this many bp when "
-                        "BOTH are at least --bridge-min-sites sites (and --bridge-min-len bp). 0 or "
+                   help="anchored bridging: join two blocks across a gap up to this many bp when "
+                        "both have at least --bridge-min-sites sites (and --bridge-min-len bp). 0 or "
                         "anything <= --max-gap disables it. Raising --max-gap instead would also "
                         "chain isolated single het calls; this only joins block to block. Run "
                         "without it first and read max_block_gap from the summary to see what a "
@@ -1014,15 +947,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="bp a run needs to anchor a bridge; 0 = no length requirement")
     p.add_argument("--sb-ratio-hard", type=float, default=0.15)
     p.add_argument("--sb-min-minor-depth", type=int, default=20)
-    # --- caller's own QC metrics (need `bcftools call`; mirrors plasgenomicsutils
-    #     hard_qc_filter --caller bcftools, so the two codebases ask the same questions) ---
+    # --- the caller's own QC metrics (most need `bcftools call`); same thresholds as
+    #     plasgenomicsutils hard_qc_filter --caller bcftools ---
     p.add_argument("--no-call", dest="use_call", action="store_false",
-                   help="skip `bcftools call` and pile up only. Disables every QC threshold "
-                        "below (they read INFO tags only `call` writes) -- hetblock refuses "
-                        "rather than filtering nothing silently.")
+                   help="skip `bcftools call` and pile up only. The QC thresholds below that read "
+                        "INFO tags only `call` writes must then be 'none'; hetblock refuses to "
+                        "run otherwise, rather than filtering nothing silently.")
     p.add_argument("--keep-indels", dest="skip_indels", action="store_false",
-                   help="do not pass mpileup -I. Indels are discarded anyway; -I is on by "
-                        "default because it makes the chain faster than the old one.")
+                   help="do not pass mpileup -I. Indels are discarded either way; -I is on by "
+                        "default because it is faster.")
     p.add_argument("--min-mq", type=_opt_float, default=55.0,
                    help="drop sites whose RMS mapping quality is below this (default 55; "
                         "'none' to switch off)")
@@ -1033,14 +966,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="drop |RPBZ| or |SCBZ| above this (default 5) -- the alt sits at read "
                         "ends or inside soft-clips")
     p.add_argument("--bqbz-z", type=_opt_float, default=None,
-                   help="OPTIONAL base-quality bias: drop |BQBZ| above this")
+                   help="optional base-quality bias: drop |BQBZ| above this")
     p.add_argument("--max-mq0f", type=_opt_float, default=None,
-                   help="OPTIONAL: drop sites whose MQ0 read fraction exceeds this")
+                   help="optional: drop sites whose MQ0 read fraction exceeds this")
     p.add_argument("--sb-sor-hard", type=_opt_float, default=3.0,
-                   help="strand bias as an EFFECT SIZE: drop if GATK StrandOddsRatio > this "
+                   help="strand bias as an effect size: drop if GATK StrandOddsRatio > this "
                         "(default 3, GATK's own cutoff; 'none' to switch off)")
     p.add_argument("--sb-phred-hard", type=_opt_float, default=None,
-                   help="OPTIONAL extra arm: drop if Fisher strand-bias Phred > this. Off by "
+                   help="optional extra arm: drop if Fisher strand-bias Phred > this. Off by "
                         "default -- it is a p-value, so a fixed cutoff is a different filter at "
                         "every depth (see strand_odds_ratio). Use --sb-sor-hard.")
     p.add_argument("--min-block-len", type=int, default=1000)
@@ -1053,13 +986,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--fws", type=float, help="Fws value to record in the summary")
     p.add_argument("--gene-label", default="", help="gene/call-region label written to the summary")
     p.add_argument("--gene-start", type=int,
-                   help="gene body start (1-based inclusive); drives covers_gene in the BED name. "
+                   help="gene body start (1-based inclusive); drives `present` and the gene fields in the BED name. "
                         "Falls back to the gene_start column of --call-regions when --gene is given.")
     p.add_argument("--gene-end", type=int,
                    help="gene body end (1-based inclusive); see --gene-start")
     p.add_argument("--present-gene-flank", type=int, default=2000,
                    help="a qualifying block counts toward `present` only if it reaches the gene body "
-                        "+/- this many bp; blocks further out are still reported, tagged off_gene")
+                        "+/- this many bp; blocks further out are still reported, with near_gene=FALSE")
     p.add_argument("--require-monoclonal", action="store_true",
                    help="force present=False when --monoclonal False (do not call het duplications "
                         "in polyclonal samples)")
@@ -1069,7 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
     if (args.gene_start is None) != (args.gene_end is None):
         raise SystemExit("--gene-start and --gene-end must be given together")
     gene_start, gene_end = args.gene_start, args.gene_end
-    # --call-regions already carries the gene body -- use it when the bounds weren't passed explicitly
+    # --call-regions carries the gene body; use it when the bounds weren't passed explicitly
     if gene_start is None and args.call_regions and args.gene:
         with open(args.call_regions, newline="") as fh:
             for row in csv.DictReader(fh, delimiter="\t"):
@@ -1100,8 +1033,8 @@ def main(argv: list[str] | None = None) -> int:
     result.monoclonal = args.monoclonal
     result.fws = args.fws
     if args.monoclonal == "False":
-        # polyclonal: ~0.5-VAF sites are mixed strains, not duplicated copies -> not interpretable.
-        # Record the reason and (if requested) drop present; the BED writer excludes it either way.
+        # Polyclonal: ~0.5-VAF sites are mixed strains, not duplicated copies. Record the reason and
+        # (if requested) drop present; the BED writer excludes the sample either way.
         result.reason = "polyclonal"
         if args.require_monoclonal:
             result.present = False

@@ -1,8 +1,7 @@
 """Cohort-relative chr11 rescoring (pf_cnv.delbreak_cohort).
 
-Grounded in matched lab-strain pairs: the same HB3 DNA gives a chr11 ratio of 1.737 as WGS and
-0.82 as sWGA, so an absolute `dup_frac` of 1.5 confirms the first and misses the second even
-though both carry the duplication. Relative to its own prep group, the sWGA value is still high.
+sWGA attenuates the chr11 ratio, so a real duplication can fall below the absolute `dup_frac` while
+still being high relative to its own prep group.
 """
 
 from pf_cnv.delbreak_cohort import cohort_reference, rescore

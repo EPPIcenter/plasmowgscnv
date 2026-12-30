@@ -37,22 +37,18 @@ def test_confirmed_types():
 
 
 def test_amplified_ratio_rejects_a_mostly_dropped_out_window():
-    """The 13-11++ false-positive mode: a window that has largely dropped out must not be
-    scored as a duplication just because its few surviving bins sit near baseline.
-
-    Reproduces the global-cohort failure -- 14 samples called "Chromosome 11 recombination"
-    whose chr11 window measured 0.38x whole but whose survivors medianed above dup_frac.
-    """
+    """A window that has largely dropped out must not be scored as a duplication because its few
+    surviving bins are high."""
     from pf_cnv.delbreak import ratio_from_bins
 
     baseline = 100.0
-    # 2 of 10 bins survive, both at ~1.7x baseline: old behaviour returned 1.7 -> a call
+    # 2 of 10 bins survive, both at ~1.7x baseline
     gappy = [0.0] * 8 + [170.0, 175.0]
     ratio, covered = ratio_from_bins(gappy, baseline)
     assert covered == 0.2
     assert ratio == 0.0, "a 20%-covered window must not yield a duplication ratio"
 
-    # a real duplication with some sWGA dropout still scores -- the correction it was written for
+    # a real duplication with some sWGA dropout still scores
     real = [0.0, 0.0, 195.0, 200.0, 205.0, 198.0, 202.0, 210.0, 190.0, 200.0]
     ratio, covered = ratio_from_bins(real, baseline)
     assert covered == 0.8

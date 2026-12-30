@@ -1,18 +1,15 @@
 """pf_cnv: composable modules for Plasmodium falciparum CNV calling.
 
-Three orthogonal lines of evidence, each an independent module:
+Each line of evidence is an independent module, including:
 
-* coverage  -- GATK gCNV (driven from the Nextflow workflow, not this package)
 * faceaway  -- everted / same-direction read-pair proportions at curated breakpoints
 * hetblock  -- contiguous ~0.5-VAF blocks in a monoclonal haploid (a duplication signal)
+* naivecov  -- cohort-relative coverage ratios
+* genotype  -- rule-based genotyper over GATK gCNV output (gCNV itself runs in the workflow)
 
-plus support modules: bpcheck (breakpoint-file validation), exclude (core-genome BED),
-integrate (truth-table logic), pon (panel-of-normals recurrence filter), genotype
-(rule-based gCNV genotyper).
+integrate combines them into final calls. Support modules include exclude (core-genome BED),
+bpcheck (breakpoint-file validation), blockbed (block BED schema) and coords (coordinate rules).
 
-No path, contig name, gene coordinate, or threshold is hardcoded in this package; every
-such value is passed in by the caller (the Nextflow workflow reads them from
-config/pf_cnv.config and the assets/ TSVs).
+Paths and gene coordinates are passed in by the caller: the Nextflow workflow reads them from
+conf/params/pf_cnv.config and the assets/ TSVs.
 """
-
-__version__ = "0.1.0"

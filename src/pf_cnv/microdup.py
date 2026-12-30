@@ -1,40 +1,28 @@
 #!/usr/bin/env python
-"""Per-sample caller for SUB-KILOBASE tandem duplications, where every footprint tool fails.
+"""Per-sample caller for sub-kilobase tandem duplications.
 
-WHY A SEPARATE MODULE. The GCH1 promoter duplication is ~437 bp. That is smaller than one covscan
-window (500 bp), 14x below `--fine-min-span` (6000) and 46x below `--min-span` (20000), so covscan,
-naivecov and the amplicon scorer all average it into their surroundings and report nothing. It is
-also intrinsically low-coverage -- the promoter is AT-rich and NON-carriers read only 0.20-0.64 of
-the chr12 flank across it -- so a caller here must normalise to the LOCAL single-copy level and can
-never assume the flank level or a flat 2x. Both properties are generic to sub-kb features, so this
-module is driven by `assets/microdup_regions.onebased.tsv` rather than hard-coded to GCH1.
+A feature such as the ~437 bp GCH1 promoter duplication is smaller than one coverage window of the
+other depth callers, which average it into its surroundings. Its single-copy depth can also differ
+from the flank's (the GCH1 promoter is AT-rich and reads low), so a carrier's depth is not simply 2x
+the flank. Features are listed in `assets/microdup_regions.onebased.tsv`.
 
-WHAT IT MEASURES, and why each piece is null-free. Everything below is computed inside one sample,
-so carrier prevalence in the cohort cannot touch it -- which matters because this event runs to
-~97% in Malawi and a cohort-normalised caller would take the duplicated state as its baseline.
+Every measurement is made within one sample, so carrier prevalence in the cohort cannot affect it:
 
-  1. `ratio`  -- median depth over the segment / median depth over the local flank. Null-free, but
-     locus-offset: it is NOT 2.0 for a carrier, because the segment's single-copy level is itself
-     well below the flank. Interpreted only against `step_up`/`step_down` below, or against the
-     cohort baseline that microdup_cohort.py estimates.
-  2. `step_up` / `step_down` -- depth just INSIDE each edge over depth just OUTSIDE it. A tandem
-     unit shows a sharp rise at the left edge and a matching fall at the right, and these are
-     ratios of neighbouring windows so a locus-wide coverage offset cancels. Requiring BOTH is what
-     separates a real segment from a general depth wobble.
-  3. `n_junction` -- reads clipped at one edge whose CLIPPED PORTION matches reference at the other
-     edge. This is the direct evidence of tandem head-to-tail structure and it is the most specific
-     signal available: measured on 20 carriers vs 5 non-carriers, 82.9% of reads clipped at the left
-     edge carried a head matching sequence ending at the right edge, against 0 of 13 in
-     non-carriers. Judged as a FRACTION of `n_clipped_edge`, not as a bare count, whenever it is the
-     only signal -- see `min_junction_frac` on `analyze`.
+  1. `ratio`  -- median depth over the segment / median depth over the local flank. Because of the
+     locus offset it is not 2.0 for a carrier; microdup_cohort.py interprets it against a cohort
+     baseline.
+  2. `step_up` / `step_down` -- depth just inside each edge over depth just outside it. A tandem unit
+     rises at the left edge and falls at the right. Neighbouring windows share the locus-wide offset,
+     so it cancels. Requiring both separates a segment from a general depth wobble.
+  3. `n_junction` -- reads clipped at one edge whose clipped bases match the reference at the other
+     edge. This is direct evidence of a head-to-tail structure. When it is the only signal it is
+     judged as a fraction of `n_clipped_edge` (see `classify`).
 
-  A raw clip pileup is NOT enough on its own and this module never uses one. At GCH1 two positions
-  40-90 bp from the real junction (973,505 / 973,530) carry 19-23 clipped reads per sample in
-  CARRIERS AND NON-CARRIERS ALIKE -- generic repeat boundaries. Only the sequence check separates
-  them, which is why `n_junction` requires the match and not merely the clip.
+A clip pileup alone is not evidence: repeat boundaries near the edges collect clipped reads in
+carriers and non-carriers alike, so a junction read must also match in sequence.
 
-The cohort stage (microdup_cohort.py) then builds a null from the samples this stage calls likely
-NEGATIVE, within whole-genome clusters, and requires both signals to agree.
+The cohort stage (microdup_cohort.py) builds a null from the samples called likely neutral here,
+within coverage clusters, and combines both signals into the final call.
 """
 
 from __future__ import annotations
@@ -49,6 +37,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pysam
+
+from pf_cnv.coords import interval0
 
 CIGAR_RE = re.compile(r"(\d+)([MIDNSHP=X])")
 REF_CONSUMING = set("MDN=X")
@@ -81,8 +71,7 @@ def depth_profile(bam: pysam.AlignmentFile, chrom: str, start: int, end: int,
                   min_mapq: int) -> dict[int, int]:
     """1-based position -> read depth over [start, end], MAPQ-filtered.
 
-    Built from the CIGAR rather than pysam's pileup so it stays linear in reads instead of in
-    positions -- these windows are small but a cohort pass repeats them thousands of times.
+    Built from alignment blocks rather than pysam's pileup, so the cost scales with reads.
     """
     cov = {p: 0 for p in range(start, end + 1)}
     for aln in bam.fetch(chrom, start - 1, end):
@@ -105,10 +94,8 @@ def step_ratios(cov: dict[int, int], start: int, end: int, pad: int, edge: int
                 ) -> tuple[float, float, float]:
     """(inside_median, step_up, step_down).
 
-    `pad` keeps the inside window clear of the edges: a depth step cannot be sharper than a read
-    span, so the first and last ~read-length of the segment are a ramp, not a plateau. Measured at
-    GCH1 the 10-90% transition is 170-280 bp wide REGARDLESS of smoothing, because reads are 98 bp
-    -- so sampling the plateau means standing well inside it.
+    `pad` keeps the windows clear of the edges: a depth step cannot be sharper than a read span, so
+    each edge is a ramp about one read length wide.
     """
     inside = _med([cov.get(p, 0) for p in range(start + pad, end - pad + 1)])
     left_out = _med([cov.get(p, 0) for p in range(start - edge - pad, start - pad + 1)])
@@ -152,13 +139,12 @@ def _prefix_match(query: str, target: str, min_len: int) -> int:
 def junction_reads(bam: pysam.AlignmentFile, fasta: pysam.FastaFile, chrom: str,
                    start: int, end: int, tol: int, min_clip: int, min_match: int,
                    min_mapq: int, ctx: int = 150) -> tuple[int, int]:
-    """(n_junction, n_clipped_at_edge) for a TANDEM head-to-tail unit.
+    """(n_junction, n_clipped_at_edge) for a tandem head-to-tail unit.
 
-    In a tandem duplication of [start, end] the copies are joined end -> start, so a read running
-    off the LEFT edge has a head that came from the sequence ENDING at `end`, and a read running off
-    the RIGHT edge has a tail continuing from the sequence STARTING at `start`. Requiring the
-    clipped bases to actually match the opposite edge is what makes this specific: raw clip pileups
-    at GCH1 include repeat boundaries that are just as strong in non-carriers.
+    In a tandem duplication of [start, end] the copies are joined end -> start. A read running off
+    the left edge has a head that comes from the sequence ending at `end`, and a read running off the
+    right edge has a tail that continues from the sequence starting at `start`. Clipped bases must
+    match the opposite edge to count as a junction.
     """
     left_ctx = fasta.fetch(chrom, start - 1, start - 1 + ctx).upper()
     right_ctx = fasta.fetch(chrom, max(end - ctx, 0), end).upper()
@@ -204,22 +190,15 @@ class MicroDupResult:
 def classify(flank: float, up: float, down: float, n_junc: int, n_clip: int, *,
              min_step: float = 1.5, min_junction: int = 2, min_junction_frac: float = 0.10,
              min_flank_depth: float = 5.0) -> tuple[str, str]:
-    """(likely_call, reason) from one sample's own numbers. Pure, so it can be pinned by tests.
+    """(likely_call, reason) from one sample's own numbers.
 
-    A LIKELY call is a SCREEN, not a verdict: it seeds the cohort null with likely NEGATIVES, and
-    microdup_cohort.py requires this AND a null-based z before anything is called.
+    This is a screen, not a verdict: `likely_neutral` samples seed the cohort null, and
+    microdup_cohort.py makes the final call.
 
-    A bare junction COUNT is not scale-free -- the denominator it has to beat is how many reads are
-    clipped at these edges at all, and that varies ~10x between samples. Measured on the global 602
-    cohort: every confident carrier sits at junction/clipped 0.21-0.61, while `SPT12078` -- a Pf8
-    `PfGCH1_dup_08` carrier, whose 2.2 kb amplicon SHARES this unit's left breakpoint to within
-    4 bp -- reached a confident call on 2 matching reads out of 126 clipped, a fraction of 0.016.
-    A floor of 0.10 removes it and nothing else in the confident tier, and changes NOTHING on the
-    Uganda 374 cohort, where the junction-only samples run 0.25-0.77.
-
-    The floor applies ONLY where the junction is the SOLE signal. With both depth steps present the
-    structure is already corroborated and a low fraction is not disqualifying: `PF0231-C` is a
-    genuine two-step carrier at 0.054.
+    `min_junction_frac` applies only when the junction is the sole signal. A bare junction count is
+    not scale-free, because the number of clipped reads at the edges varies widely between samples,
+    and a larger amplicon that shares one breakpoint with this unit adds many of them. When both
+    depth steps are present the structure is already corroborated and a low fraction is accepted.
     """
     if flank < min_flank_depth:
         return "unusable", f"flank depth {flank:.1f} < {min_flank_depth}"
@@ -231,10 +210,7 @@ def classify(flank: float, up: float, down: float, n_junc: int, n_clip: int, *,
     if junc_ok and junc_frac >= min_junction_frac:
         return "likely_dup", "junction reads"
     if junc_ok:
-        # Junction reads exist but are lost in the clip background. NOT `likely_neutral`: there IS
-        # structural evidence, it is just too weak to carry the call alone. `ambiguous` keeps the
-        # sample OUT of the cohort null (where a real carrier would poison the baseline) and, since
-        # microdup_cohort.py never promotes on depth alone, it cannot become a dup by the back door.
+        # Not `likely_neutral`: a possible carrier must stay out of the cohort null.
         return "ambiguous", f"junction reads below {min_junction_frac:.2f} of clipped reads"
     if steps_ok:
         return "ambiguous", "both steps but no junction read"
@@ -262,8 +238,9 @@ def analyze(bam_fn: str, fasta_fn: str, sample: str, region: dict, *, min_mapq: 
     call, why = classify(flank, up, down, n_junc, n_clip, min_step=min_step,
                          min_junction=min_junction, min_junction_frac=min_junction_frac,
                          min_flank_depth=min_flank_depth)
-    return MicroDupResult(sample, region["name"], region["gene"], chrom, start, end,
-                          end - start + 1, round(inside, 2), round(flank, 2), round(ratio, 4),
+    start0, end0 = interval0(start, end)          # the region is 1-based; the report is 0-based
+    return MicroDupResult(sample, region["name"], region["gene"], chrom, start0, end0,
+                          end0 - start0, round(inside, 2), round(flank, 2), round(ratio, 4),
                           round(up, 3), round(down, 3), n_junc, n_clip, call, why)
 
 
@@ -277,8 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--min-mapq", type=int, default=20)
     p.add_argument("--pad", type=int, default=60,
-                   help="keep the plateau window this far inside each edge; a depth step cannot be "
-                        "sharper than a read span, so the edges are a ramp")
+                   help="keep the depth windows this many bp clear of each edge, where depth ramps "
+                        "over about a read length")
     p.add_argument("--edge", type=int, default=250, help="width of the outside comparison windows")
     p.add_argument("--min-clip", type=int, default=15)
     p.add_argument("--min-match", type=int, default=15,
@@ -286,12 +263,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-step", type=float, default=1.5)
     p.add_argument("--min-junction", type=int, default=2)
     p.add_argument("--min-junction-frac", type=float, default=0.10,
-                   help="when the junction is the ONLY signal, require this fraction of the reads "
-                        "clipped at the edges to actually match the opposite edge. A bare count is "
-                        "not scale-free: the clip background varies ~10x between samples, and a "
-                        "Pf8 PfGCH1_dup_08 carrier (its amplicon shares this unit's left breakpoint "
-                        "to within 4 bp) reached a confident call on 2 matches out of 126 clipped. "
-                        "Ignored when both depth steps are present.")
+                   help="when the junction is the only signal, require this fraction of the reads "
+                        "clipped at the edges to match the opposite edge. Ignored when both depth "
+                        "steps are present")
     p.add_argument("--min-flank-depth", type=float, default=5.0)
     a = p.parse_args(argv)
 

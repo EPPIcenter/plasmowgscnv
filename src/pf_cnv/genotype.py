@@ -1,36 +1,33 @@
-"""Rule-based gCNV genotyper -- replaces MalariaGEN's Streamlit manual-curation step.
+"""Rule-based gCNV genotyper -- an automated form of MalariaGEN's manual-curation step.
 
-Ports the Pf8 supplementary rule verbatim as a pure function (no human in the loop). From the
-raw coverage outputs (segments.vcf -> a segments TSV, and dCR.tsv), it emits a genotype
-GT in {-1 uncallable, 0 not amplified/deleted, 1 amplified/deleted} per (sample, gene) call
-region.
+Based on the MalariaGEN Pf8 supplementary rule and its cnv_coverage_genotype_caller notebook, as a
+pure function with no manual step. From the raw coverage outputs (segments.vcf -> a segments TSV,
+and dCR.tsv), it emits a genotype GT in {-1 uncallable, 0 not amplified/deleted, 1
+amplified/deleted} per (sample, gene) call region. Occupancy is measured against the gene body.
 
 Auto -1 (uncallable) if any of:
-  * number of segments over the call site > max_segments (8)  -- rejects noisy, over-segmented
-    sWGA profiles (a real event is a few clean segments). RESCUE: a confident dup (CN>1 covering
-    the gene at QS>=qs_dup) in a well-calibrated sample bypasses this guard -- only a
-    hyperamplified sample (genome-wide median dCR >= qc_hyperamp, scattered sWGA spikes) is vetoed;
+  * number of segments over the call site > max_segments (8), which rejects noisy, over-segmented
+    sWGA profiles (a real event is a few clean segments). Exception: a confident dup (CN>1 covering
+    the gene at QS>=qs_dup) bypasses this guard unless the sample is hyperamplified;
   * contig ploidy != 1 (non-haploid);
   * no CN=1 segment, or CN=1 occupies < 80% of the contig (too much CN!=1 == noise).
 
 A per-sample coverage-QC label (hypoamplified / pass / marginal / hyperamplified) is derived from
 the genome-wide median dCR (haploid ref -> ~1.0). Hyperamplified samples (median dCR >= 1.3) carry
-scattered sWGA over-amplification that the bias model cannot remove; their calls are flagged so
-downstream (integrate) can downgrade confidence. Hypoamplified samples (median dCR < 0.5) are the
-other tail: the whole dCR track sits near the floor, so every region reads as depleted, and
-integrate downgrades any call on them that no NON-coverage line corroborates.
+scattered sWGA over-amplification that the bias model cannot remove. Hypoamplified samples (median
+dCR < 0.7) have a dCR track near the floor, so every region reads as depleted. integrate lowers the
+confidence of calls on both.
 
-Amplification: over segments occupying >= 75% of the call region, if any has QS or QA == 0 -> -1;
-else pass segments with QS >= qs_dup (QA is informational only, as GATK treats it -- the old
-`or QA >= 40` arm added no true calls and one false one). If a pass segment exists AND mean-abs-residual
-(dCR, segment CN) < 0.3, GT=1 iff a pass segment has CN > 1. Otherwise rescue: if CN=1 & QS>=1000
-segments occupy >= 80% of the contig and a CN!=1 segment occupies > 75% of the call region, GT=1
-iff CN>1; else -1.
+Amplification: over segments occupying >= 75% of the gene, if any has QS or QA == 0 -> -1; else
+pass segments with QS >= qs_dup (QA is informational only, as in GATK). If a pass segment exists and
+mean-abs-residual (dCR, segment CN) < 0.3, GT=1 iff a pass segment has CN > 1. Otherwise rescue: if
+CN=1 & QS>=1000 segments occupy >= 80% of the contig and a CN!=1 segment occupies > 75% of the gene,
+GT=1 iff CN>1; else -1.
 
-Deletion: only data 5' of or within the call region (subtelomeric noise lies 3'). Segments with
-any call-region overlap and QS >= qs_del; rescue uses a 20% call-region occupancy. GT=1 iff CN < 1.
+Deletion: only segments that start before the gene's end (subtelomeric noise lies beyond it).
+Segments with any gene overlap and QS >= qs_del; rescue uses a 20% occupancy. GT=1 iff CN < 1.
 
-Ported verbatim from MalariaGEN's cnv_coverage_genotype_caller notebook.
+A dup gene is also called when its best curated amplicon is elevated enough (see main()).
 """
 
 from __future__ import annotations
@@ -42,22 +39,16 @@ import statistics
 import sys
 from dataclasses import dataclass
 
-from pf_cnv.amplicon import read_candidates, score_sample
+from pf_cnv.amplicon import read_candidates, score_sample, write_scores
 
 
 def classify_coverage_qc(median_dcr: float | None, marginal: float, hyperamp: float,
                          hypoamp: float = 0.7) -> str:
     """Per-sample coverage quality from the genome-wide median dCR (haploid ref ~1.0).
 
-    The LOW tail is a failure mode in its own right, not just "less coverage": dCR normalises a
-    haploid genome to ~1.0, so a genome-wide median well under 1.0 means the whole track sits near
-    the floor and every target region reads as depleted.
-
-    `hypoamp` mirrors `hyperamp` (1/1.3 = 0.77, rounded to 0.7) rather than being fitted to any one
-    cohort. It is inert on normal data: across 1,236 sample-runs in six cohorts the lowest median
-    dCR observed is 0.933. The only cohort that trips it is IMMERSE SS, where the six samples below
-    0.7 are also the six noisiest by covscan dispersion (1.42-2.48 vs a 0.57 cohort median) -- so
-    the bar selects degraded samples on a metric independent of dCR itself.
+    The low tail is a failure mode of its own: dCR normalises a haploid genome to ~1.0, so a
+    genome-wide median well under 1.0 means the whole track sits near the floor and every target
+    region reads as depleted. `hypoamp` roughly mirrors `hyperamp` (1/1.3 = 0.77).
     """
     if median_dcr is None:
         return "unknown"
@@ -127,9 +118,8 @@ class Genotype:
     mean_abs_residual: float | None
     determining_cn: int | None
     region_dcr: float | None
-    # extent (min start, max end) of the determining CN-target segments -- i.e. WHERE the coverage
-    # call sits. Used downstream (integrate) to require a het divergence block to actually overlap
-    # the coverage evidence, not just fall somewhere in the wide call window. None unless gt == 1.
+    # extent (min start, max end) of the determining segments, i.e. where the coverage call sits.
+    # integrate uses it to co-locate a het divergence block. None unless gt == 1.
     cov_start: int | None = None
     cov_end: int | None = None
 
@@ -145,22 +135,9 @@ def genotype(
     *,
     max_segments: int = 8,
     mar_threshold: float = 0.3,
-    # SPLIT BY DIRECTION, because a single bar for both is what neither source actually does.
-    # GATK filters duplications at QS 50, het deletions at 100 and hom deletions at 400; the flat
-    # 400 came from MalariaGEN's Pf8 genotyper, which this was ported from. Both default to 400
-    # here on MEASURED grounds, not inertia -- see the CRT sweep below -- but they are now separate
-    # knobs, so a cohort can move one without the other.
-    #
-    # Measured on CRT, best CN>1 segment touching the gene body:
-    #   QS bar   global n=602 (clean)   uganda n=374 sWGA, QC-filtered
-    #     400        66% rec / 97% PPV        57% / 67%
-    #     200        75% / 93%                71% / 54%
-    #     100        83% / 90%                89% / 46%
-    #      50        85% / 87%                96% / 42%
-    # Dropping to 200 buys 5 TP for 2 FP on clean data but 4 TP for 9 FP on sWGA -- roughly
-    # break-even overall and negative on precision, so 400 STAYS. Uganda never exceeds 67% PPV at
-    # any bar because gCNV itself is compromised there (median dCR 1.13-1.33 vs 1.002 clean), so
-    # tuning to it would be tuning to a broken method. Revisit with MDR1/plasmepsin/hrp truth.
+    # Separate bars per direction, because GATK also filters them differently (its defaults: dup 50,
+    # het del 100, hom del 400). 400 is the Pf8 value. Lowering qs_dup gains recall but costs
+    # precision, most of all on sWGA data.
     qs_dup: float = 400,
     qs_del: float = 400,
     amp_call_occupancy: float = 0.75,
@@ -178,12 +155,9 @@ def genotype(
     if call_type == "del":  # only data 5' of or within the call region
         segs = [s for s in segs if s.start <= region_end]
 
-    # The segment-count guard is scoped to the CALL SITE, not the whole contig. Fragmentation
-    # far from the target gene says nothing about this call, and a future contig carrying two
-    # target genes must not let a mess near one make the other uncallable. This diverges from
-    # MalariaGEN's per-contig count (still reported as n_contig_segments for diagnostics). When
-    # explicit call bounds are not supplied (direct callers / unit tests), fall back to the gene
-    # body so behaviour is well-defined.
+    # The segment-count guard is scoped to the call site, not the whole contig (MalariaGEN counts
+    # per contig; that count is reported as n_contig_segments). Fragmentation far from the target
+    # gene says nothing about this call. Without explicit call bounds, use the gene body.
     guard_start = region_start if call_region_start is None else call_region_start
     guard_end = region_end if call_region_end is None else call_region_end
     site_segs = [s for s in segs if _overlap(s.start, s.end, guard_start, guard_end) > 0]
@@ -194,11 +168,9 @@ def genotype(
                           if region_len else 0) for s in segs}
 
     # --- auto-uncallable guards ---
-    # The segment-count guard vetoes fragmented (untrustworthy) call sites. RESCUE: a confident dup
-    # -- CN>1 covering >=amp_call_occupancy of the gene at QS>=qs_dup -- in a
-    # well-calibrated sample is trusted despite local fragmentation; only a HYPERAMPLIFIED sample
-    # (genome-wide median dCR >= qc_hyperamp; scattered sWGA spikes the bias model can't remove) is
-    # still vetoed. This recovers real amplicons in mildly-noisy samples without trusting the worst.
+    # The segment-count guard vetoes fragmented (untrustworthy) call sites. Exception: a confident
+    # dup -- CN>1 covering >=amp_call_occupancy of the gene at QS>=qs_dup -- is trusted despite local
+    # fragmentation, unless the sample is hyperamplified, where scattered sWGA spikes can fake one.
     hyperamplified = sample_median_dcr is not None and sample_median_dcr >= qc_hyperamp
     strong_dup = call_type == "dup" and any(
         s.cn > 1 and region_occ[id(s)] >= amp_call_occupancy and s.qs >= qs_dup
@@ -233,9 +205,7 @@ def genotype(
         subset = [s for s in segs if region_occ[id(s)] >= amp_call_occupancy]
         if any(s.qs == 0 or s.qa == 0 for s in subset):
             return Genotype(-1, "QS or QA == 0 in call-region segment", len(segs), mar, None, region_dcr)
-        # QA is INFORMATIONAL, as GATK intends -- it filters on QS alone and never on QA. The old
-        # `or QA >= 40` arm was measured on the 602-sample global cohort: it admitted ZERO extra
-        # true CRT duplications and one extra false positive. It was pure cost.
+        # QA is informational: GATK filters on QS alone
         qc = [s for s in subset if s.qs >= qs_dup]
     else:
         subset = [s for s in segs if region_occ[id(s)] > 0.0]
@@ -283,24 +253,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--call-regions", required=True)
     p.add_argument("--ploidy", type=int, default=1, help="contig ploidy (default 1 haploid)")
     p.add_argument("--qs-dup", type=float, default=400, dest="qs_dup",
-                   help="min segment QS to admit a DUPLICATION. Separate from --qs-del because "
+                   help="min segment QS to admit a duplication. Separate from --qs-del because "
                         "GATK filters the two directions differently (its own defaults: dup 50, "
-                        "het del 100, hom del 400); the flat 400 came from Pf8. Measured on CRT, "
-                        "lowering this gains recall on clean cohorts and loses more precision than "
-                        "it gains on sWGA, so 400 stands until MDR1/plasmepsin truth says otherwise.")
+                        "het del 100, hom del 400); 400 is the Pf8 value. Lowering this gains recall "
+                        "but costs precision, most of all on sWGA data.")
     p.add_argument("--qs-del", type=float, default=400, dest="qs_del",
-                   help="min segment QS to admit a DELETION. 400 matches GATK's homozygous-deletion "
-                        "default, which is the right analogue for a haploid genome. UNTESTED against "
-                        "hrp2/hrp3 truth -- flagged for follow-up.")
+                   help="min segment QS to admit a deletion. 400 matches GATK's homozygous-deletion "
+                        "default, the right analogue for a haploid genome.")
     p.add_argument("--qc-marginal", type=float, default=1.15,
                    help="median dCR at/above this = 'marginal' coverage QC")
     p.add_argument("--qc-hyperamp", type=float, default=1.3,
                    help="median dCR at/above this = 'hyperamplified' (scattered sWGA over-amplification)")
     p.add_argument("--qc-hypoamp", type=float, default=0.7,
-                   help="median dCR BELOW this = 'hypoamplified' (failed/under-amplified library). "
-                        "Roughly the mirror of --qc-hyperamp (1/1.3 = 0.77); across 1,236 sample-runs "
-                        "in six other cohorts the lowest median dCR ever seen is 0.933, so this bar "
-                        "is inert everywhere except on genuinely degraded samples")
+                   help="median dCR below this = 'hypoamplified' (failed/under-amplified library). "
+                        "Roughly the mirror of --qc-hyperamp (1/1.3 = 0.77)")
     p.add_argument("--breakpoints-tandem", help="candidate amplicons for amplicon-region scoring")
     p.add_argument("--breakpoints-dtd")
     p.add_argument("--amplicon-ef-min", type=float, default=0.6,
@@ -317,14 +283,14 @@ def main(argv: list[str] | None = None) -> int:
     dcr = read_dcr(args.dcr)
     regions = _load_call_regions(args.call_regions)
 
-    # Per-sample coverage QC from the genome-wide median dCR (haploid ref ~1.0). Same for every gene.
+    # Per-sample coverage QC from the genome-wide median dCR (haploid ref ~1.0); same for every gene.
     dcr_vals = [v for _, _, _, v in dcr]
     sample_median_dcr = statistics.median(dcr_vals) if dcr_vals else None
     coverage_qc = classify_coverage_qc(sample_median_dcr, args.qc_marginal, args.qc_hyperamp,
                                        args.qc_hypoamp)
     smd = "" if sample_median_dcr is None else f"{sample_median_dcr:.3f}"
 
-    # --- amplicon-region scoring: best candidate per target_gene (approach-1 ranking) ---
+    # --- amplicon-region scoring: best candidate per target_gene ---
     best_amp: dict[str, dict] = {}   # target_gene -> best (rank-1) candidate row
     if args.breakpoints_tandem:
         dcr_by_chrom: dict[str, list[tuple[int, int, float]]] = {}
@@ -335,14 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             if r["rank"] == 1:
                 best_amp[r["target_gene"]] = r
         if args.out_amplicon:
-            cols = ["sample", "target_gene", "breakpoint_id", "breakpoint_name", "chrom", "start", "end",
-                    "span_bp", "n_bins", "control_dcr", "elevation_fraction", "amplicon_ratio", "rank"]
-            with open(args.out_amplicon, "w") as fo:
-                fo.write("\t".join(cols) + "\n")
-                for r in sorted(amp_rows, key=lambda r: (r["target_gene"], r["rank"])):
-                    row = {"sample": args.sample, "breakpoint_id": r["id"], "breakpoint_name": r["name"], **r}
-                    fo.write("\t".join(f"{row[c]:.4f}" if isinstance(row[c], float) else str(row[c])
-                                       for c in cols) + "\n")
+            write_scores(args.out_amplicon, args.sample, amp_rows)
 
     hyperamp = coverage_qc == "hyperamplified"
 
@@ -356,12 +315,11 @@ def main(argv: list[str] | None = None) -> int:
                          sample_median_dcr=sample_median_dcr, qc_hyperamp=args.qc_hyperamp,
                          qs_dup=args.qs_dup, qs_del=args.qs_del)
             gt, reason, source = g.gt, g.reason, ("segment" if g.gt == 1 else "")
-            # amplicon call (dup only): best candidate elevation_fraction >= threshold. The threshold is
-            # QC-dependent -- the elevation_fraction is control-normalised (relative to the sample's own
-            # flanking-Core baseline), so it already handles a raised global floor, but a hyperamplified
-            # sample's scattered spikes can still hit a span by chance, so those must clear a higher bar.
-            # Recovers real amplicons the segment/QS rule under-calls (matched by target_gene;
-            # plasmepsin2/3 -> the 'plasmepsin' candidates).
+            # Amplicon call (dup only): best candidate elevation_fraction >= threshold. It catches
+            # amplicons the segment/QS rule under-calls. elevation_fraction is normalised to the sample's
+            # own flanking Core, so a raised global floor is already handled, but the scattered spikes of
+            # a hyperamplified sample can still hit a span by chance, so those need a higher bar.
+            # Matched by target_gene; plasmepsin2/3 -> the 'plasmepsin' candidates.
             amp = best_amp.get(gene) or best_amp.get(re.sub(r"\d+$", "", gene))
             amp_ef = amp["elevation_fraction"] if amp else ""
             amp_top = amp["name"] if amp else ""
@@ -377,12 +335,9 @@ def main(argv: list[str] | None = None) -> int:
             ef_s = f"{amp_ef:.3f}" if isinstance(amp_ef, float) else ""
             cs = "" if g.cov_start is None else g.cov_start
             ce = "" if g.cov_end is None else g.cov_end
-            # An amplicon-only rescue promotes gt to 1 from a Genotype that never determined a
-            # segment, so cov_start/cov_end are None and the row would carry NO coverage interval at
-            # all. integrate.py needs one to co-locate the het divergence block (het_colocated), and
-            # without it baf_het can NEVER fire on an amplicon-called sample however good the block
-            # is. Fall back to the scored amplicon span, which is exactly the region that was called.
-            # A segment-derived span is tighter and more specific, so it wins whenever it exists.
+            # An amplicon-only call has no determining segment, so use the scored amplicon span as its
+            # coverage interval: integrate.py needs one to co-locate the het divergence block. A
+            # segment-derived span is more specific, so it wins when it exists.
             if gt == 1 and cs == "" and amp is not None and "amplicon" in source:
                 cs, ce = amp["start"], amp["end"]
             fo.write(f"{args.sample}\t{gene}\t{ctype}\t{gt}\t{reason}\t{g.n_contig_segments}\t"

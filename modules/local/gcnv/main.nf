@@ -1,27 +1,13 @@
 /*
- * GATK gCNV modules (stages 01 + 03), ported from MalariaGEN with numerics preserved 1:1.
- * Per-process software: pf_cnv env for the aux builder, GATK env/container for the rest.
+ * GATK gCNV, with settings that follow MalariaGEN.
  *
- * Flow: BUILD_GCNV_AUX -> PREPROCESS_INTERVALS -> ANNOTATE_INTERVALS + COLLECT_READ_COUNTS
- *       -> (per cohort) FILTER_INTERVALS -> DETERMINE_PLOIDY -> GERMLINE_CNV (COHORT)
- *       -> COLLATE_CALLS -> POSTPROCESS_CALLS (per sample).
+ * BUILD_GCNV_AUX -> PREPROCESS_INTERVALS -> ANNOTATE_INTERVALS + COLLECT_READ_COUNTS, then for each group
+ * FILTER_INTERVALS -> DETERMINE_PLOIDY -> GERMLINE_CNV -> COLLATE_CALLS -> POSTPROCESS_CALLS.
  */
 
-// ------------------------------------------------------------------ thread clamp
-// Every GATK step below is a JVM tool, and the gcnvkernel ones additionally fork a Python
-// (Theano/numpy) CHILD. Both sides size their thread pools from the processors they can SEE,
-// which is the whole machine -- not `task.cpus` -- on a bare/conda run and under `docker`
-// without a cpu quota. So each concurrently-scheduled task quietly claimed ~nproc GC/JIT
-// threads plus ~nproc BLAS/OpenMP threads, and a full box of tasks drove the load average
-// into the hundreds while Nextflow still believed it was inside its cpu pool (the pool only
-// accounts for what a task REQUESTS). Clamp both sides to the task's allocation:
-//   * -XX:ActiveProcessorCount pins Runtime.availableProcessors(), which is what sizes the
-//     GC and JIT thread counts and ForkJoinPool.commonPool -- see gatkJavaOpts().
-//   * the env vars below pin whichever BLAS numpy was linked against (MKL in the broad
-//     image, OpenBLAS in the conda env) plus numexpr/Accelerate; OMP_THREAD_LIMIT is the
-//     hard ceiling no nested parallel region can exceed, and *_DYNAMIC=FALSE stops the
-//     runtime re-expanding a team it was told to shrink.
-// conf/base.config adds a real cgroup cpu quota on top of this for docker/podman.
+// Limit threads to task.cpus. Java and the Python processes it starts (Theano, NumPy) otherwise use every
+// core of the machine. gatkJavaOpts() limits Java, and these variables limit the numeric libraries.
+// conf/base.config also sets a container CPU quota.
 def gatkThreadClamp(cpus) {
     [ "export OMP_NUM_THREADS=${cpus} OMP_THREAD_LIMIT=${cpus} OMP_DYNAMIC=FALSE",
       "export MKL_NUM_THREADS=${cpus} MKL_DYNAMIC=FALSE OPENBLAS_NUM_THREADS=${cpus}",
@@ -29,32 +15,13 @@ def gatkThreadClamp(cpus) {
     ].join('\n    ')
 }
 
-// JVM options common to every GATK call: the heap the caller sized, plus the processor pin.
-// Measured in the broad image on an 18-core box: unpinned the JVM ergonomically picks G1 with
-// ParallelGCThreads=14, ConcGCThreads=4 and CICompilerCount=12 -- ~30 threads per JVM, times
-// however many tasks are in flight. Pinned to 6 it is 6/2/3; pinned to 1 the JVM also switches
-// G1 -> SerialGC (ParallelGCThreads=0, CICompilerCount=2), which only affects the cpus=1 steps
-// (PreprocessIntervals, AnnotateIntervals, and Postprocess -- whose JVM side is a thin wrapper
-// around the Python child anyway). cpus=2 keeps G1, so COLLECT_READ_COUNTS/FILTER_INTERVALS are
-// unchanged apart from a right-sized GC thread count.
+// Java heap size and processor count.
 def gatkJavaOpts(xmx, cpus) {
     "-Xmx${xmx}m -XX:ActiveProcessorCount=${cpus}"
 }
 
-// Heap for the FOUR steps whose real work is a Theano/Python CHILD, not the JVM:
-// DetermineGermlineContigPloidy and GermlineCNVCaller, in both COHORT and CASE form. For these the
-// JVM only aggregates the count files and then hands off, so the heap must be a SMALL slice and the
-// rest of the task.memory cgroup left to the child -- the same reasoning already applied to
-// PostprocessGermlineCNVCalls below.
-//
-// `mem - 1024` did the opposite: it scaled the heap WITH the cgroup, so a 24 GB container ran a
-// 23 GB heap and left 1 GB for the Python that does the actual inference. Measured 2026-09-08 on
-// the 24-sample IMMERSE smoke test: GERMLINE_CNV was OOM-killed (exit 137) after aggregating all
-// 24 count files, i.e. exactly at the hand-off to Python. Worse, it made every memory-doubling
-// RETRY hand even more to the heap and no more to the child, so the retry could not fix it.
-//
-// A quarter of the container, capped at 8 GB and floored at 1 GB: the JVM side scales with
-// samples x intervals (2,200 samples needs more than 24 did) but has no use for tens of GB.
+// Heap for the ploidy and caller steps. Python does most of their work, so Java gets a quarter of the
+// memory, between 1 and 8 GB, and the rest is left for Python.
 def gatkTheanoXmx(mem) {
     Math.max(Math.min(mem.toMega().intValue().intdiv(4), 8192), 1024)
 }
@@ -122,7 +89,6 @@ process PREPROCESS_INTERVALS {
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
-    // Exclusion happens before binning, so no bin straddles an excluded boundary.
     def xl_flags = ([exclude_beds].flatten()).collect { "--exclude-intervals ${it}" }.join(' ')
     """
     gatk PreprocessIntervals --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
@@ -171,22 +137,15 @@ process COLLECT_READ_COUNTS {
     path intervals
 
     output:
-    // OPTIONAL: a BAM that GATK cannot PARSE yields no counts (see the script). The sample then
-    // drops out of the cohort rather than taking the run down; integrate already has a
-    // "gCNV never ran for this sample" state, and the marker file below records which and why.
+    // optional, because a BAM that GATK cannot read has no counts; the run continues without that sample
     tuple val(sample_id), path("${sample_id}.counts.tsv"), emit: counts, optional: true
-    // EVERY sample writes a status row, success or not -- that is what makes a skip legible. A
-    // marker written only on failure cannot distinguish "nothing was skipped" from "the check never
-    // ran"; a full table can, and `grep -v ok` answers it in one line.
     path "${sample_id}.gcnv_status.tsv", emit: status
 
     script:
     def xmx = task.memory.toMega().intValue() - 512
     """
-    # GATK CollectReadCounts REJECTS a BAM whose header carries >1 @RG SM value (merged BAMs),
-    # before it produces any counts. If this BAM is multi-SM, reheader it to a single SM=sample_id
-    # first (header-only rewrite; @RG lines only, so a @PG bwa CL record embedding a literal
-    # '\\tSM:...' is not miscounted). Single-SM BAMs pass through untouched.
+    # GATK rejects a BAM with more than one sample name in its @RG lines, as merged BAMs have. Rewrite the
+    # header with one name.
     printf 'sample\\tgcnv_status\\tnote\\n' > ${sample_id}.gcnv_status.tsv
     in_bam=${bam}
     nsm=\$(samtools view -H ${bam} | grep '^@RG' | grep -oE 'SM:[^[:space:]]+' | sort -u | wc -l)
@@ -198,16 +157,9 @@ process COLLECT_READ_COUNTS {
         in_bam=reheadered.bam
     fi
 
-    # A BAM that cannot be PARSED is a property of that one file and fails identically every time,
-    # so the retry ladder only burns attempts before taking the whole cohort down -- measured: one
-    # malformed BAM in 2,500 killed a run after 4 identical attempts, with the record's RG tag block
-    # missing its null terminator (java.nio.BufferUnderflowException in BinaryTagCodec). Report it
-    # as an explicit per-sample skip and continue, the same contract DELLY_CALL uses.
-    #
-    # NARROW ON PURPOSE. Only htsjdk PARSE failures are treated this way; anything else (OOM, a
-    # missing contig, a bad interval list) still exits non-zero so the retry ladder and the run's
-    # own error handling see it. An OOM exit code is excluded explicitly -- being killed mid-parse
-    # must not be mistaken for a malformed file.
+    # A malformed BAM fails the same way every time, so record it and carry on without the sample. Only
+    # parsing errors are handled this way: anything else, including running out of memory, still fails and
+    # is retried.
     rc=0
     gatk CollectReadCounts --java-options "${gatkJavaOpts(xmx, task.cpus)}" \\
         --intervals ${intervals} \\
@@ -228,11 +180,8 @@ process COLLECT_READ_COUNTS {
         exit \$rc
     fi
 
-    # GATK takes the sample name from the BAM's @RG SM tag, which need not equal sample_id
-    # (SM may carry plate/well prefixes). That name propagates through the caller into
-    # sample_name.txt and thus the POSTPROCESS_CALLS output names, so a mismatch silently
-    # splits each sample in two at INTEGRATE -- every other module keys on sample_id. Normalise
-    # SM here, on the counts header, so nothing downstream has to know.
+    # GATK names its output after the BAM's SM tag, but the rest of the pipeline uses the file name. Set the
+    # name here so that the two match later.
     awk -v s='${sample_id}' 'BEGIN{FS=OFS="\\t"} /^@RG/{for(i=1;i<=NF;i++) if(\$i ~ /^SM:/) \$i="SM:" s} {print}' \\
         ${sample_id}.counts.tsv > counts.norm.tsv && mv counts.norm.tsv ${sample_id}.counts.tsv
 
@@ -299,8 +248,7 @@ process DETERMINE_PLOIDY {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
-    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    # openmp=False, because Theano would otherwise turn it on when OMP_NUM_THREADS is above 1
     ${gatkThreadClamp(task.cpus)}
     THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk DetermineGermlineContigPloidy --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         ${input_flags} \\
@@ -334,9 +282,7 @@ process GERMLINE_CNV {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    # gCNV inference is Theano/ADVI (Python), not the JVM. Let its BLAS/OpenMP ops use the
-    # cores this task was allocated (process_high). Speedup is modest and workload-dependent
-    # -- COHORT mode with many samples / few intervals benefits most; measure before trusting.
+    # The model runs in Python and can use several threads.
     ${gatkThreadClamp(task.cpus)}
     THEANO_FLAGS="base_compiledir=tmp,openmp=True" gatk GermlineCNVCaller --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --run-mode COHORT \\
@@ -387,10 +333,7 @@ process GERMLINE_CNV {
     """
 }
 
-// ------------------------------------------------------------------ stage 03 CASE mode
-// Apply a PRE-TRAINED model (a panel-of-normals / MalariaGEN bundle) instead of training on this
-// run's samples. Intervals + bias factors + GC curve are frozen in the model, so a recurrent CNV
-// in this cohort cannot be re-fit away as "bias" (the failure of COHORT training at large n).
+// Call with an existing model, so that a common CNV in this cohort cannot be learned as normal.
 
 process MODEL_INTERVALS {
     tag 'model_intervals'
@@ -405,10 +348,7 @@ process MODEL_INTERVALS {
     path 'model.interval_list', emit: intervals
 
     script:
-    // The model's interval_list.tsv IS a GATK annotated-intervals file (@SQ header + CONTIG START
-    // END GC_CONTENT). CASE-mode read counts must be collected over exactly these intervals, so we
-    // derive the Picard interval_list straight from the model. GATK validates contig compatibility
-    // against the BAMs downstream; here we just surface the model's provenance for the run log.
+    // Reads must be counted over the same intervals the model was trained on, so take them from the model.
     """
     awk 'BEGIN{FS=OFS="\\t"} /^@/{print;next} \$1=="CONTIG"{next} {print \$1,\$2,\$3,"+","interval_"NR}' \\
         ${model_dir}/interval_list.tsv > model.interval_list
@@ -425,8 +365,7 @@ process DETERMINE_PLOIDY_CASE {
     container params.container_gatk
 
     input:
-    // model carried in the tuple so it can vary PER COHORT (each cluster its own model); for the
-    // single-model paths every cohort is paired with the same model upstream.
+    // each group is paired with its own model, or all with the same one
     tuple val(cohort), path(counts, stageAs: 'counts/*'), path(ploidy_model)
 
     output:
@@ -437,8 +376,7 @@ process DETERMINE_PLOIDY_CASE {
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
     """
     mkdir -p tmp
-    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
-    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    # openmp=False, because Theano would otherwise turn it on when OMP_NUM_THREADS is above 1
     ${gatkThreadClamp(task.cpus)}
     THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk DetermineGermlineContigPloidy --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --model ${ploidy_model} \\
@@ -457,8 +395,7 @@ process GERMLINE_CNV_CASE {
     container params.container_gatk
 
     input:
-    // model carried in the tuple -> can vary per cohort (per-cluster library); the model dir is
-    // joined back to the calls downstream for POSTPROCESS, so it is not re-emitted here.
+    // each group is paired with its own model, or all with the same one
     tuple val(cohort), path(counts, stageAs: 'counts/*'), path(ploidy_calls), path(gcnv_model)
 
     output:
@@ -467,8 +404,7 @@ process GERMLINE_CNV_CASE {
     script:
     def xmx = gatkTheanoXmx(task.memory)
     def input_flags = ([counts].flatten()).collect { "--input ${it}" }.join(' ')
-    // CASE mode: model-baked params (p-active, bias factors, GC curve, psi/ARD, coherence classes)
-    // come from the model; we pass only the calling + ADVI inference params (matched to COHORT).
+    // the other model settings are stored in the model
     """
     mkdir -p tmp
     ${gatkThreadClamp(task.cpus)}
@@ -512,9 +448,7 @@ process GERMLINE_CNV_CASE {
 }
 
 process PUBLISH_GCNV_MODEL {
-    // Publish a freshly-trained model bundle (gcnv-model + contig-ploidy-model) as a reusable
-    // panel-of-normals, in the layout the CASE path (--gcnv_model_dir / --gcnv_ploidy_model_dir)
-    // and bin/gcnv_casemode_test.sh consume. publishDir target is set in conf/modules.config.
+    // Publish a trained model in the layout that --gcnv_model_dir and --gcnv_ploidy_model_dir expect.
     tag 'publish_model'
     label 'process_single'
     conda params.conda_pf_cnv
@@ -534,8 +468,7 @@ process PUBLISH_GCNV_MODEL {
 }
 
 process PUBLISH_LIBRARY_MODEL {
-    // Publish ONE cluster's trained bundle into the library layout the APPLY path consumes:
-    // ${outdir}/gcnv_library/<cluster>/{gcnv-model,contig-ploidy-model}. publishDir in modules.config.
+    // Publish one group's model in the layout that --gcnv_model_library expects.
     tag "${cluster}"
     label 'process_single'
     conda params.conda_pf_cnv
@@ -555,7 +488,7 @@ process PUBLISH_LIBRARY_MODEL {
 }
 
 process PUBLISH_CENTROIDS {
-    // Publish the cluster centroids alongside the per-cluster models (${outdir}/gcnv_library/).
+    // Publish the group profiles that new samples are matched against.
     tag 'centroids'
     label 'process_single'
     conda params.conda_pf_cnv
@@ -590,7 +523,6 @@ process COLLATE_CALLS {
     echo -e "SAMPLE_INDEX\tSAMPLE_ID" > sample_index_map.tsv
     for d in ${calls}/SAMPLE_*; do
         idx=\$(basename "\$d" | sed 's/SAMPLE_//')
-        # sample_name.txt holds the sample id (skip any leading comment lines)
         sid=\$(grep -v '^@' "\$d/sample_name.txt" | head -1)
         echo -e "\${idx}\t\${sid}" >> sample_index_map.tsv
     done
@@ -610,19 +542,11 @@ process POSTPROCESS_CALLS {
     tuple val(sample_id), path("${sample_id}.dCR.tsv"), path("${sample_id}.intervals.vcf.gz"), path("${sample_id}.segments.vcf.gz"), emit: calls
 
     script:
-    // Like the four Theano steps above (see gatkTheanoXmx), PostprocessGermlineCNVCalls' memory
-    // pressure is NOT the JVM
-    // heap -- it spawns a Python (gcnvkernel/Theano) child to generate segments, and THAT child is
-    // the consumer (worse under x86 emulation on Apple Silicon). So the JVM heap must stay SMALL:
-    // the rest of the task.memory cgroup is the child's. The old `Xmx = mem - 512` did the opposite
-    // -- it scaled the heap WITH the cgroup, so every memory-doubling retry handed almost the whole
-    // container to the JVM and starved the child -> repeated silent exit-247 cgroup OOMs at init.
-    // Cap the heap at min(half the cgroup, 2 GB); Postprocess's JVM side needs <1 GB on Pf.
+    // Python uses most of the memory, so give Java at most 2 GB.
     def xmx = Math.min(task.memory.toMega().intValue().intdiv(2), 2048)
     """
     mkdir -p tmp
-    # NB openmp is pinned OFF: Theano enables it by itself once OMP_NUM_THREADS > 1, and
-    # this step ran without it before the clamp -- keep its compile mode (and numerics) as-is.
+    # openmp=False, because Theano would otherwise turn it on when OMP_NUM_THREADS is above 1
     ${gatkThreadClamp(task.cpus)}
     THEANO_FLAGS="base_compiledir=tmp,openmp=False" gatk PostprocessGermlineCNVCalls --java-options "${gatkJavaOpts(xmx, task.cpus)}" --tmp-dir tmp \\
         --calls-shard-path ${calls} \\
@@ -637,9 +561,7 @@ process POSTPROCESS_CALLS {
 }
 
 process COMBINE_DCR {
-    // Concatenate every per-sample denoised-copy-ratio table into ONE long-format, tidy TSV: strip
-    // the SAM-style @ header lines and the per-file column header, and append a `sample` column.
-    // Runs once after all POSTPROCESS_CALLS complete. Output is gzipped (one row per bin per sample).
+    // Combine the per-sample copy ratios into one compressed table with a `sample` column.
     tag 'combine_dcr'
     label 'process_single'
     conda params.conda_pf_cnv
@@ -658,12 +580,8 @@ process COMBINE_DCR {
     printf 'CONTIG\\tSTART\\tEND\\tLINEAR_COPY_RATIO\\tsample\\n' > combined_denoised_copy_ratios.tsv
     for f in dcr/*.dCR.tsv; do
         s=\$(basename "\$f" .dCR.tsv)
-        # GATK writes START/END 1-based INCLUSIVE. This published TSV is one of OUR reports, and
-        # every coordinate the pipeline reports is 0-based half-open, so the bins line up with the
-        # covscan track / het blocks / block BEDs without anyone converting by hand. Only the START
-        # moves (1-based inclusive [s,e] == 0-based half-open [s-1,e)); END is already correct.
-        # The re-cut is recorded in assets/results_README.md, and bin/backfill_from_results.py
-        # converts BACK when it regenerates per-sample .dCR.tsv files in GATK's own space.
+        # GATK positions are 1-based and inclusive. Subtract 1 from the start, so that this table is 0-based
+        # and half-open like the pipeline's other outputs.
         awk -v s="\$s" -F'\\t' -v OFS='\\t' '!/^@/ && \$1!="CONTIG" { \$2 = \$2 - 1; print \$0, s }' "\$f" \\
             >> combined_denoised_copy_ratios.tsv
     done

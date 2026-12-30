@@ -1,4 +1,4 @@
-"""hetblock unit tests: strand-bias verdict (against the §7 archetype) and block finding."""
+"""hetblock unit tests: strand-bias verdict, block finding, bridging, and the BED/summary outputs."""
 
 from pf_cnv.hetblock import (
     HetResult,
@@ -14,7 +14,7 @@ from pf_cnv.hetblock import (
 
 
 def test_archetype_artifact_is_dropped():
-    # Pf3D7_12_v3:975431 archetype: fwd alt 2/1465, rev alt 1021/2251 (strand-restricted)
+    # strand-restricted artifact: fwd alt 2/1465, rev alt 1021/2251
     v = strand_bias_verdict(ref_fwd=1463, alt_fwd=2, ref_rev=1230, alt_rev=1021)
     assert v.drop
     assert v.vaf_fwd < 0.01 and v.vaf_rev > 0.4
@@ -49,18 +49,18 @@ def test_find_block_respects_gap():
 
 
 # --------------------------------------------------------------------------- #
-# covers_gene: does the block hit the GENE BODY, not just the wide call window?
+# covers_gene: does the block hit the gene body, not just the wide call window?
 # --------------------------------------------------------------------------- #
 CRT_GENE = (403222, 406317)
 
 
 def test_covers_gene_dup_requires_containment():
-    # dup: the amplification must ENCOMPASS the gene body (naivecov's rule)
+    # dup: the amplification must encompass the gene body (naivecov's rule)
     assert covers_gene(401883, 412466, *CRT_GENE) == "TRUE"
     assert covers_gene(403222, 406317, *CRT_GENE) == "TRUE"        # exact bounds count
-    # overlaps but does not contain -- the real CRT near-miss (5' short by 398 bp)
+    # overlaps but does not contain (5' short by 398 bp)
     assert covers_gene(403620, 412466, *CRT_GENE) == "FALSE"
-    # entirely downstream of the gene (the distal Uganda block)
+    # entirely downstream of the gene
     assert covers_gene(418720, 441736, *CRT_GENE) == "FALSE"
 
 
@@ -117,7 +117,7 @@ def test_subthreshold_bed_also_carries_covers_gene(tmp_path):
     toks = sub.read_text().strip().split("\t")[3].split("|")
     assert toks[0:3] == ["S1", "CRT", "het_block"]
     assert toks[5] == "nsites=3"
-    assert toks[6] == "subthreshold=few_sites", "the near-miss REASON is the sub track's whole job"
+    assert toks[6] == "subthreshold=few_sites", "the sub track must state the near-miss reason"
 
 
 # --------------------------------------------------------------------------- #
@@ -137,7 +137,7 @@ def test_find_blocks_empty():
 
 
 def test_bed_writes_one_row_per_qualifying_block(tmp_path):
-    # the real Uganda architecture: gene-proximal block + a denser distal one
+    # a gene-proximal block + a denser distal one
     prox, dist = (401883, 414302, 23), (418720, 441736, 36)
     r = _result(block_start=dist[0], block_end=dist[1], n_block_sites=dist[2],
                 blocks=[prox, dist])
@@ -146,9 +146,9 @@ def test_bed_writes_one_row_per_qualifying_block(tmp_path):
     lines = main.read_text().strip().split("\n")
     assert len(lines) == 2
     names = [ln.split("\t")[3] for ln in lines]
-    # coordinate order, per-row nsites, and the distal block reports BOTH gene predicates as
-    # FALSE: it cleared every threshold but never reaches the CRT body, so it stays visible in the
-    # track without counting as evidence about CRT (the old `off_gene` token said this).
+    # coordinate order, per-row nsites, and the distal block reports both gene predicates as FALSE:
+    # it cleared every threshold but never reaches the CRT body, so it stays visible in the track
+    # without counting as evidence about CRT
     assert names[0].startswith("S1|CRT|het_block|overlaps_gene=TRUE|") and "nsites=23" in names[0]
     t1 = names[1].split("|")
     assert t1[0:4] == ["S1", "CRT", "het_block", "overlaps_gene=FALSE"]
@@ -173,8 +173,8 @@ def test_summary_blocks_column_round_trips(tmp_path):
     hdr, row = out.read_text().strip().split("\n")
     cols = dict(zip(hdr.split("\t"), row.split("\t")))
     assert cols["n_blocks"] == "2"
-    # blocks are held 1-based inclusive internally and REPORTED 0-based half-open, so only the
-    # starts move -- 401883 -> 401882. Subtracting from the ends too would shorten every block.
+    # blocks are held 1-based inclusive internally and reported 0-based half-open, so only the
+    # starts move (401883 -> 401882)
     assert cols["blocks"] == "401882-414302:23;418719-441736:36"
 
 
@@ -190,7 +190,7 @@ def test_summary_blocks_column_empty_when_none(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# `present` is about THE GENE, not the (mostly non-gene) call window
+# `present` is about the gene, not the (mostly non-gene) call window
 # --------------------------------------------------------------------------- #
 def _sites(*spans):
     """het records at 200 bp spacing across each (start, end)."""
@@ -247,7 +247,7 @@ def test_no_gene_bounds_falls_back_to_window_wide_presence():
 # anchored block bridging
 # --------------------------------------------------------------------------- #
 def test_bridging_joins_two_blocks_across_a_wide_gap():
-    # two dense blocks 16 kb apart -- the chr11 13-11++ shape (7.7-14.5 kb internal gaps)
+    # two dense blocks 16 kb apart
     left = [1000, 1500, 2000, 2500, 3000]
     right = [19000, 19500, 20000, 20500, 21000]
     assert find_blocks(left + right, max_gap=4000) == [(1000, 3000, 5), (19000, 21000, 5)]
@@ -256,7 +256,7 @@ def test_bridging_joins_two_blocks_across_a_wide_gap():
 
 
 def test_bridging_never_chains_isolated_sites():
-    # THE reason bridging exists rather than a larger max_gap: scattered singletons must stay apart
+    # the reason bridging exists rather than a larger max_gap: scattered singletons must stay apart
     scattered = [1000, 20000, 40000, 60000, 80000]
     assert find_blocks(scattered, max_gap=4000,
                        bridge_gap=25000, bridge_min_sites=5) == [
@@ -268,7 +268,7 @@ def test_bridging_absorbs_a_stray_between_two_anchors_but_it_cannot_end_a_bridge
     left = [1000, 1500, 2000, 2500, 3000]
     stray = [11000]
     right = [19000, 19500, 20000, 20500, 21000]
-    # the stray is swallowed and COUNTED (11 sites), and the bridge is measured anchor-to-anchor
+    # the stray is swallowed and counted (11 sites), and the bridge is measured anchor-to-anchor
     assert find_blocks(left + stray + right, max_gap=4000,
                        bridge_gap=20000, bridge_min_sites=5) == [(1000, 21000, 11)]
     # ...but a stray alone cannot pull an anchor across: drop the right block and nothing merges
@@ -305,7 +305,7 @@ def test_find_block_still_returns_the_densest_run_and_honours_bridging():
 
 
 def test_max_block_gap_reports_what_bridging_would_have_to_span():
-    # the measurement column: two qualifying blocks 18 kb apart (430000 -> 412000 = 18000)
+    # two qualifying blocks 18 kb apart (412000 -> 430000)
     r = summarize(_sites((401000, 412000), (430000, 440000)),
                   n_candidate=120, n_artifact=0, n_blacklist=0,
                   sample="S", chrom="Pf3D7_07_v3", start=363968, end=442800,
@@ -332,7 +332,7 @@ def test_max_block_gap_is_none_with_a_single_block():
 
 
 def test_sor_flags_the_archetype_artifact():
-    """The doc's §4 archetype (alt almost entirely on one strand) is well over GATK's cutoff."""
+    """The archetype artifact (alt almost entirely on one strand) is well over GATK's cutoff."""
     assert strand_odds_ratio(ref_fwd=1463, alt_fwd=2, ref_rev=1230, alt_rev=1021) > 3
 
 
@@ -341,11 +341,8 @@ def test_sor_keeps_a_balanced_het():
 
 
 def test_sor_is_scale_invariant():
-    """The whole point of an effect size: 10x the depth, same answer.
-
-    The Fisher Phred on these same two tables goes from ~9 to ~88 -- which is why the Phred arm
-    was a depth-varying filter and SOR replaces it.
-    """
+    """An effect size gives the same answer at 10x the depth; a Fisher Phred on these two tables
+    does not."""
     small = strand_odds_ratio(ref_fwd=100, alt_fwd=95, ref_rev=110, alt_rev=100)
     big = strand_odds_ratio(ref_fwd=1000, alt_fwd=950, ref_rev=1100, alt_rev=1000)
     assert abs(small - big) < 0.05
@@ -364,7 +361,7 @@ def test_phred_arm_can_be_re_enabled():
     assert v.drop and any(r.startswith("fisherSB=") for r in v.reasons)
 
 
-def test_a_mild_skew_no_longer_depends_on_depth():
+def test_sor_of_a_fixed_skew_does_not_depend_on_depth():
     """Per-strand VAF 0.40/0.25 -- above the ratio rule, so only the bias arm can drop it."""
     def counts(depth):
         h = depth // 2

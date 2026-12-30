@@ -1,20 +1,10 @@
-# regions-2026_07.onebased.txt -- 1-based, inclusive; columns: chrom  start  end  class
+# Pf3D7 v3 genome regions. 1-based, inclusive. Columns: chrom  start  end  class
 #
-# Derived from regions-20130225.onebased.txt (MalariaGEN) with the Core boundary on
-# chr08/chr11/chr13 extended per NJH experimentation, 2026-07. Source values were supplied
-# zero-based and interpreted as half-open ends, so the last Core base is the one-based
-# coordinate shown; SubtelomericHypervariable begins at the next base.
-#
-#   Pf3D7_08_v3  Core end 1365730 -> 1387982   (+22252; brings hrp2 1374236-1375299 into Core)
-#   Pf3D7_11_v3  Core end 2003320 -> 2003328   (+8)
-#   Pf3D7_13_v3  Core end 2791900 -> 2844785   (+52885; brings hrp3 2840727-2841703 into Core)
-#
-# One further correction, unrelated to the above: the final Pf3D7_05_v3 row ended at 1343577 in
-# the 20130225 file, 20 bp past the contig (3D7 v3 chr05 is 1343557). Every other contig ends
-# exactly on its length, so this is a transposition typo. Corrected to 1343557 -- GATK validates
-# --exclude-intervals against the sequence dictionary and rejects out-of-bounds intervals.
-#
-# All other rows are byte-identical to the 20130225 file.
+# From the MalariaGEN regions file (regions-20130225), with these changes:
+#   Pf3D7_08_v3  Core ends at 1387982 instead of 1365730, so that it includes hrp2
+#   Pf3D7_11_v3  Core ends at 2003328 instead of 2003320
+#   Pf3D7_13_v3  Core ends at 2844785 instead of 2791900, so that it includes hrp3
+#   Pf3D7_05_v3  the last region ends at 1343557, the end of the chromosome
 Pf3D7_01_v3	1	27336	SubtelomericRepeat
 Pf3D7_01_v3	27337	92900	SubtelomericHypervariable
 Pf3D7_01_v3	92901	457931	Core

@@ -1,11 +1,9 @@
 """fws_merge: the split-BAM outer-join must reproduce the un-split full-cohort AD table exactly.
 
-Strategy: model per-sample, per-site allele read counts (the one thing that does NOT depend on
-cohort composition), then generate -- by an independent oracle -- both (a) the full-cohort AD table
-bcftools would emit over ALL bams and (b) the per-group tiles it would emit over each BAM subset
-(with the <*> non-ref rows split mode keeps). merge_tiles(tiles) must equal the full-cohort table
-cell-for-cell, and pf_cnv.fws must score both identically. If the join's semantics ever drift from
-"faithful to full cohort", this fails.
+Models per-sample, per-site allele counts, then independently generates (a) the full-cohort AD table
+bcftools would emit over all BAMs and (b) the per-group tiles it would emit over each BAM subset, with
+the <*> non-ref rows kept. merge_tiles(tiles) must equal the full-cohort table cell for cell, and
+pf_cnv.fws must score both identically.
 """
 
 import numpy as np
@@ -43,7 +41,7 @@ def _cell(counts, ref, alt):
 
 
 def _full_cohort_rows():
-    """What one mpileup over ALL bams -> norm -m- -> query would produce (minus <*>)."""
+    """What one mpileup over all bams -> norm -m- -> query would produce (minus <*>)."""
     rows = {}
     for _shard, chrom, pos, ref, counts in MODEL:
         listed = sorted({a for c in counts for a in c if a != ref and c[a] > 0})
@@ -131,9 +129,8 @@ def test_missing_header_is_rejected(tmp_path):
 
 
 def test_single_group_equals_full_cohort(tmp_path):
-    """One group holding ALL samples per shard -- the degenerate case fws_bam_batch produces whenever
-    the cohort is <= the batch size (the default path for small cohorts). No cross-fill is ever needed
-    and the <*> rows are dropped, so the merge must still equal the full-cohort table cell-for-cell."""
+    """One group holding all samples per shard, as fws_bam_batch produces when the cohort fits in one
+    batch. No cross-fill is needed and the <*> rows are dropped."""
     all_idx = list(range(len(SAMPLES)))
     tiles = {}  # shard -> lines
     for shard, chrom, pos, ref, counts in MODEL:

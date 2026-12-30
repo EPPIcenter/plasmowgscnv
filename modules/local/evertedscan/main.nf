@@ -1,14 +1,6 @@
 /*
- * De-novo everted-pair (tandem junction) discovery over coverage-discovered blocks.
- *
- * The curated-breakpoint faceaway line reaches only ~42% recall against gCNV copy number, and
- * 8 of its 14 missed carriers have ZERO everted evidence at ANY catalogued breakpoint -- the
- * junction is not in the catalogue at all, so no threshold recovers them. This searches the
- * blocks the coverage lines already found instead of a fixed list. See src/pf_cnv/evertedscan.py.
- *
- * Runs on every sample, but a candidate from a covscan `swga_like` library is reported with
- * discovery_call=0 (sWGA everted background is 2.4x higher); the module itself needs no gate,
- * the scanner reads covscan's coverage_class.
+ * Search the depth blocks for tandem junctions, including ones that are not in the curated breakpoint list.
+ * In samples with sWGA-like coverage, junctions are listed with discovery_call=0.
  */
 
 process EVERTEDSCAN {
@@ -52,9 +44,7 @@ process EVERTEDSCAN {
 
 
 /*
- * Coverage confirmation for the junctions EVERTEDSCAN proposed. Consumes the per-sample mosdepth
- * COVERAGE the run already produced -- not covscan's calls -- so there is no DAG cycle even though
- * evertedscan itself consumes covscan's blocks. Writes a verdict column; changes no call.
+ * Check whether read depth agrees with each junction. Adds a verdict; changes no call.
  */
 process EVERTED_CONFIRM {
     tag 'everted_confirm'

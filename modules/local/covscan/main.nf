@@ -1,15 +1,8 @@
 /*
- * Sliding-window coverage CNV scan -- a model-free evidence line alongside gCNV.
+ * Read-depth CNV scan that needs no trained model.
  *
- * Owns its coverage rather than sharing COVERAGE_CLUSTER's: clustering wants windows large enough
- * for a stable bias profile (10 kb) and covscan wants them small enough to place a breakpoint
- * (500 bp), and one setting cannot serve both. The cost is a second mosdepth pass, which is the
- * cheapest thing in the pipeline.
- *
- * Two passes, because one window size cannot serve discovery and per-locus sensitivity: at
- * 20 tiles CRT recall was 68% and GCH1 3% with genome-wide FP under 1%; at 8 tiles they were 86%
- * and 24% but specificity fell. The coarse pass scans the genome, the fine pass rescans the call
- * regions only, and the locus table carries both verdicts.
+ * Runs mosdepth itself, because it needs smaller windows than the clustering does. A coarse pass covers the
+ * genome and a fine pass covers the call regions. See docs/COVSCAN.md.
  */
 
 process COVSCAN_WINDOWS {
@@ -40,7 +33,6 @@ process COVSCAN_MOSDEPTH {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    // Off by default -- one file per sample, and at 500 bp that is ~42k rows each.
     publishDir "${params.outdir}/covscan/mosdepth", mode: params.publish_dir_mode,
                enabled: params.publish_covscan_mosdepth
 
@@ -64,18 +56,12 @@ process COVSCAN {
     container params.container_pf_cnv
 
     publishDir "${params.outdir}/covscan", mode: params.publish_dir_mode
-    // The block BEDs join the shared blocks/ tree rather than living under covscan/, so all five
-    // coverage/BAF/SV lines can be intersected from one directory with one name convention
-    // (pf_cnv.blockbed). Split target vs de-novo: they answer different questions.
     publishDir "${params.outdir}/blocks/covscan", mode: params.publish_dir_mode,
                pattern: 'covscan_blocks.bed'
     publishDir "${params.outdir}/blocks/covscan_discovery", mode: params.publish_dir_mode,
                pattern: 'covscan_discovery_blocks.bed'
-    // Discovery is a cohort-level REPORT, not a per-(sample,gene) evidence line, so it does not
-    // fit integrate's join and is deliberately not consumed there. It is published alongside the
-    // calls anyway, because that is where someone reviewing results will look for "what else did
-    // we find" -- see covscan_discovered.tsv's bound_concordance / carrier_fraction columns for
-    // ranking it.
+    // Discovered loci describe the cohort rather than one sample and gene, so integrate does not use them.
+    // They are published beside the calls for review.
     publishDir "${params.outdir}/integrate", mode: params.publish_dir_mode,
                pattern: 'covscan_discovered*.tsv'
 
@@ -93,7 +79,7 @@ process COVSCAN {
 
     output:
     path 'covscan_segments.bed',  emit: segments
-    // the same segments in the SHARED blocks/ schema, split target vs de-novo
+    // the same segments in the format shared by all of blocks/
     path 'covscan_blocks.bed',    emit: blocks
     path 'covscan_discovery_blocks.bed', emit: discovery_blocks
     path 'covscan_loci.tsv',      emit: loci
@@ -101,40 +87,26 @@ process COVSCAN {
     path 'covscan_coverage_class.tsv', emit: covclass
     path 'covscan_track.tsv.gz', emit: track, optional: true
     path 'covscan_discovered.tsv', emit: discovered, optional: true
-    // one row per (candidate, carrier) with that carrier's z and copy ratio -- discovery's carrier
-    // list is 60-70% precise and the strength separates true from false (AUC 0.79-0.92), so the
-    // cut belongs downstream in a table rather than in the scan's own thresholds
+    // one row per discovered locus and carrier, with the strength of the signal
     path 'covscan_discovered_carriers.tsv', emit: discovered_carriers, optional: true
 
     script:
-    // Nulls are built per prep group. Coverage bias is a property of the library prep, so a cohort
-    // mixing preps has no single meaningful null -- pooling the 5-prep global cohort made prep
-    // membership the dominant signal and the scan fired on it (26-48% FP per locus, 171 segments
-    // per sample). Split by group that fell to under 1% and 3 segments per sample.
+    // Samples are compared within their group, because coverage bias comes from the library prep.
     def manifest = cohort_manifest.name != 'NO_MANIFEST.txt' ? "--cohort-manifest ${cohort_manifest}" : ''
-    // GC correction is per-sample and runs before grouping -- see gc_correct() for why that is
-    // not the ordering mistake SVD made (the trend differs BETWEEN samples in a group, so the
-    // shared baseline cannot take it off).
-    // --footprints is REQUIRED, not optional: without it covscan skips per-locus scoring entirely
-    // and never writes covscan_loci.tsv, which this process declares as an output.
+    // Without --footprints, covscan does not write covscan_loci.tsv, which this process requires.
     def disc = params.covscan_discover ? '--discover' : ''
     def par = paralogs.name != 'NO_PARALOGS.txt' ? "--paralog-bed ${paralogs}" : ''
-    // Add-on loci (assets/extra_regions.onebased.tsv, rows opting in via `lines`). Scored per-locus and as a
-    // footprint over their own span, but never promoted to call_regions -- see read_extra_regions.
+    // extra regions whose `lines` column names covscan; scored, but not call regions
     def xreg = extra_regions.name != 'NO_EXTRA_REGIONS.txt' ? "--extra-regions ${extra_regions}" : ''
-    // Known CNV-negatives for the per-group null. Reference selection is otherwise on library
-    // dispersion alone, which does not keep carriers out of the null; this is a preference, and a
-    // group whose neutrals cannot fill --ref-min-n falls back to dispersion. Same list gCNV trains on.
+    // known CNV-negative samples, preferred as references
     def neu = neutral_samples.name != 'NO_NEUTRALS.txt' ? "--neutral-samples ${neutral_samples}" : ''
-    // Known-artifact loci: discovery candidates overlapping one are DROPPED (the reason is logged
-    // and --keep-blacklisted annotates instead). Sentinel to disable, as for paralogs.
+    // known artifacts: dropped from discovery, or only flagged with covscan_keep_blacklisted
     def bl = ''
     if (artifact_blacklist.name != 'NO_BLACKLIST.txt') {
         bl = "--artifact-blacklist ${artifact_blacklist}"
         if (params.covscan_keep_blacklisted) { bl += ' --keep-blacklisted' }
     }
-    // Default scope is the call regions +/- --fine-pad; a BED overrides it and
-    // covscan_emit_track_genome takes the whole scanned genome (expensive, see the param note).
+    // the call regions by default, or a BED, or the whole genome
     def trk = params.covscan_emit_track
         ? '--emit-track' + (params.covscan_emit_track_bed_fnp
             ? " --emit-track-bed ${file(params.covscan_emit_track_bed_fnp, checkIfExists: true)}"

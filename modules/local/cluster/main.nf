@@ -1,7 +1,5 @@
 /*
- * De-novo coverage-bias clustering (Part B): assign samples to cohorts by their genome-wide
- * relative-coverage profile, so gCNV trains only same-bias samples together. Produces a cohort
- * manifest that COVERAGE_GCNV can consume.
+ * Group samples with similar coverage across the core genome, so that gCNV trains them together.
  */
 
 process MAKE_CORE_WINDOWS {
@@ -31,9 +29,6 @@ process MOSDEPTH_WINDOWS {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    // Off by default -- one file per sample per window set, which gets large at small windows.
-    // Enable with --publish_cluster_mosdepth true when the profiles are wanted directly
-    // (re-thresholding stable-region analyses, cluster_explore.py, finer-window reruns).
     publishDir "${params.outdir}/cluster/mosdepth", mode: params.publish_dir_mode,
                enabled: params.publish_cluster_mosdepth
 
@@ -69,18 +64,13 @@ process COVERAGE_CLUSTER {
     path 'cluster_excluded_samples.tsv', emit: excluded
 
     script:
-    // Windows overlapping a KNOWN CNV locus are dropped before clustering. Clustering groups by
-    // library bias, but it runs on depth, and a complete deletion is ~8x larger there than any bias
-    // difference -- measured on the 2204-sample run, 4 windows (0.19% of the genome) explained 60.7%
-    // of one cluster's separation, so carriers self-segregated into a cluster with 8 neutrals and
-    // gCNV skipped it. Costs ~1% of the genome.
+    // Leave out known CNV regions. A complete deletion differs far more than any library bias, so carriers
+    // would otherwise form a group of their own.
     def excl = exclude_regions.name != 'NO_EXCLUDE.txt'
         ? "--exclude-regions ${exclude_regions instanceof List ? exclude_regions.join(' ') : exclude_regions}"
         : ''
 
     def k_arg = params.cluster_k ? "--k ${params.cluster_k}" : "--distance-threshold ${params.cluster_distance_threshold}"
-    // Depth gate. Off by default: excluding is not free -- on the 2204-sample cohort a 5x cut
-    // would have removed 42 known carriers, 22 of which the pipeline currently calls.
     def depth_arg = "--min-median-depth ${params.cluster_min_median_depth} " +
                     "--out-excluded cluster_excluded_samples.tsv"
     """
@@ -94,7 +84,7 @@ process COVERAGE_CLUSTER {
 }
 
 process CLUSTER_MATCH {
-    // Route NEW samples to the nearest saved cluster (by mosdepth profile vs the library centroids).
+    // Match new samples to the closest group in a saved library.
     tag 'cluster_match'
     label 'process_single'
     conda params.conda_pf_cnv

@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 """Build assets/covscan_artifact_blacklist.bed from per-cohort covscan discovery runs.
 
-THE TEST IS CROSS-COHORT RECURRENCE AT A STABLE CARRIER FRACTION, and it is the only candidate-level
-discriminator that works. Signal strength does not: median carrier z runs 6.8-8.4 at known loci
-against 6.1-7.9 at novel candidates, and on the global cohort the novel ones score HIGHER. The
-strongest candidates in the control cohort are novel deletions (median z 21.5, 18.4) well above
-MDR1 (10.2). Ranking on cleanliness would promote exactly the wrong things.
-
-What does work is that a real segregating polymorphism VARIES BY POPULATION. A locus that holds the
-same carrier fraction across a Ugandan sWGA cohort, a Cambodia-heavy global set and a mixed control
-set is not segregating -- it is the reference mis-mapping the same way every time.
+A candidate is blacklisted when it recurs across independent cohorts at a stable carrier fraction. A
+real segregating polymorphism varies in frequency between populations, whereas a reference region
+that mismaps does so in the same way everywhere. Signal strength is not used, because an artifact can
+score as strongly as a real event.
 
 Usage:
-    build_covscan_blacklist.py --discovered ctrl=ctrl_discovered.tsv \\
-                               --discovered hrp=hrp_discovered.tsv \\
-                               --discovered global=glob_discovered.tsv \\
+    build_covscan_blacklist.py --discovered cohortA=cohortA_discovered.tsv \\
+                               --discovered cohortB=cohortB_discovered.tsv \\
+                               --discovered cohortC=cohortC_discovered.tsv \\
                                --out assets/covscan_artifact_blacklist.bed
 
-Deliberately NOT included: paralog overlap. `n_paralog_genes` is a per-run hint (48% of novel
-candidates overlap a paralog against 9% of catalogued loci), but a real event can sit next to a
-paralog -- MDR1, plasmepsin2 and CRT each overlap zero, yet blacklisting on paralogy alone would be
-a filter on proximity rather than on evidence. It stays annotation.
+Paralog overlap (`n_paralog_genes`) is written as annotation only: a real event can sit next to a
+paralog.
 """
 from __future__ import annotations
 
@@ -36,7 +29,7 @@ def load(fn: str) -> list[dict]:
 
 
 def overlaps(a: dict, b: dict, tol: int) -> bool:
-    """Same direction and reciprocally close bounds -- the same locus rediscovered, not a neighbour."""
+    """Same direction and chromosome, with both bounds within `tol` bp."""
     if a["direction"] != b["direction"] or a["chrom"] != b["chrom"]:
         return False
     return (abs(int(a["start"]) - int(b["start"])) <= tol
@@ -48,28 +41,23 @@ def main(argv: list[str] | None = None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--discovered", action="append", required=True, metavar="NAME=FILE",
                    help="cohort label = its covscan_discovered.tsv (repeatable). Cohorts must be "
-                        "INDEPENDENT -- different populations and ideally different library preps; "
-                        "two runs of the same samples prove nothing.")
+                        "independent: different samples from different populations, ideally with "
+                        "different library preps")
     p.add_argument("--min-cohorts", type=int, default=0,
                    help="recur in at least this many cohorts (default: all of them)")
     p.add_argument("--match-tol", type=int, default=15000,
                    help="bp tolerance when matching the same locus across cohorts")
     p.add_argument("--max-frac-spread", type=float, default=0.10,
-                   help="max (highest - lowest) carrier fraction across cohorts. A REAL locus "
-                        "varies by population; this is the stability test, and it is what "
-                        "separates an artifact from a genuinely widespread variant.")
+                   help="max (highest - lowest) carrier fraction across cohorts; a larger spread is "
+                        "treated as population variation, not an artifact")
     p.add_argument("--pad", type=int, default=0, help="bp padding on each emitted interval")
     p.add_argument("--exclude", default="assets/covscan_blacklist_curated_exclusions.bed",
-                   help="BED of loci the recurrence rule would blacklist but which must stay "
-                        "visible (col 4 = why). The rule cannot separate a mapping artifact from a "
-                        "globally common polymorphism -- both hold their frequency across "
-                        "populations -- and breakpoint spread cannot break the tie either, since "
-                        "MAD is tight for an artifact AND for a single ancestral polymorphism. "
-                        "The tie is broken on gene content, by hand, in this file.")
+                   help="BED of loci to keep off the blacklist even though they recur (col 4 = "
+                        "why). Recurrence cannot separate a mapping artifact from a polymorphism "
+                        "that is common everywhere, so those are listed here by hand")
     p.add_argument("--call-regions", default="assets/call_regions.onebased.tsv",
-                   help="REFUSE to blacklist anything overlapping a catalogued call region. This "
-                        "guard is the point: a blacklist that can silence MDR1 or hrp3 is worse "
-                        "than no blacklist. Pass an empty string only if you know why.")
+                   help="never blacklist anything overlapping a call region in this table. An empty "
+                        "string disables the guard")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
 
@@ -81,15 +69,12 @@ def main(argv: list[str] | None = None) -> int:
         cohorts[name] = load(fn)
     need = args.min_cohorts or len(cohorts)
     if len(cohorts) < 2:
-        p.error("cross-cohort recurrence needs at least 2 cohorts; one cohort proves nothing")
+        p.error("cross-cohort recurrence needs at least 2 cohorts")
     if need > len(cohorts):
         p.error(f"--min-cohorts {need} exceeds the {len(cohorts)} cohorts given")
 
-    # EVERY candidate in EVERY cohort is a potential anchor. Anchoring on one cohort only would
-    # let that cohort veto: with --min-cohorts below the total, a locus absent from the anchor
-    # could never be emitted however many others carry it. That is not hypothetical -- the Uganda
-    # cohort (374, all-sWGA, noisy) misses loci the other three agree on, and anchoring there
-    # silently cut the blacklist from 5 regions to 2.
+    # Anchor on every candidate in every cohort. Anchoring on one cohort would let it veto: with
+    # --min-cohorts below the total, a locus absent from the anchor could never be emitted.
     kept: list[tuple] = []
     for anchor_name, anchor in cohorts.items():
         rest = {k: v for k, v in cohorts.items() if k != anchor_name}
@@ -117,9 +102,8 @@ def main(argv: list[str] | None = None) -> int:
                       f"paralog_genes={npar}")
             kept.append((cand["chrom"], min(starts) - args.pad, max(ends) + args.pad, reason))
 
-    # Merge overlapping intervals. The same artifact is rediscovered at slightly shifted bounds in
-    # each cohort, and anchoring on one cohort emits one row per anchor candidate -- so without
-    # this the BED carries near-duplicates of one locus.
+    # Merge overlapping intervals: the same locus is emitted once per anchor cohort, at slightly
+    # shifted bounds.
     kept.sort(key=lambda r: (r[0], r[1]))
     merged: list[list] = []
     for chrom, s, e, reason in kept:
@@ -151,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             keep.append([chrom, s, e, reasons])
         merged = keep
 
-    # The guard. A real locus must never be silenced by this file.
+    # Never blacklist a call region.
     if args.call_regions:
         regions = []
         with open(args.call_regions) as fh:

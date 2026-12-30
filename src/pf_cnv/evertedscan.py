@@ -1,48 +1,24 @@
 """De-novo everted-pair (tandem-junction) discovery over coverage-discovered blocks.
 
-Where ``faceaway`` TESTS a fixed catalogue of curated breakpoints, this SEARCHES: it takes the
-blocks the coverage lines already found (covscan discovery / covscan / naivecov / gCNV block BEDs,
-all of which share one name schema) and asks whether a tandem junction sits inside them, by
-clustering everted read pairs on BOTH anchors at once.
+``faceaway`` tests a fixed catalogue of curated breakpoints; this searches. It takes the blocks the
+coverage lines found (covscan discovery, covscan, naivecov and gCNV block BEDs, which share one name
+schema) and looks for a tandem junction inside them by clustering everted read pairs on both anchors
+at once.
 
-Why this exists, measured on the 94-sample mixed cohort (see the faceaway audit):
+A real tandem junction gives a tight, reciprocal cluster: the reverse reads pile up just right of the
+left breakpoint and their forward mates just left of the right breakpoint, with an apparent insert
+equal to the amplicon size. sWGA chimeras and repeat mismapping give a smeared, non-reciprocal cloud,
+so anchor tightness is a filter alongside the pair count.
 
-* Scored against gCNV copy number, the catalogue-based faceaway test reaches **41.7% recall**.
-  Of the 14 missed carriers, **8 have zero everted evidence at any catalogued breakpoint** -- the
-  junction is simply not in the 47-row catalogue. No threshold can recover those.
-* Only **11.7%** of unique everted pairs in that cohort land in a catalogued end window.
-* `FCR3-UCSF` is the proof case: zero evidence at every catalogued MDR1 breakpoint, yet its real
-  junction clusters cleanly at ``Pf3D7_05_v3:946,600 -> 976,000`` with 124 unique pairs.
+The table is a report, not a call: integrate does not read it. Not every duplication produces everted
+pairs, so an empty table is not evidence of absence. Each row carries the evidence behind it
+(``n_pairs``, ``span``, anchor spreads, ``median_mapq``, and the cluster's share of the block's
+everted pairs) and is annotated against the curated catalogue (``known_breakpoint`` / ``novelty``,
+within ``--known-tol``).
 
-BUT -- and this bounds the claim -- when scored the same way, de-novo discovery ALONE reaches only
-16.7% recall at 33% precision, well BELOW the catalogue. Of the 14 carriers the catalogue misses it
-recovers just 2 (FCR3-UCSF MDR1, Pf7G8 GCH1); for most of the rest (PfDd2/PfHB3/W2/D10 GCH1, the
-PG039x MDR1 series) it finds nothing either, which means those junctions are invisible to everted
-pairs altogether rather than merely uncatalogued. This is a DISCOVERY AID -- it localises a real
-junction to ~20 bp and rediscovers known ones to within 20 bp of their catalogued coordinates --
-not a detector.
-
-**So it is published as a REPORT, never a call.** The table lands in ``<outdir>/everted/`` and is
-not wired into integrate (same standalone treatment as Delly). Every row carries the evidence it
-was found on -- ``n_pairs``, ``span``, both anchor spreads, ``median_mapq``, and
-``block_everted_total`` / ``frac_block_everted`` (how big the everted pool in that block was, and
-what share this cluster is) -- so a reader can weigh it without rerunning anything. Each row is
-also annotated against the curated catalogue (``known_breakpoint`` / ``novelty``) within
-``--known-tol``, because the useful question is which boundaries are NEW. Intended use is
-intersection with covscan's de-novo findings and follow-up on anything that survives; there is no
-solid truth set for novel boundaries, so nothing here should be treated as a confirmed event.
-
-A real tandem junction gives a **tight, reciprocal** cluster: the reverse reads pile just right of
-the left breakpoint and their forward mates just left of the right breakpoint, with an apparent
-insert equal to the amplicon size. sWGA/phi29 chimeras and repeat mismapping give a smeared,
-non-reciprocal, low-MAPQ cloud -- which is why anchor tightness, not raw count, is the filter.
-
-sWGA GATING (project directive). Everted background is 2.4x higher on sWGA-like libraries
-(0.935% of clean reads vs 0.386%) and the numerator carries 1.33x coordinate-duplicate inflation
-vs 1.14x, so de-novo search there is dominated by false junctions. Rather than a bespoke
-classifier, this reads covscan's existing per-sample ``coverage_class``: candidates from a
-``swga_like`` sample are still REPORTED (so nothing is hidden) but carry ``discovery_call=0`` and
-``status=swga_suppressed``, the same standalone-line treatment Delly gets.
+sWGA libraries have a high everted background, so candidates from a sample whose covscan
+``coverage_class`` is ``swga_like`` are reported with ``discovery_call=0`` and
+``status=swga_suppressed``.
 """
 
 from __future__ import annotations
@@ -90,13 +66,11 @@ class Junction:
     left_spread: int
     right_spread: int
     median_mapq: float
-    # how much was LOOKED AT to find it, so a reader can weigh the evidence without rerunning:
+    # size of the pool this cluster was drawn from
     block_everted_total: int = 0      # every everted pair harvested in this block
     frac_block_everted: float = 0.0   # this cluster's share of that pool
-    # Direction of the COVERAGE block this junction sits in. A real tandem duplication MUST
-    # elevate coverage, so `del` (or nothing) beside an everted cluster is the mismapping
-    # signature -- this is what unmasked the DBLMSP<->DBLMSP2 case, where 21/21 carriers had a
-    # covscan de-novo DELETION and no dup anywhere in 2,204 samples despite MAPQ 60 throughout.
+    # Direction of the coverage block the junction sits in. A real tandem duplication raises
+    # coverage, so `del` or no direction beside an everted cluster suggests mismapping.
     coverage_direction: str = ""      # dup | del | del,dup | "" (no directional block)
     known_breakpoint: str = ""        # catalogued breakpoint id matched within --known-tol
     novelty: str = "novel"            # known | novel
@@ -106,11 +80,7 @@ class Junction:
 
 
 def _clean_everted(x, min_mapq: int) -> bool:
-    """MalariaGEN's orientation predicate plus every filter the production counter lacks.
-
-    ``bin/breakpoint_explore.py`` already applied these; the shipped ``faceaway`` counter does
-    not, which is how a mate on another contig could be counted as junction support.
-    """
+    """Everted orientation (as in ``faceaway``) plus read-quality and same-contig filters."""
     if (x.is_unmapped or x.is_secondary or x.is_supplementary or x.is_duplicate
             or x.is_qcfail):
         return False
@@ -131,26 +101,20 @@ def harvest(af, chrom: str, lo: int, hi: int, min_mapq: int) -> list[Pair]:
         if not _clean_everted(x, min_mapq):
             continue
         key = (x.pos, x.mpos)
-        if key in seen:                            # PCR/optical duplicate by coordinate --
-            continue                               # these BAMs are often not markdup'd
+        if key in seen:                            # duplicate by coordinate; the BAM may not
+            continue                               # have been duplicate-marked
         seen.add(key)
         out.append(Pair(x.pos, x.mpos, x.mapping_quality))
     return out
 
 
 def cluster(pairs: list[Pair], tol: int) -> list[list[Pair]]:
-    """Single-linkage on BOTH anchors: a new pair joins a cluster only if it is within ``tol``
-    of that cluster on the left AND on the right.
+    """Single-linkage on both anchors: a pair joins a cluster only if it is within ``tol`` on the
+    left and on the right. Clustering on one anchor alone would merge a smeared chimera.
 
-    Clustering on the left anchor alone is what makes a smeared chimera look like a junction --
-    the whole point of the reciprocity requirement is that both ends must agree.
-
-    Implementation note: pairs are swept in left order and a cluster is RETIRED once its newest
-    left anchor falls more than ``tol`` behind, so only genuinely reachable clusters are compared
-    against, and each cluster's right anchors are kept sorted for a bisect lookup. The obvious
-    nested-loop version is O(n * clusters) and on a deep sWGA sample -- thousands of everted pairs
-    forming thousands of singleton clusters -- that is quadratic: it took 40 s/sample where this
-    takes well under one.
+    Pairs are swept in left order and a cluster is retired once its newest left anchor falls more
+    than ``tol`` behind. Right anchors are kept sorted for a bisect lookup. This avoids comparing
+    every pair with every cluster, which is quadratic on samples with many singleton clusters.
     """
     clusters: list[list[Pair]] = []
     active: list[tuple[list[Pair], list[int]]] = []   # (cluster, sorted right anchors)
@@ -221,9 +185,8 @@ def call_junctions(
         j.anchor_context = anchor_context(j, genes or {}, families or {}, anchor_win)
         if j.n_pairs < min_pairs:
             j.status, _ = "rejected", j.reasons.append(f"n_pairs<{min_pairs}")
-        # The dominant everted background is SHORT-RANGE: 18,264 of 28,670 pairs in the audit
-        # cohort had an apparent insert under 1 kb. A junction shorter than the library's own
-        # fragments is not resolvable from it.
+        # Most everted background is short-range, and a junction shorter than the library's own
+        # fragments cannot be resolved from it.
         if j.span < min_span:
             j.status, _ = "rejected", j.reasons.append(f"span<{min_span}")
         if j.left_spread > max_spread or j.right_spread > max_spread:
@@ -242,10 +205,9 @@ def call_junctions(
 def _family_key(description: str) -> str:
     """Canonical paralogous-family label from a gene description.
 
-    Derived from the description itself rather than a pattern list, so it cannot drift out of
-    sync with `bin/build_het_blacklist.py`: `rifin` and `rifin, pseudogene` collapse to one
-    family, as do every `erythrocyte membrane protein 1, PfEMP1` (var) and every
-    `Plasmodium RNA of unknown function RUF6`.
+    Derived from the description itself, so it needs no pattern list: `rifin` and
+    `rifin, pseudogene` collapse to one family, as do all `erythrocyte membrane protein 1, PfEMP1`
+    (var) genes.
     """
     d = description.lower().replace(", pseudogene", "").replace(" pseudogene", "")
     return re.sub(r"[^a-z0-9 ]", "", d).strip()
@@ -269,19 +231,13 @@ def load_paralog_families(bed_fn: str | None) -> dict[str, list[tuple[int, int, 
 
 
 def same_paralog_family(j: "Junction", fams: dict, win: int) -> str:
-    """Family shared by BOTH anchors, else '' -- the collapsed-paralog signature.
+    """Family shared by both anchors, else ''.
 
-    Reads mismapping between two members of one multigene family produce a textbook everted
-    cluster that is reciprocal, tight and high-count, so no amount of count/tightness filtering
-    separates it from a real junction. What DOES separate it: a real tandem duplication joins two
-    ARBITRARY points, while paralog mismapping joins family member to family member.
-
-    Measured on the 94-sample cohort: EVERY novel discovery_call=1 junction (10/10) sat in
-    chr07:521-577 kb with anchors on PfEMP1 <-> PfEMP1, rifin <-> rifin or RUF6 <-> RUF6. At
-    win=3000 this rule removes 10/10 of them and keeps 11/11 junctions that match a curated
-    boundary. Blacklist proximity does NOT work as a discriminator -- the real junctions sit
-    CLOSER to blacklisted repeats (median 3 bp) than the artifacts do (median 111 bp), because
-    real Pf amplicons arise by NAHR at repeats.
+    Reads mismapping between two members of a multigene family give a reciprocal, tight, high-count
+    everted cluster that count and tightness filters cannot reject. A real tandem duplication joins
+    two arbitrary points, whereas paralog mismapping joins one family member to another. Proximity
+    to blacklisted repeats is not a usable test, because real amplicons often arise by recombination
+    between repeats.
     """
     if not fams:
         return ""
@@ -293,7 +249,7 @@ def same_paralog_family(j: "Junction", fams: dict, win: int) -> str:
 
 
 #: GFF3 gene-level feature types. VEuPathDB writes protein_coding_gene / ncRNA_gene / pseudogene
-#: rather than a plain `gene`; matching only `gene` silently annotates nothing.
+#: rather than a plain `gene`.
 GENE_FEATURES = {"gene", "protein_coding_gene", "ncRNA_gene", "pseudogene"}
 
 
@@ -321,16 +277,13 @@ def load_genes(gff_fn: str | None) -> dict[str, list[tuple[int, int, str, str]]]
 
 
 def anchor_context(j: "Junction", genes: dict, fams: dict, win: int) -> str:
-    """What the two anchors sit on -- an ANNOTATION, never a filter.
+    """What the two anchors sit on. This is an annotation, never a filter.
 
-    Deliberately not a rejection rule. Measured on the 2,204-sample cohort, 102 of 171 novel
-    junctions had both anchors in one gene -- but rejecting those would delete the SHORT-dup class
-    outright: 5 junctions matching the curated `PfGCH1_promoter_dup_1` (spans 1.3-2.4 kb) are
-    same-gene by construction, because a duplication shorter than a gene cannot be anything else.
-    So the column lets a reader filter on it while nothing is hidden.
+    A duplication shorter than a gene has both anchors in that gene, so rejecting ``same_gene``
+    would remove real short duplications.
 
-    Values: ``same_gene`` (intragenic repeat is the usual explanation),
-    ``same_paralog_family``, ``cross_gene``, ``intergenic``, ``unknown`` (no --genes supplied).
+    Values: ``same_gene``, ``same_paralog_family``, ``cross_gene``, ``intergenic``, ``unknown``
+    (no genes supplied).
     """
     shared_fam = same_paralog_family(j, fams, win)
     if shared_fam:
@@ -352,15 +305,14 @@ def anchor_context(j: "Junction", genes: dict, fams: dict, win: int) -> str:
 
 
 def coverage_class_for(covscan_samples: str | None, sample: str) -> str:
-    """Back-compat shim: just the gating label. See :func:`sample_qc_for`."""
+    """Only the ``coverage_class`` field of :func:`sample_qc_for`."""
     return sample_qc_for(covscan_samples, sample)["coverage_class"]
 
 
 def load_known_boundaries(tandem_fn: str | None) -> list[tuple]:
     """Catalogued tandem boundaries as (chrom, left_lo, left_hi, right_lo, right_hi, id).
 
-    ALL rows are loaded, including ``use=0``: the question a discovery table has to answer is
-    "is this boundary already known", which a row being switched off for calling does not change.
+    Rows with ``use=0`` are included: a boundary switched off for calling is still known.
     """
     if not tandem_fn or not Path(tandem_fn).exists():
         return []
@@ -373,10 +325,10 @@ def load_known_boundaries(tandem_fn: str | None) -> list[tuple]:
 
 
 def match_known(j: "Junction", known: list[tuple], tol: int) -> str:
-    """Catalogued breakpoint id whose BOTH boundaries sit within ``tol`` of this junction, else ''.
+    """Catalogued breakpoint id whose two boundaries both sit within ``tol`` of this junction, else ''.
 
-    Both ends must match: a junction sharing only its left breakpoint with a catalogued row is a
-    different event (several MDR1 rows share a left boundary and differ by 20 kb on the right).
+    Both ends must match: curated rows can share a left boundary and differ on the right, so a
+    one-sided match is a different event.
     """
     def near(a_lo, a_hi, b_lo, b_hi):
         return max(a_lo, b_lo) - min(a_hi, b_hi) <= tol
@@ -392,8 +344,8 @@ def match_known(j: "Junction", known: list[tuple], tol: int) -> str:
 def read_blocks(paths: list[str], sample: str, pad: int) -> list[tuple[str, int, int, str]]:
     """Blocks belonging to ``sample`` from any of the shared-schema block BEDs.
 
-    Name column is ``sample|gene|type|...`` across every block track, so one reader serves them
-    all. Overlapping/adjacent blocks are merged so a junction is not reported once per track.
+    The name column is ``sample|gene|type|...`` in every block track. Overlapping blocks are merged,
+    so a junction is not reported once per track.
     """
     raw: dict[str, list[tuple[int, int, str]]] = {}
     for path in paths:
@@ -430,17 +382,11 @@ def read_blocks(paths: list[str], sample: str, pad: int) -> list[tuple[str, int,
 def sample_qc_for(covscan_samples: str | None, sample: str) -> dict:
     """Per-sample covscan QC: ``coverage_class`` (uniform | swga_like), ``covscan_qc``, ``dispersion``.
 
-    ``coverage_class`` gates calling and was validated on the 94-BAM cohort against an independent
-    depth-CV classification: 53/53 standard WGS labelled ``uniform`` (no false swga_like), 37/41
-    sWGA-like labelled ``swga_like``. 'unknown' (covscan not run) stays callable -- silently
-    suppressing everything would be worse.
+    ``coverage_class`` gates ``discovery_call``. 'unknown' (covscan not run) stays callable.
 
-    ``covscan_qc``/``dispersion`` are carried as ANNOTATION because coverage_class alone has a
-    blind spot: **hybrid-capture libraries read as `uniform`**. In the 2,204-sample cohort the four
-    `OHP*` capture samples were all `uniform` yet all `covscan_qc=noisy` with dispersion ~0.79
-    against a cohort median of 0.159, and they produced **24.2 novel junctions per sample against
-    0.027 for ordinary samples -- a ~900x enrichment**. Emitting these two columns makes that
-    self-evident in the table instead of requiring a cross-reference.
+    ``covscan_qc`` and ``dispersion`` are annotation only. They cover what coverage_class misses:
+    hybrid-capture libraries can read as ``uniform`` while being noisy, and can yield many false
+    junctions.
     """
     out = {"coverage_class": "unknown", "covscan_qc": "", "dispersion": ""}
     if not covscan_samples:
@@ -471,8 +417,7 @@ def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str
               emit_rejected: bool = False, qc: dict | None = None) -> int:
     out_fn = Path(out_fn)
     out_fn.parent.mkdir(parents=True, exist_ok=True)
-    # how many NOVEL junctions this sample contributes -- two samples produced 89 of the 171 in
-    # the 2,204-sample cohort, so a per-sample count makes that visible without suppressing it
+    # novel junctions in this sample, repeated on each row: a high count marks a noisy library
     n_novel = sum(1 for j in junctions
                   if j.status != "rejected" and j.novelty == "novel")
     n_called = 0
@@ -480,10 +425,10 @@ def write_tsv(junctions: list[Junction], out_fn: str | Path, coverage_class: str
         fo.write("\t".join(_COLS) + "\n")
         for j in sorted(junctions, key=lambda x: (x.chrom, x.left_start)):
             if j.status == "rejected" and not emit_rejected:
-                continue          # structural failures are noise in a discovery table
+                continue
             status, reasons = j.status, list(j.reasons)
             call = 1 if status == "candidate" else 0
-            # sWGA: report, do not call (project directive; same standalone treatment as Delly)
+            # sWGA: report, do not call
             if call and coverage_class == "swga_like":
                 call, status = 0, "swga_suppressed"
                 reasons.append("coverage_class=swga_like")
@@ -513,47 +458,36 @@ def main(argv: list[str] | None = None) -> int:
                                        "candidate whose anchor lands in one is rejected")
     p.add_argument("--covscan-samples", help="covscan_samples.tsv, for per-sample coverage_class")
     p.add_argument("--min-mapq", type=int, default=20,
-                   help="MAPQ floor (default 20 -- what separated real junctions from the "
-                        "MAPQ~48 phi29 chimera in this project)")
-    p.add_argument("--genes", help="GFF3 of gene features -- populates the `anchor_context` "
-                                   "ANNOTATION column (same_gene / same_paralog_family / "
-                                   "cross_gene / intergenic). Purely informational: it never "
-                                   "rejects a junction, because a duplication SHORTER than a gene "
-                                   "is same-gene by construction and filtering on it would delete "
-                                   "the short-dup class (5 curated PfGCH1_promoter_dup_1 matches "
-                                   "in the 2,204-sample cohort are same_gene).")
+                   help="MAPQ floor (default 20); lower values admit more mismapped and chimeric pairs")
+    p.add_argument("--genes", help="GFF3 of gene features, used to fill the `anchor_context` "
+                                   "annotation column (same_gene / same_paralog_family / "
+                                   "cross_gene / intergenic). It never rejects a junction, because "
+                                   "a duplication shorter than a gene is same_gene by definition.")
     p.add_argument("--anchor-win", type=int, default=2000,
                    help="how near a gene an anchor must fall to be annotated with it")
     p.add_argument("--paralog-genes",
-                   help="assets/paralog_genes.bed -- reject a junction whose two anchors sit in "
-                        "the SAME multigene family (PfEMP1<->PfEMP1 etc). This is the only filter "
-                        "that separates collapsed-paralog mismapping from a real junction; "
-                        "blacklist proximity does not, because real Pf amplicons arise by NAHR "
-                        "at repeats and sit CLOSER to them than the artifacts do.")
+                   help="assets/paralog_genes.bed: reject a junction whose two anchors sit in the "
+                        "same multigene family (e.g. PfEMP1 to PfEMP1), the signature of reads "
+                        "mismapping between paralogs")
     p.add_argument("--paralog-family-win", type=int, default=3000,
                    help="how near a family member an anchor must fall (default 3000)")
-    p.add_argument("--tandem", help="breakpoints_tandem.onebased.tsv -- annotates each junction with the "
-                                    "catalogued breakpoint it matches (within --known-tol), so a "
-                                    "reader can tell a re-discovery from a genuinely new boundary")
+    p.add_argument("--tandem", help="breakpoints_tandem.onebased.tsv: annotates each junction with "
+                                    "the catalogued breakpoint it matches, within --known-tol")
     p.add_argument("--known-tol", type=int, default=3000,
-                   help="a junction is 'known' when BOTH its boundaries fall within this of a "
+                   help="a junction is 'known' when both its boundaries fall within this of a "
                         "catalogued row (default 3000)")
     p.add_argument("--emit-rejected", action="store_true",
                    help="also write clusters that failed the structural filters (debugging)")
     p.add_argument("--min-pairs", type=int, default=20,
-                   help="minimum unique everted pairs (default 20). This is an INCLUSION bar for "
-                        "a discovery table, not a calling threshold -- nothing here feeds a call. "
-                        "For reference, if it were used to CALL, the union with the curated "
-                        "catalogue scored 50%% recall / 52%% precision at 5, 60%% at 20 and 80%% "
-                        "at 80 on one 24-positive cohort.")
+                   help="minimum unique everted pairs for a junction to be listed (default 20)")
     p.add_argument("--min-span", type=int, default=1000,
-                   help="reject junctions shorter than this (default 1000): short-range everted "
-                        "background dominates the raw pool")
+                   help="reject junctions shorter than this (default 1000), where short-range "
+                        "everted background dominates")
     p.add_argument("--anchor-tol", type=int, default=500,
-                   help="two pairs join a cluster only if within this on BOTH anchors")
+                   help="two pairs join a cluster only if within this on both anchors")
     p.add_argument("--max-spread", type=int, default=2000,
-                   help="reject a cluster whose anchors span more than this -- a smeared cloud "
-                        "is a chimera, not a junction")
+                   help="reject a cluster whose anchors span more than this; a smeared cluster "
+                        "suggests a chimera")
     p.add_argument("--pad", type=int, default=5000, help="bp added each side of a block")
     args = p.parse_args(argv)
 

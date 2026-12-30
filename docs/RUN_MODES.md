@@ -8,7 +8,7 @@
 - [Common recipes](#common-recipes)
 
 Most examples use Docker. They also work with Singularity if you add the two `--container_*` paths from
-[docker/README.md](../docker/README.md#run-with-singularity--apptainer).
+[Containers](../docker/README.md#run-with-singularity--apptainer).
 
 ## Profiles
 
@@ -79,7 +79,7 @@ The groups are in `results_cluster/cluster/cohort_manifest.tsv`. To see whether 
 how they change with the number of clusters:
 
 ```bash
-docker run --rm -v "$PWD":"$PWD" -w "$PWD" plasmowgscnv:0.1.0 \
+docker run --rm -v "$PWD":"$PWD" -w "$PWD" plasmowgscnv \
   python bin/cluster_explore.py --regions results_cluster/cluster/mosdepth --kmax 8
 ```
 

@@ -42,9 +42,8 @@ def test_ratio_detects_duplication(tmp_path):
 
 
 def test_small_in_region_block_beats_longer_out_of_region_block():
-    # A small (3-window) DELETION inside the call window must be reported as the primary call even
-    # though a LONGER (6-window) dup block sits elsewhere on the broad window. The old "longest block
-    # anywhere" rule would have called the out-of-region dup and missed the real deletion.
+    # A small (3-window) deletion inside the call window must be reported as the primary call even
+    # though a longer (6-window) dup block sits elsewhere on the broad window.
     def row(start, ratio):
         return dict(sample="S", gene="hrp2", cohort="c1",
                     chrom="Pf3D7_08_v3", start=start, end=start + 1000, ratio=ratio)
@@ -72,7 +71,7 @@ def test_small_in_region_block_beats_longer_out_of_region_block():
 
 
 def test_covers_gene_call_type_aware():
-    # covers_gene is call-type aware: a dup must ENCOMPASS the gene body; a del need only overlap it.
+    # covers_gene is call-type aware: a dup must encompass the gene body; a del need only overlap it.
     gene_bounds = {"CRT": (100000, 102000)}
     call_bounds = {"CRT": (90000, 130000)}
 
@@ -81,8 +80,8 @@ def test_covers_gene_call_type_aware():
                      start=first_start + i * 500, end=first_start + i * 500 + 1000, ratio=ratio)
                 for i in range(n)]
 
-    # DUP that spans the whole gene (98000..~107000) -> covers; DUP that only clips the gene end
-    # (101500..~109000, overlaps but does not encompass) -> does NOT cover; DUP off-gene -> no.
+    # DUP that spans the whole gene (98000..~106000) -> covers; DUP that only clips the gene end
+    # (101500..~109500, overlaps but does not encompass) -> does not cover; DUP off-gene -> no.
     rows = (block_rows("DUP_SPAN", 98000, 2.0)
             + block_rows("DUP_CLIP", 101500, 2.0)
             + block_rows("DUP_OFF", 118000, 2.0)
@@ -119,7 +118,7 @@ def test_block_max_gap_bridges_dips():
 
 
 def test_min_block_len_gate():
-    # A short but >=3-window dup that is under the bp floor must NOT be called; a longer one is.
+    # A short but >=3-window dup that is under the bp floor must not be called; a longer one is.
     def rows(n, ratio):
         return [dict(sample="S", gene="CRT", cohort="c1", chrom="Pf3D7_07_v3",
                      start=400000 + i * 500, end=400000 + i * 500 + 1000, ratio=ratio)
@@ -144,10 +143,10 @@ def test_write_bed_outputs(tmp_path):
     ratios = tmp_path / "ratios.bed.gz"
     write_blocks_bed(summ, blocks)
     write_ratios_bed(rows, ratios)
-    # block BED: BED6, del call, gene-coverage tier in the name, strand '+', 0-based tile coords
+    # block BED: BED6, del call, strand '+', 0-based tile coords
     line = blocks.read_text().strip().splitlines()[0].split("\t")
     assert len(line) == 6 and line[0] == "Pf3D7_08_v3" and line[5] == "+"
-    # name = sample|gene|call|tier|nwin<N>; score = block_windows (uncapped)
+    # name = sample|gene|call|overlaps_gene|len|nwin|novel|covers_gene; score = block_windows (uncapped)
     toks = line[3].split("|")
     assert toks[0:3] == ["S", "hrp2", "del"]
     assert toks[3] == "overlaps_gene=TRUE", "the block covers the hrp2 body"

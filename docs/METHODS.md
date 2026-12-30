@@ -66,9 +66,6 @@ only, with one model per cohort.
 | normal copy number | 1 (haploid) | `gcnv_autosomal_ref_copy_number` |
 | GC content kept | 0.125–0.9 | `filter_intervals_{minimum,maximum}_gc_content` |
 
-There is a mappability filter, but it does nothing unless you supply a track with
-`--gcnv_mappability_track_fnp`.
-
 **From segments to a call.** A duplication needs a segment with copy number above 1, quality (QS) of at
 least 400, and coverage of at least 75% of the region. Alternatively, depth can be raised across most of
 a known amplicon (`amplicon_ef_min`, 0.6). A region is uncallable if it breaks into more than 8
@@ -92,7 +89,7 @@ adds false calls, especially with sWGA.
 ## covscan
 
 A second depth line that needs no training. It compares each sample with well-behaved samples from the
-same prep. See [COVSCAN.md](COVSCAN.md).
+same prep. See [covscan](COVSCAN.md).
 
 ## naivecov
 
@@ -117,7 +114,7 @@ gives one tight cluster, a chimera scatters.
 ## hetblock and Fws
 
 hetblock looks for runs of heterozygous sites, which in a monoclonal haploid parasite mean two different
-copies. See [HETBLOCK_DETECTION.md](HETBLOCK_DETECTION.md).
+copies. See [hetblock](HETBLOCK_DETECTION.md).
 
 Fws comes from [plasgenomicsutils](https://github.com/nickjhathaway/plasgenomicsutils), using read depths
 at the trusted SNPs. The regions being called are left out, because a duplication there would look like a

@@ -1,4 +1,4 @@
-"""WindowRatios must be a drop-in for the list of dicts it replaced -- same rows, same order."""
+"""WindowRatios must yield the same rows, in the same order, as an eager list of dicts."""
 
 from statistics import median
 
@@ -25,7 +25,7 @@ def _fixture():
 
 
 def _reference(norm, windows, clusters, members, cmed):
-    """The ORIGINAL eager implementation, kept here as the oracle."""
+    """An eager implementation, used as the oracle."""
     out = []
     for key, (gene, chrom, st, en) in windows:
         for c in clusters:
@@ -48,7 +48,7 @@ def test_lazy_rows_match_the_eager_implementation_exactly():
 
 
 def test_it_is_RE_iterable_not_a_one_shot_generator():
-    """The rows are consumed three times downstream; a bare generator would yield nothing on the
+    """The rows are consumed several times downstream; a bare generator would yield nothing on the
     second pass and look like an empty result rather than failing."""
     wr = WindowRatios(*_fixture())
     first, second = list(wr), list(wr)

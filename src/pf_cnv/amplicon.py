@@ -1,15 +1,15 @@
 """Amplicon-region scoring -- rank candidate amplicon structures per target gene by coverage.
 
 For each sample and target gene, score every curated candidate amplicon (a breakpoint-defined span
-from ``breakpoints_tandem.onebased.tsv``, use=1) by how much of the span is elevated over a flanking Core
-control on the same contig. The PRIMARY score is the ELEVATION FRACTION -- the fraction of the span's
+from ``breakpoints_tandem.onebased.tsv``, use=1) by how much of the span is elevated over a flanking
+control on the same contig. The primary score is the elevation fraction -- the fraction of the span's
 dCR bins above ``elevation_ratio`` x control -- because "how much of the candidate is elevated"
 distinguishes structures (a 100%-elevated span is a better fit than an 80%-elevated one). The median
 ratio (magnitude) is reported secondarily. Candidates are ranked per (sample, target_gene).
 
-Control = median dCR over the contig's bins OUTSIDE the padded union of that gene's candidate spans
-(a robust per-contig flanking-Core baseline; haploid ref -> ~1.0). Output is long-format
-``amplicon_scores.tsv`` -- one row per (sample, target_gene, candidate), rank 1 = best fit.
+Control = median dCR over the contig's bins outside the padded union of all candidate spans on that
+contig (haploid ref -> ~1.0). Output is long-format ``amplicon_scores.tsv`` -- one row per (sample,
+target_gene, candidate), rank 1 = best fit.
 """
 
 from __future__ import annotations
@@ -65,9 +65,9 @@ def score_sample(dcr: dict[str, list[tuple[int, int, float]]], cands: list[dict]
     """Return per-candidate score rows for one sample, ranked per target_gene (rank 1 = best).
 
     Ranking: primary is elevation_fraction, but candidates within ``ef_tie_tol`` of each other are
-    treated as tied and the LONGEST wins -- a shorter amplicon contained inside a longer one is also
-    ~fully elevated, so when the longer one is (near-)equally elevated it is the better call (it
-    captures the full extent). Amplicon ratio breaks any remaining ties.
+    treated as tied and the longest wins: a shorter amplicon contained inside a longer elevated one is
+    also ~fully elevated, so the longer one is the better description. Remaining ties go to the exact
+    elevation_fraction, then the amplicon ratio.
     """
     # per-contig control: median dCR over bins outside the padded union of that contig's candidate spans
     spans_by_contig: dict[str, list[tuple[int, int]]] = {}
@@ -93,7 +93,7 @@ def score_sample(dcr: dict[str, list[tuple[int, int, float]]], cands: list[dict]
                      "control_dcr": ctrl, "elevation_fraction": elev_frac, "amplicon_ratio": amp_ratio})
 
     # rank per target_gene: elevation_fraction (banded by ef_tie_tol so near-ties group), then the
-    # LONGEST span, then exact elevation_fraction, then amplicon_ratio -- all descending.
+    # longest span, then exact elevation_fraction, then amplicon_ratio -- all descending.
     by_gene: dict[str, list[dict]] = {}
     for r in rows:
         by_gene.setdefault(r["target_gene"], []).append(r)
@@ -104,6 +104,25 @@ def score_sample(dcr: dict[str, list[tuple[int, int, float]]], cands: list[dict]
         for i, r in enumerate(grp, 1):
             r["rank"] = i
     return rows
+
+
+SCORE_COLUMNS = ["sample", "target_gene", "breakpoint_id", "breakpoint_name", "chrom", "start", "end",
+                 "span_bp", "n_bins", "control_dcr", "elevation_fraction", "amplicon_ratio", "rank"]
+
+
+def write_scores(out_fn: str | Path, sample: str, rows: list[dict]) -> None:
+    """Write score_sample() rows as amplicon_scores.tsv.
+
+    Candidates carry the breakpoint asset's 1-based inclusive span. The report is 0-based half-open,
+    with span_bp recomputed so that it equals `end - start`.
+    """
+    with open(out_fn, "w") as fo:
+        fo.write("\t".join(SCORE_COLUMNS) + "\n")
+        for r in sorted(rows, key=lambda r: (r["target_gene"], r["rank"])):
+            start, end = interval0(r["start"], r["end"])
+            row = {**r, "sample": sample, "breakpoint_id": r["id"], "breakpoint_name": r["name"],
+                   "start": start, "end": end, "span_bp": end - start}
+            fo.write("\t".join(_fmt(row[c]) for c in SCORE_COLUMNS) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -125,17 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     cands = read_candidates(args.breakpoints_tandem, args.breakpoints_dtd)
     rows = score_sample(dcr, cands, args.elevation_ratio, args.control_pad, args.ef_tie_tol)
 
-    cols = ["sample", "target_gene", "breakpoint_id", "breakpoint_name", "chrom", "start", "end",
-            "span_bp", "n_bins", "control_dcr", "elevation_fraction", "amplicon_ratio", "rank"]
-    with open(args.out, "w") as fo:
-        fo.write("\t".join(cols) + "\n")
-        for r in sorted(rows, key=lambda r: (r["target_gene"], r["rank"])):
-            r2 = {"sample": args.sample, "breakpoint_id": r["id"], "breakpoint_name": r["name"], **r}
-            # candidates carry the breakpoint asset's 1-based inclusive span; report 0-based
-            # half-open, and recompute span_bp so `end - start` is the length in the SAME space.
-            r2["start"], r2["end"] = interval0(r2["start"], r2["end"])
-            r2["span_bp"] = r2["end"] - r2["start"]
-            fo.write("\t".join(_fmt(r2[c]) for c in cols) + "\n")
+    write_scores(args.out, args.sample, rows)
     print(f"amplicon: {args.sample} scored {len(rows)} candidates -> {args.out}", file=sys.stderr)
     return 0
 

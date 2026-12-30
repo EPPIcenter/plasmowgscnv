@@ -1,23 +1,21 @@
 """Fws within-host diversity -> monoclonality gate for hetblock.
 
-gCNV works on samples of any complexity of infection (COI), but the heterozygosity-block
-caller is only valid on **monoclonal** samples (in a polyclonal infection, ~0.5-VAF sites come
-from mixed strains, not duplicated divergent copies). So we compute Fws per sample and gate
-hetblock on it: Fws >= threshold (default 0.95) == monoclonal.
+gCNV works on samples of any complexity of infection, but the heterozygosity-block caller is only
+valid on monoclonal samples: in a polyclonal infection, ~0.5-VAF sites come from mixed strains, not
+from duplicated divergent copies. So Fws is computed per sample and hetblock is gated on it:
+Fws >= threshold (default 0.95) means monoclonal.
 
-The Fws math now lives once in ``plasgenomicsutils`` (``plasgenomicsutils.lib.fws``); this
-module is a thin adapter that keeps the workflow's CLI, output, and the plasmowgscnv
-estimator. It uses ``estimator="ratio"`` (the binned ratio-of-sums the monoclonality
-threshold was tuned against — NOT the moimix regression estimator, which differs) over
-biallelic SNP sites, matching the historical behaviour exactly.
+The calculation is in ``plasgenomicsutils.lib.fws``; this module adapts it to the workflow's CLI and
+output. It uses ``estimator="ratio"`` (binned ratio-of-sums) over biallelic SNP sites, because the
+monoclonality threshold is tuned for that estimator and the moimix regression estimator gives
+different values.
 
-**Population groups (optional, ``--meta``).** Fws = 1 - Hw/Hs, and Hs is the heterozygosity of the
-population. Pooling distinct populations inflates Hs (Wahlund), so a pooled Fws reads too HIGH and
-lets mixed samples through the gate. With ``--meta`` each sample is scored against its own group's
-allele frequencies. The grouping is the user's: folding a small population into its neighbours is a
-judgement about the cohort, so nothing here merges groups. A sample that cannot be scored within a
-group falls back to the pooled value, and ``fws_basis`` says so. Without ``--meta`` the output is
-the plain pooled table, unchanged.
+Population groups (optional, ``--meta``): Fws = 1 - Hw/Hs, and Hs is the heterozygosity of the
+population. Pooling distinct populations inflates Hs (the Wahlund effect), so a pooled Fws reads too
+high and lets mixed samples through the gate. With ``--meta`` each sample is scored against its own
+group's allele frequencies. Groups are used exactly as given and are never merged. A sample that
+cannot be scored within a group falls back to the pooled value, and ``fws_basis`` says so. Without
+``--meta`` the output is the plain pooled table.
 """
 
 from __future__ import annotations
@@ -41,22 +39,20 @@ MISSING = {"", "na", "nan", "none", "null"}
 
 
 def parse_ad_table(fn, samples, exclude=None):
-    """Read a bcftools query AD table over biallelic **SNP** sites.
+    """Read a bcftools query AD table over biallelic SNP sites.
 
-    Returns whatever the installed plasgenomicsutils returns: an :class:`AlleleDepths` (>=0.3.0,
+    The return type depends on the installed plasgenomicsutils: an :class:`AlleleDepths` (>=0.3.0,
     exposing ``.ref`` / ``.nonref``) or a plain ``(ref, alt)`` tuple (<=0.2.x). Use `ref_alt` to get
-    the pair from either -- do NOT unpack or attribute-access this directly.
+    the pair from either.
     """
     return read_ad_table(fn, samples, exclude, snps_only=True)
 
 
 def ref_alt(depths, alt=None):
-    """(ref, alt) matrices from EITHER plasgenomicsutils return shape.
+    """(ref, alt) matrices from either plasgenomicsutils return shape.
 
-    `src/` is BIND-MOUNTED into the container while plasgenomicsutils is baked into the image, so
-    this module routinely runs against a library version it was not developed on -- which is exactly
-    how a live run died with `AttributeError: 'tuple' object has no attribute 'n_sites'`. Insulating
-    here is the adapter's job; the two-matrix form is the common denominator both versions accept.
+    `src/` is bind-mounted into the container while plasgenomicsutils is baked into the image, so the
+    two can be different versions. Both shapes must work.
     """
     if alt is not None:                       # already the two-matrix form
         return depths, alt
@@ -69,13 +65,12 @@ def compute_fws(depths, alt=None, min_depth: int = 10, n_bins: int = 10,
                 min_pop_alt_samples: int = 2):
     """Per-sample Fws via the plasmowgscnv (ratio-of-sums) estimator.
 
-    Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws` pinned to
-    ``estimator="ratio"`` so the tuned monoclonality threshold stays valid.
+    Thin wrapper over :func:`plasgenomicsutils.lib.fws.compute_fws`, pinned to ``estimator="ratio"``
+    so the monoclonality threshold stays valid.
 
     Takes whatever ``parse_ad_table`` returned, or the two ``[n_sites, n_samples]`` biallelic
-    matrices as ``(ref, alt)``. Normalised to the TWO-MATRIX form before being handed upstream: both
-    the 0.2.x and 0.3.x signatures accept that, so this one call works against either installed
-    version.
+    matrices as ``(ref, alt)``. Passes the two-matrix form upstream, which every supported library
+    version accepts.
     """
     r, a = ref_alt(depths, alt)
     return _compute_fws(r, a, estimator="ratio", min_depth=min_depth, n_bins=n_bins,
@@ -160,10 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-pop-alt-samples", type=int, default=2)
     p.add_argument("--monoclonal-threshold", type=float, default=0.95)
     p.add_argument("--exclude-call-regions",
-                   help="call_regions.onebased.tsv whose CNV windows are EXCLUDED from Fws (a CNV there "
-                        "would artificially depress Fws)")
+                   help="call_regions.onebased.tsv whose windows are excluded from Fws, since a CNV "
+                        "there would depress it")
     p.add_argument("--meta", help="TSV assigning samples to population groups; Fws is then computed "
-                                  "WITHIN each group. Omit for one pooled population")
+                                  "within each group. Omit for one pooled population")
     p.add_argument("--group-col", default="population", help="--meta column holding the group")
     p.add_argument("--sample-col", default="sample", help="--meta column holding the sample id")
     p.add_argument("--min-group-size", type=int, default=20,
@@ -236,9 +231,8 @@ def main(argv: list[str] | None = None) -> int:
 
     n_mono = int(np.sum(fws >= args.monoclonal_threshold))
     n_ok = int(np.sum(np.isfinite(fws)))
-    # AlleleDepths.multiallelic_note() reports what the parser had to collapse or trim -- its own
-    # view of what it discarded, which used to be invisible. It is '' when nothing happened.
-    # Only >=0.3.0 reports what it collapsed or trimmed; older versions simply have nothing to say.
+    # AlleleDepths.multiallelic_note() (plasgenomicsutils >=0.3.0) reports what the parser collapsed
+    # or trimmed; '' when nothing was.
     note = depths.multiallelic_note() if hasattr(depths, "multiallelic_note") else ""
     print(f"fws: {n_ok} samples scored over {n_sites} sites; "
           f"{n_mono} monoclonal (Fws>={args.monoclonal_threshold})"

@@ -46,7 +46,7 @@ def test_a_long_issue_list_is_truncated_with_a_count(tmp_path):
 
 
 def test_no_status_tables_is_reported_as_unchecked_not_as_clean(tmp_path):
-    """Distinguishing 'nothing was checked' from 'nothing was wrong' is the whole point."""
+    """'nothing was checked' and 'nothing was wrong' must read differently."""
     out = render(*collect([]))
     assert "nothing could be checked" in out
     assert "No issues detected" not in out

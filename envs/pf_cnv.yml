@@ -1,6 +1,5 @@
-# Core Python + htslib environment for the pf_cnv package and samtools/bcftools steps.
-# Versions pinned to MalariaGEN's requirements.txt where they overlap (pysam, pandas,
-# numpy, scipy) so numeric behaviour matches the reference implementation.
+# Python, samtools and bcftools for every step except GATK and Delly. Versions follow MalariaGEN's
+# requirements.txt where they overlap (pysam, pandas, numpy, scipy).
 name: pf_cnv
 channels:
   - conda-forge
@@ -22,17 +21,9 @@ dependencies:
   - git                    # needed by the pip `git+https://` install below (base image has none)
   - pip
   - pip:
-      # cyvcf2 (a plasgenomicsutils dep) comes from PyPI, NOT conda: every current conda
-      # cyvcf2 build links htslib >=1.22, which is unsatisfiable against the htslib=1.21 pinned
-      # above for samtools/bcftools. The manylinux wheels bundle their own htslib, so the two
-      # coexist. Keep it here unless samtools/bcftools are moved off 1.21.
+      # cyvcf2 (needed by plasgenomicsutils) comes from PyPI because the conda builds need a newer htslib
+      # than the one pinned above.
       - "cyvcf2>=0.30"
-      # Fws is implemented once in plasgenomicsutils; pf_cnv.fws is a thin adapter over it.
-      # Its other runtime deps (numpy/pandas/scipy/pysam) are provided above, so pip installs
-      # only the package itself.
-      #
-      # PINNED TO A TAG so an image rebuild is reproducible. @develop is a moving target and it
-      # moved: a develop commit changed read_ad_table()'s return type and broke pf_cnv.fws at
-      # runtime. Bump this and pyproject.toml TOGETHER, and run tests/test_fws*.py against the new
-      # tag before bumping -- those tests are what caught it.
+      # Computes Fws; pf_cnv.fws is a wrapper around it. Pinned to a tag so that image rebuilds are
+      # reproducible. Change it together with pyproject.toml, and run tests/test_fws*.py first.
       - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.4.1"

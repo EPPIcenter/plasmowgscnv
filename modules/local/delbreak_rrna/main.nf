@@ -13,11 +13,8 @@ process DELBREAK_RRNA {
 
     script:
     def extra_args = task.ext.args ?: ''
-    // Same data requirement as DELBREAK: this needs FULL-GENOME (not core-filtered) BAMs. The chr05
-    // arm runs to its core boundary and the chr07 breakpoints sit just inside chr07's, so a
-    // core-filtered BAM still carries both -- but a BAM trimmed harder does not, and the module
-    // reports subtelomere_covered=False so the result reads as uncallable-by-provenance rather than
-    // as a confident negative.
+    // Needs full-genome BAMs. If the chromosome ends were filtered out, the table says so
+    // (subtelomere_covered=False) rather than reporting a negative.
     """
     python -m pf_cnv.delbreak_rrna \\
         --sample ${sample_id} \\

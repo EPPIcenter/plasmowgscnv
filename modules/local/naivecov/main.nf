@@ -1,7 +1,6 @@
 /*
- * Naive coverage-ratio CNV test (a transparent complement to GATK gCNV). Tile a broad window
- * per gene + core tiles, mosdepth per sample, then normalise per-sample by chromosome median and
- * per-window by the within-cluster median.
+ * Simple depth ratio, as a transparent complement to gCNV: depth in windows around each gene, divided by
+ * the sample's chromosome median and then by the group's median for that window.
  */
 
 process MAKE_COV_WINDOWS {
@@ -54,8 +53,6 @@ process NAIVECOV {
     conda params.conda_pf_cnv
     container params.container_pf_cnv
 
-    // TSVs land in naivecov/; the block + per-window-ratio BEDs go under a common blocks/ tree
-    // alongside the gCNV and het block BEDs, so the three coverage lines are easy to intersect/plot.
     publishDir "${params.outdir}/naivecov",        mode: params.publish_dir_mode, pattern: '*.tsv.gz'
     publishDir "${params.outdir}/blocks/naivecov", mode: params.publish_dir_mode, pattern: '*.bed*'
 

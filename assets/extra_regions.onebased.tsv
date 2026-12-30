@@ -1,6 +1,6 @@
 gene	gene_id	chrom	gene_start	gene_end	strand	call_start	call_end	bridge_gap	lines	emit_call	provenance
-chr11dup	NA	Pf3D7_11_v3	1933380	2003328	+	1933380	2003328		hetblock,covscan	0	chr11 segment duplicated in the hrp3 13-11++ NAHR (S-type rRNA). Proximal edge = end of the chr11/chr13 paralogy; distal edge = core boundary. 70 kb, all Core. Evidence only -- attaches to the hrp3 row.
-chr13del	NA	Pf3D7_13_v3	2807387	2844785	+	2807387	2844785		covscan	0	chr13 arm deleted in the hrp3 13-11++ NAHR. Paralogy end -> core boundary, 37.4 kb all Core. covscan-only: a deleted arm has no surviving second copy for hetblock to find divergence between. Evidence only -- attaches to the hrp3 row.
-chr07dup	NA	Pf3D7_07_v3	1090384	1119418	+	1090384	1119418		hetblock,covscan	0	chr07 segment duplicated in the 05-/07++ A-type rRNA NAHR. Left edge = paralogy end (invariant); right edge = the FURTHEST catalogued TARE1 break, so the span brackets every observed extent. Per-sample extent is resolved by pf_cnv.delbreak_rrna, not by this row.
-chr05del	NA	Pf3D7_05_v3	1296226	1321390	+	1296226	1321390		covscan	0	chr05 arm deleted in the 05-/07++ NAHR. Paralogy end -> core boundary, 25 kb all Core. Fixed extent, unlike the chr07 side.
-chr05_chr07_rearrangement	NA	Pf3D7_07_v3	1090384	1119418	+	1090384	1119418		delbreak_rrna	1	The 05-/07++ event itself -- the CALL, emitted as its own calls.tsv row. Scored by pf_cnv.delbreak_rrna (chr05 depletion + adaptive chr07 extent + TARE1). Never a call_regions locus: no gCNV interval, no naivecov footprint, no Fws exclusion.
+chr11dup	NA	Pf3D7_11_v3	1933380	2003328	+	1933380	2003328		hetblock,covscan	0	chr11 segment duplicated in the hrp3 13-/11++ rearrangement. Evidence for hrp3
+chr13del	NA	Pf3D7_13_v3	2807387	2844785	+	2807387	2844785		covscan	0	chr13 arm deleted in the hrp3 13-/11++ rearrangement. Evidence for hrp3
+chr07dup	NA	Pf3D7_07_v3	1090384	1119418	+	1090384	1119418		hetblock,covscan	0	chr07 segment duplicated in the 05-/07++ rearrangement, to the furthest known end
+chr05del	NA	Pf3D7_05_v3	1296226	1321390	+	1296226	1321390		covscan	0	chr05 arm deleted in the 05-/07++ rearrangement
+chr05_chr07_rearrangement	NA	Pf3D7_07_v3	1090384	1119418	+	1090384	1119418		delbreak_rrna	1	The 05-/07++ rearrangement itself. Gets its own calls.tsv row

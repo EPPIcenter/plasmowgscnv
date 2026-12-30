@@ -1,12 +1,10 @@
-"""chr11 divergence as sidecar evidence for hrp3 (HET_SIDECAR).
+"""Sidecar evidence: an add-on region that corroborates a call at a different locus.
 
-The 13-11++ mechanism deletes hrp3 on chr13 and duplicates a chr11 segment. Where a cross has put a
-divergent chr11 opposite the chimera, the two copies carry het SNPs -- a COVERAGE-INDEPENDENT read on
-the duplication half of the mechanism, which is what makes it worth having on sWGA, where delbreak's
-chr11 ratio collapses (matched lab-strain pairs: 1.737 -> 0.82) and goes indeterminate.
+The 13-11++ mechanism deletes hrp3 on chr13 and duplicates a chr11 segment. When the two chr11 copies
+are divergent they carry het SNPs, which is a coverage-independent read on the duplication half of the
+mechanism. That is useful on sWGA data, where delbreak's chr11 depth ratio is unreliable.
 
-Sensitivity is low by construction: on the eLife 2024 Pattern-1 set only 21/110 carriers (19%) have
-divergent copies. So it lifts confidence and never decides.
+The copies are often identical, so the line lifts confidence and never decides.
 """
 
 from pf_cnv.integrate import HET_SIDECAR, evidence_rows, integrate, sidecar_het_supports
@@ -49,7 +47,7 @@ def test_polyclonal_sidecar_is_not_interpretable():
     row = next(iter(integrate({}, het, {}, {}, _indeterminate(), GENES, 0.025, 40)))
     assert row["confidence"] == "low" and TOKEN not in row["call_source"]
     ev = {e["line"]: e for e in evidence_rows(row)}
-    assert ev[TOKEN]["call"] == "NA"        # abstention, reported -- not a disagreement
+    assert ev[TOKEN]["call"] == "NA"        # reported as an abstention, not a disagreement
 
 
 def test_no_qualifying_block_reports_against_rather_than_silence():
@@ -61,7 +59,7 @@ def test_no_qualifying_block_reports_against_rather_than_silence():
 
 
 def test_sidecar_never_becomes_a_row_of_its_own():
-    # `genes` comes from call_regions.onebased.tsv, which does NOT contain the sidecar region
+    # `genes` comes from call_regions.onebased.tsv, which does not contain the sidecar region
     het = {("S", SIDECAR): _het([(1940000, 1990000, 40)])}
     rows = integrate({}, het, {}, {}, _indeterminate(), GENES, 0.025, 40)
     assert {r["gene"] for r in rows} == {"hrp3"}
@@ -89,7 +87,7 @@ def test_sidecar_het_supports_predicate():
 
 
 # --------------------------------------------------------------------------- #
-# covscan reading the SAME add-on region: pooled z over the duplicated span
+# covscan reading the same add-on region: pooled z over the duplicated span
 # --------------------------------------------------------------------------- #
 from pf_cnv.integrate import COVSCAN_SIDECAR, sidecar_covscan_supports
 
@@ -130,7 +128,7 @@ def test_covscan_sidecar_wrong_direction_is_not_support():
 
 
 def test_the_two_sidecars_are_independent_lines():
-    # het (coverage-independent) and covscan (coverage) on the SAME region, both itemized
+    # het (coverage-independent) and covscan (coverage) on the same region, both itemized
     het = {("S", SIDECAR): _het([(1940000, 1990000, 40)])}
     cs = {("S", CS_REGION): _cs()}
     row = next(iter(integrate({}, het, {}, {}, _indeterminate(), GENES, 0.025, 40, covscan=cs)))
@@ -149,7 +147,7 @@ def test_sidecar_covscan_supports_predicate():
 
 
 # --------------------------------------------------------------------------- #
-# the chr05/chr07 rearrangement row (an add-on locus that EMITS A CALL)
+# the chr05/chr07 rearrangement row (an add-on locus that emits a call)
 # --------------------------------------------------------------------------- #
 RR_GENE = "chr05_chr07_rearrangement"
 
@@ -190,8 +188,8 @@ def test_only_the_samples_the_rearrangement_caller_tested_get_a_row():
 
 
 def test_evidence_tokens_match_call_source_exactly():
-    """The file's contract: every call=1 line has a matching call_source token, and no line
-    carries a name that appears in no call_source. A rearrangement row must NOT emit delbreak's."""
+    """The file's contract: every call=1 line has a matching call_source token. A rearrangement row
+    must not emit delbreak's lines."""
     row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40, delbreak_rrna=_rrna())))
     ev = {e["line"]: e for e in evidence_rows(row)}
     assert "delbreak_coverage_pattern" not in ev and "delbreak_breakpoint" not in ev
@@ -220,10 +218,8 @@ def test_ambiguous_and_indeterminate_do_not_become_calls():
 
 
 def test_rearrangement_row_takes_covscan_on_BOTH_arms():
-    """chr05/chr07 corroborates from two regions. On run A, in a cluster whose null was not
-    carrier-dominated, the chr05 deletion read z -17 to -47 -- stronger than the chr11 arm ever gave
-    hrp3 -- while reading 0.10 in the 91%-carrier cluster. delbreak_rrna is immune to that (own local
-    baseline), so these lines add genuinely independent coverage evidence."""
+    """chr05/chr07 is corroborated from two regions, one per arm. delbreak_rrna uses its own local
+    baseline, so the covscan lines are independent coverage evidence."""
     cs = {("S", "chr05del"): _cs(call="del"), ("S", "chr07dup"): _cs(call="dup")}
     row = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
                               delbreak_rrna=_rrna(), covscan=cs)))
@@ -253,8 +249,8 @@ def test_a_corroborated_tentative_is_lifted_but_never_decided():
 
 def test_a_duplication_without_a_tare1_cap_is_downgraded_not_withdrawn():
     """TARE1 marks the healed end of the duplication, so a call without a cap rests on the coverage
-    shape alone -- which a degraded subtelomere imitates. Cap detection is imperfect and uncapped
-    carriers are real, so the call stands at lower confidence rather than being withdrawn."""
+    shape alone, which a degraded subtelomere can imitate. Cap detection is imperfect, so the call
+    stands at lower confidence."""
     capped = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
                                  delbreak_rrna=_rrna(tare1="20"))))
     bare = next(iter(integrate({}, {}, {}, {}, {}, [RR_GENE], 0.025, 40,
@@ -269,7 +265,7 @@ def test_a_duplication_without_a_tare1_cap_is_downgraded_not_withdrawn():
 # non-tandem transposition: MDR1 <- hrp3's "Chromosome 5 recombination"
 # --------------------------------------------------------------------------- #
 def _mdr1(cov_gt=1, region_dcr="1.98"):
-    """A coverage-supported MDR1 dup with NO tandem junction -- the coverage_only shape."""
+    """A coverage-supported MDR1 dup with no tandem junction (the coverage_only shape)."""
     return {("S", "MDR1"): {"gt": cov_gt, "call_type": "dup", "region_dcr": region_dcr,
                             "coverage_method": "segment", "cov_start": 950000, "cov_end": 980000,
                             "coverage_qc": "pass"}}
@@ -283,10 +279,8 @@ def _hrp3_chr5():
 
 
 def test_a_placed_transposition_lifts_a_coverage_only_mdr1_dup():
-    """The moved chr05 block CONTAINS MDR1, so hrp3's junction is MDR1's breakpoint evidence.
-
-    Without it the row is coverage_only/tentative for want of a breakpoint line -- which was sitting
-    on the hrp3 row in the same run.
+    """The moved chr05 block contains MDR1, so hrp3's junction is MDR1's breakpoint evidence.
+    Without it the row is coverage_only/tentative.
     """
     from pf_cnv.integrate import integrate
     bare = next(r for r in integrate(_mdr1(), {}, {}, {}, {}, ["MDR1"], 0.025, 40))
@@ -305,8 +299,8 @@ def test_the_structure_is_named_not_folded_into_the_tandem_vocabulary():
 
 
 def test_a_transposition_junction_never_calls_a_dup_on_its_own():
-    """It LIFTS, it does not DECIDE: the junction says the block moved, but with no elevation at
-    MDR1 there is nothing here to call -- otherwise one locus's evidence would create another's."""
+    """The junction says the block moved, but with no elevation at MDR1 there is nothing here to
+    call: one locus's evidence must not create a call at another."""
     from pf_cnv.integrate import integrate
     r = next(iter(integrate(_mdr1(cov_gt=0, region_dcr="1.01"), {}, {}, {}, _hrp3_chr5(),
                             ["MDR1"], 0.025, 40)))
@@ -322,22 +316,22 @@ def test_the_hrp3_row_must_carry_the_CONFIRMED_mechanism_not_just_depletion():
 
 
 def test_the_evidence_line_is_emitted_as_zero_when_looked_for_and_absent():
-    """Contract: a line that was evaluated reports call=0, not silence -- so a reader can tell
-    'mechanism absent' from 'never checked'."""
+    """A line that was evaluated reports call=0, so a reader can tell 'mechanism absent' from
+    'never checked'."""
     from pf_cnv.integrate import integrate, evidence_rows
     absent = {("S", "hrp3"): {"deletion_present": False, "deletion_type": "", "call_status": "called",
                               "breakpoint_region": ""}}
     r = next(iter(integrate(_mdr1(), {}, {}, {}, absent, ["MDR1"], 0.025, 40)))
     lines = {e["line"]: e for e in evidence_rows(r)}
     assert lines["delbreak_chr5_transposition"]["call"] == 0
-    # and it is genuinely silent when delbreak never ran at all
+    # no line at all when delbreak never ran
     r2 = next(iter(integrate(_mdr1(), {}, {}, {}, {}, ["MDR1"], 0.025, 40)))
     assert "delbreak_chr5_transposition" not in {e["line"] for e in evidence_rows(r2)}
 
 
 def test_a_tandem_array_and_a_transposition_are_BOTH_reported():
-    """They are independent events found by different lines, and a sample can carry both -- so
-    neither may overwrite the other in amplification_type."""
+    """They are independent events found by different lines, and a sample can carry both, so neither
+    may overwrite the other in amplification_type."""
     from pf_cnv.integrate import integrate
     gt = _mdr1()
     gt[("S", "MDR1")].update({"coverage_method": "segment+amplicon",
@@ -355,9 +349,8 @@ def test_the_transposition_label_stands_alone_when_no_amplicon_was_scored():
 
 
 def test_a_missing_tare1_cap_on_an_uneven_library_is_labelled_unobservable():
-    """sWGA destroys the TARE1 signal, so "no cap" there means the mechanism could not be SEEN --
-    a different statement from "the mechanism is absent". Confidence is the same; the class says
-    which, so a later recalibration knows which rows to revisit."""
+    """sWGA destroys the TARE1 signal, so a missing cap there means the mechanism could not be seen,
+    not that it is absent. Confidence is the same; the class says which case applies."""
     from pf_cnv.integrate import integrate
     cs_uni = {("S", "chr05_chr07_rearrangement"): {"coverage_class": "uniform"}}
     cs_swga = {("S", "chr05_chr07_rearrangement"): {"coverage_class": "swga_like"}}

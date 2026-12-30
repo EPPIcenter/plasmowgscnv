@@ -1,5 +1,4 @@
 # P. falciparum 3D7 tandem-repeat regions to avoid for het calling (BED3, 0-based half-open).
-# Source: newRedesignHeome_2021_04/Pf_Determine_Regions_Of_Interest/tandemRepeatRegions/finalTandemsToAvoid_withGeneInfo.bed (NJH, 2021)
 Pf3D7_01_v3	2	356
 Pf3D7_01_v3	370	1183
 Pf3D7_01_v3	1311	1373

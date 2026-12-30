@@ -3,15 +3,14 @@
 Over each gene's window, tile overlapping windows (default 10 kb wide, 5 kb step) and take
 mosdepth mean depth, then a two-step normalisation:
 
-  1. per sample: divide each window by the sample's median depth on that window's CHROMOSOME
+    1. per sample: divide each window by the sample's median depth on that window's chromosome
      (from broad "__core__" windows) -> removes per-sample depth and per-chromosome effects;
   2. per window: divide the sample-normalised value by the median across samples in the same
-     CLUSTER/cohort -> a copy-ratio-like value (~1 normal, ~2 duplication, ~0.5 deletion).
+     cluster/cohort -> a copy-ratio-like value (~1 normal, ~2 duplication, ~0.5 deletion).
 
-Caveat (as intended): step 2's cross-sample median breaks when a CNV is common in the cohort
-(> ~50% carriers) -- the copy-ratio scale is then off, but a coverage *pattern* (a block that
-deviates from flanks) is still visible, and samples can be clustered on these profiles to find
-groups with a shared coverage change. Treat this as corroborating evidence, not a caller.
+Caveat: step 2's cross-sample median breaks when a CNV is common in the cohort (> ~50% carriers).
+The copy-ratio scale is then off, but a coverage pattern (a block that deviates from its flanks) is
+still visible. Treat this as corroborating evidence, not a caller.
 
 Two subcommands:
   * ``windows``  -- build the combined tiled BED (gene tiles named by gene + "__core__" tiles);
@@ -47,9 +46,8 @@ def build_windows(
     core_bed_fn: str | Path | None,
 ) -> list[tuple[str, int, int, str]]:
     """Tile a broad window per gene (gene centre +/- flank, default 500 kb) named by gene, plus
-    optional core tiles (named __core__). The broad window (not just the known call region) lets
-    a sustained run of elevated windows reveal NOVEL events that extend beyond the curated locus;
-    concordance with the het block / gCNV (integrate) separates real blocks from sWGA noise."""
+    optional core tiles (named __core__). The window is broader than the call region so that a
+    sustained run of elevated windows can reveal events that extend beyond the curated locus."""
     lengths = _load_fai(fai_fn)
     rows: list[tuple[str, int, int, str]] = []
     with open(call_regions_fn, newline="") as fh:
@@ -109,17 +107,14 @@ def load_manifest(fn: str | Path | None) -> dict[str, str]:
 
 
 class WindowRatios:
-    """The per-(sample, window) ratio rows, built ON DEMAND rather than held in a list.
+    """The per-(sample, window) ratio rows, built on demand rather than held in a list.
 
-    Materialising one dict per (sample, window) was the dominant memory term at cohort scale: a
-    2,500-sample run is millions of rows, and a dict costs several times what the two floats in it
-    do. Nothing needs them all at once -- the three consumers (the windows TSV, ``summarise`` and
-    ``write_ratios_bed``) each make a single pass -- so rows are yielded one at a time and freed by
-    the consumer. Allocation was never the problem; RETENTION was.
+    One dict per (sample, window) would dominate memory in a large cohort, and each consumer (the
+    windows TSV, ``summarise`` and ``write_ratios_bed``) makes a single pass, so rows are yielded one
+    at a time.
 
-    Re-iterable on purpose: a bare generator would silently yield nothing on the second pass, which
-    would look like an empty result rather than an error. Iterating recomputes one division per row,
-    which is far cheaper than the memory it replaces.
+    This is a re-iterable class, not a generator: a generator would silently yield nothing on the
+    second pass, which would look like an empty result.
     """
 
     __slots__ = ("_norm", "_windows", "_clusters", "_members", "_cmed")
@@ -147,20 +142,13 @@ class WindowRatios:
 
 def profile(region_files, manifest_fn):
     """Return a :class:`WindowRatios` yielding rows: sample, cohort, gene, chrom, start, end,
-    sample_norm, ratio. Lazily built -- see the class docstring for why it is not a list."""
+    sample_norm, ratio."""
     manifest = load_manifest(manifest_fn)
-    # MEMORY. Everything here scales with COHORT SIZE, and it is PYTHON OBJECT overhead rather than
-    # the numbers that dominates -- the same pathology cluster.py's streaming rewrite fixed. Two
-    # rules keep the peak flat:
-    #
-    #   * NOTHING PER-SAMPLE IS HELD ACROSS SAMPLES. A sample is read, normalised and reduced to its
-    #     `norm` entry inside ONE iteration, so its raw tiles and its per-chromosome medians die
-    #     immediately. The two loops this replaced held every sample's tile list simultaneously
-    #     before normalising any of them, which put the whole cohort in memory at once.
-    #   * WINDOW KEYS ARE INTERNED through `canon`, so N_samples x N_windows equal-but-distinct
-    #     tuples collapse to one object per window.
-    #
-    # What survives is `norm` (one float per sample per window), which is the irreducible part.
+    # Memory scales with cohort size, and Python object overhead dominates it. Two rules keep the
+    # peak low:
+    #   * each sample is read, normalised and reduced to its `norm` entry in one iteration, so raw
+    #     tiles are never held for more than one sample;
+    #   * window keys are interned through `canon`, so all samples share one tuple per window.
     norm: dict[str, dict[tuple, float]] = {}
     win_meta: dict[tuple, tuple] = {}
     canon: dict[tuple, tuple] = {}
@@ -178,25 +166,24 @@ def profile(region_files, manifest_fn):
         ns = norm[s] = {}
         for chrom, st, en, gene, dp in gene_rows:
             med = chrom_med.get(chrom)
-            # setdefault returns the FIRST tuple stored for this window, so every sample's norm dict
-            # shares one key object per window. The lookup tuple built here is transient.
+            # setdefault returns the first tuple stored for this window, so every sample's norm dict
+            # shares one key object per window
             key = canon.setdefault((chrom, st, en), (chrom, st, en))
-            win_meta[key] = (gene, chrom, st, en)   # last gene wins, as before
+            win_meta[key] = (gene, chrom, st, en)   # last gene wins
             if med and med > 0:
                 ns[key] = dp / med
         gene_rows = None
 
     samples = sorted(norm)
 
-    # step 2: per-window median across samples IN THE SAME CLUSTER
+    # step 2: per-window median across samples in the same cluster
     def cohort_of(s):
         return manifest.get(s, "all")
 
     clusters = sorted({cohort_of(s) for s in samples})
     cluster_members = {c: [s for s in samples if cohort_of(s) == c] for c in clusters}
 
-    # Per-window, per-cluster median -- the only thing step 2 needs to keep. Everything else the
-    # rows carry is already in `norm` / `win_meta`, so the rows themselves need not exist.
+    # Per-window, per-cluster median: with `norm` and `win_meta`, all the rows need.
     cmed: dict[tuple, float] = {}
     for key, _meta in win_meta.items():
         for c in clusters:
@@ -207,16 +194,16 @@ def profile(region_files, manifest_fn):
 
 
 def _longest_block(tiles, predicate, max_gap=0):
-    """Longest run of tiles (sorted by start) satisfying predicate(ratio), tolerating interior GAPS of
-    failing/NaN tiles up to `max_gap` bp so a real CNV whose per-window ratio dips briefly below the
-    threshold is not split (e.g. the CRT amplicon is elevated ~400-438 kb but has 1-3 window
-    dips <1.5x, incl. right over the gene body -- with no gap tolerance the block fragments and misses
-    the gene). Returns (start, end, n_passing, median_ratio_of_passing) or None:
+    """Longest run of tiles (sorted by start) satisfying predicate(ratio), measured in passing tiles.
+
+    Interior gaps of failing/NaN tiles up to `max_gap` bp are bridged, so a real CNV whose per-window
+    ratio dips briefly below the threshold is not split. Returns (start, end, n_passing,
+    median_ratio_of_passing) or None:
       * n_passing counts only tiles that satisfy the predicate (the evidence for the call);
-      * start/end/median span the bridged block, but trailing failing tiles never extend the end."""
+      * start/end span the bridged block, but trailing failing tiles never extend the end."""
     best = None      # (start, end, n_pass, median)
     cur = []         # passing tiles in the current (possibly gap-bridged) block
-    gap_start = None # start coord of the current run of consecutive failing tiles, or None
+    gap_start = None  # start coord of the current run of consecutive failing tiles, or None
 
     def close():
         nonlocal best
@@ -249,13 +236,11 @@ def _best_block(tiles, dup_threshold, del_threshold, min_windows, min_len=0, max
     """Best dup/del block over `tiles`. Returns (call, block) with call 'dup'|'del'|'normal' and
     block (start, end, n, median_ratio) or None.
 
-    A candidate qualifies only if it spans >= min_windows tiles AND >= min_len bp -- the bp gate
-    decouples spike-robustness from window size, so finer tiles localise a block tightly without
-    lowering the bar a short sWGA spike must clear. max_gap bridges brief interior dips (see
-    _longest_block). Of the qualifying dup and del blocks the one covering MORE windows wins
-    (tie -> dup). Preferring the longer block -- rather than dup unconditionally -- stops a tiny
-    elevated spike at a deletion boundary from flipping a long deletion to a 'dup' (seen on hrp3
-    SAMPLE06 at 1 kb tiles)."""
+    A candidate qualifies only if it has >= min_windows passing tiles and spans >= min_len bp. The bp
+    gate keeps finer tiles from lowering the bar a short sWGA spike must clear. max_gap bridges brief
+    interior dips (see _longest_block). Of the qualifying dup and del blocks the one with more
+    windows wins (tie -> dup), so a small elevated spike at a deletion boundary cannot turn a long
+    deletion into a 'dup'."""
     cands = []
     dup = _longest_block(tiles, lambda r: r >= dup_threshold, max_gap)
     if dup and dup[2] >= min_windows and (dup[1] - dup[0]) >= min_len:
@@ -271,23 +256,19 @@ def _best_block(tiles, dup_threshold, del_threshold, min_windows, min_len=0, max
 
 def summarise(rows, dup_threshold, del_threshold, min_block_windows=3, call_bounds=None,
               min_block_len=0, gene_bounds=None, max_gap=0):
-    """Per (sample, gene): the PRIMARY call is the longest elevated/depleted block that OVERLAPS the
-    gene's call window (call_bounds). Restricting the primary to in-region tiles means a small
-    in-region event (e.g. an hrp2/hrp3 deletion spanning only a few kb of the broad window) is not
-    hidden by a longer spurious block elsewhere -- the old "longest block anywhere" rule would report
-    the false block and miss the real one.
+    """Per (sample, gene): the primary call is the longest elevated/depleted block among the tiles
+    that overlap the gene's call window (call_bounds). Restricting it to in-region tiles keeps a
+    small in-region event (e.g. an hrp2/hrp3 deletion of a few kb) from being hidden by a longer
+    spurious block elsewhere in the broad window.
 
-    Separately, the longest block OUTSIDE the call window is reported in the novel_* columns as a
-    discovery/QC annotation: a genuine novel event extending beyond the curated locus, or an sWGA-noise
-    block worth being aware of. It does NOT drive the call. With no call_bounds for a gene, all tiles
-    count as in-region (primary = longest block anywhere, no novel block).
+    The longest block outside the call window is reported in the novel_* columns as a discovery/QC
+    annotation: either a novel event beyond the curated locus or sWGA noise. It does not drive the
+    call. With no call_bounds for a gene, all tiles count as in-region and there is no novel block.
 
-    `covers_gene` (needs gene_bounds = {gene: (gene_start, gene_end)}) is the stricter, more useful
-    flag: does the primary block actually hit the GENE BODY, not just land somewhere in the wide call
-    window (an sWGA spike elsewhere in the 500 kb window is in_call_region but not covers_gene). The
-    test depends on call type, mirroring the biology:
-      * del -- the block only has to DELETE A PORTION of the gene => any overlap of the gene body;
-      * dup -- the amplification should ENCOMPASS the gene => the block must span the whole gene body
+    `covers_gene` (needs gene_bounds = {gene: (gene_start, gene_end)}) is stricter than
+    in_call_region: does the primary block hit the gene body? The test depends on call type:
+      * del -- the block only has to delete a portion of the gene => any overlap of the gene body;
+      * dup -- the amplification should encompass the gene => the block must span the whole gene body
                (block_start <= gene_start and block_end >= gene_end)."""
     call_bounds = call_bounds or {}
     gene_bounds = gene_bounds or {}
@@ -328,10 +309,8 @@ def summarise(rows, dup_threshold, del_threshold, min_block_windows=3, call_boun
             block_median_ratio=(round(block[3], 3) if block else ""),
             in_call_region=(block is not None),
             covers_gene=covers_gene,
-            # Raw bounds so the block BED can state a BARE overlap (pf_cnv.blockbed). `covers_gene`
-            # above is a different, stricter and call-type-ASYMMETRIC predicate -- a dup must span
-            # the gene, a del need only remove part of it -- so it cannot double as the shared
-            # overlaps_gene field. Both are reported; they answer different questions.
+            # Raw bounds, so the block BED can state a bare overlap (pf_cnv.blockbed) next to the
+            # stricter, call-type-dependent `covers_gene` above.
             gene_start=(gbounds[0] if gbounds else ""),
             gene_end=(gbounds[1] if gbounds else ""),
             novel_call=novel_call,
@@ -353,40 +332,33 @@ def _ratio_score(ratio: float) -> int:
 
 
 def write_blocks_bed(summ, out_fn) -> None:
-    """Called blocks as BED6, browser-loadable and bedtools-intersectable with the het/gCNV block
-    BEDs. One line per called PRIMARY (in-region) block and one per NOVEL (out-of-region) block.
-    Coords are already 0-based half-open (they come straight from mosdepth tile coordinates).
+    """Called blocks as BED6, one line per primary (in-region) block and one per novel
+    (out-of-region) block. Coords are 0-based half-open (mosdepth tile coordinates).
 
-    The primary-block name carries a 3rd token = the gene-coverage tier (the two are distinct: an
-    in-region block may or may not hit the gene body):
-      * sample|gene|<call>|covers_gene  -- block covers the gene (del: overlaps; dup: encompasses);
-      * sample|gene|<call>|in_region    -- longest in-call-window block, but does NOT cover the gene;
-      * sample|gene|novel_<call>        -- longest block OUTSIDE the call window (never covers gene).
-    So grep '|covers_gene' for the high-confidence set. The block-window count is appended as a
-    |nwin<N> token AND is the score = block_windows, UNCAPPED (may exceed BED's 1000 max on purpose,
-    so the true window count survives). strand always '+' (regions are strandless -- '+' keeps
-    downstream tools that require a valid BED strand happy). Empty file when nothing called."""
+    The name follows pf_cnv.blockbed, with nwin=<N> and novel=<TRUE|FALSE> as the two extras, plus a
+    trailing covers_gene=<TRUE|FALSE> (the summarise() rule; always FALSE for a novel block). Select
+    the blocks that count as gene-level evidence with grep '|covers_gene=TRUE'.
+
+    score = block_windows, uncapped (may exceed the BED maximum of 1000). Strand is always '+':
+    regions are strandless, and some tools require a valid strand. Empty file when nothing is
+    called."""
     with _open(out_fn, "wt") as fo:
         for r in summ:
             chrom = r["chrom"]
-            # Shared schema -- see pf_cnv.blockbed. Two things changed shape here: the old tier
-            # token was a BARE `covers_gene`/`in_region` whose meaning depended on its position,
-            # and `novel_dup` folded two facts into one word. Now the type is always just dup/del
-            # and novelty is its own key=value, so grouping by type works across every track.
+            # gene_start/gene_end are blank when no gene bounds were supplied
             gs = int(r["gene_start"]) if r.get("gene_start") not in (None, "") else None
             ge = int(r["gene_end"]) if r.get("gene_end") not in (None, "") else None
             if r["call"] != "normal" and r["block_start"] != "":
                 bs, be = int(r["block_start"]), int(r["block_end"])
                 name = blockbed.name(r["sample"], r["gene"], r["call"], bs, be, gs, ge,
                                      f"nwin={r['block_windows']}", "novel=FALSE")
-                # naivecov's own asymmetric predicate, kept as a third extra: it is what the
-                # calling logic uses, and it is NOT the same question as the shared overlaps_gene.
+                # covers_gene is the predicate the calling logic uses, and is not the same question as
+                # the shared overlaps_gene field
                 name += f"|covers_gene={'TRUE' if r['covers_gene'] else 'FALSE'}"
                 fo.write(f"{chrom}\t{bs}\t{be}\t{name}\t{int(r['block_windows'])}\t+\n")
             if r["novel_call"] != "normal" and r["novel_start"] != "":
-                # A novel block is by construction OUTSIDE the call window, so it is reported
-                # against `outside_target` rather than borrowing the gene's name -- reporting it as
-                # e.g. "MDR1" is what once produced labels 85 kb from MDR1.
+                # A novel block lies outside the call window, so it is reported as `outside_target`
+                # rather than under the gene's name.
                 bs, be = int(r["novel_start"]), int(r["novel_end"])
                 name = blockbed.name(r["sample"], blockbed.OUTSIDE, r["novel_call"], bs, be,
                                      bs, bs, f"nwin={r['novel_windows']}", "novel=TRUE")
@@ -400,8 +372,8 @@ def write_ratios_bed(rows, out_fn) -> None:
 
     name  = sample|gene|<ratio>   (ratio to 3 dp, so the exact value survives the score cap)
     score = ratio*100 capped 0-1000 (see _ratio_score);  strand always '+'.
-    Large + multi-sample, so gzip by giving out_fn a .gz suffix; filter one sample with e.g.
-    `zgrep '|SAMPLE03|' file.bed.gz`."""
+    The file is large and multi-sample: give out_fn a .gz suffix to gzip it, and filter one sample
+    with e.g. `zgrep 'SAMPLE03|' file.bed.gz`."""
     with _open(out_fn, "wt") as fo:
         for r in rows:
             ratio = r["ratio"]

@@ -1,10 +1,7 @@
 """Guard against Groovy string-escape bugs in Nextflow script blocks.
 
-These do NOT show up in `nextflow -preview`: preview compiles the DAG but never renders
-`.command.sh`, so a broken escape inside a script block passes every static check and only surfaces
-when a real task runs. One cost a full 24-sample pipeline run: an escaped backtick (\\`timeout\\`)
-in DELLY_CALL shifted every subsequent ${...} substitution, so delly got `-g 1 -q <bam>` and
-aborted on all 24 samples.
+`nextflow -preview` compiles the DAG but never renders `.command.sh`, so a broken escape inside a
+script block passes every static check and only surfaces when a real task runs.
 """
 import re
 import subprocess
@@ -69,10 +66,8 @@ def _render(body: str) -> str:
 def test_script_blocks_are_valid_bash(f):
     """Render each script block and run `bash -n` over it.
 
-    Catches unbalanced shell quoting -- most easily an apostrophe in a `#` comment INSIDE a
-    single-quoted awk program, which closes the program early. GENOTYPE shipped exactly that
-    ("Pf8's published methods"): awk got a truncated program plus four stray filename args and
-    died with `missing } near end of file` on every sample.
+    Catches unbalanced shell quoting, most easily an apostrophe in a `#` comment inside a
+    single-quoted awk program, which closes the program early.
     """
     src = f.read_text()
     for m in re.finditer(r'"""(.*?)"""', src, re.S):

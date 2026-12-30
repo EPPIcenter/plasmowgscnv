@@ -1,17 +1,16 @@
 #!/usr/bin/env python
-"""Explore de-novo coverage-bias cluster STRUCTURE (not just a single-threshold cut).
+"""Explore de-novo coverage-bias cluster structure over a range of cluster counts.
 
-Reads mosdepth ``*.regions.bed.gz`` (core-genome windows) and reports whether the samples
-form clear, well-separated clusters or a smooth continuum -- the question that decides whether
-training gCNV in separate cohorts is worth it. Reuses pf_cnv.cluster's matrix + normalisation
-so the answer matches what the pipeline would do.
+Reads mosdepth ``*.regions.bed.gz`` (core-genome windows) and reports whether the samples form
+well-separated clusters or a smooth continuum, which helps decide whether to train gCNV in separate
+cohorts. Uses pf_cnv.cluster's matrix and normalisation, so the result matches the pipeline's.
 
 Prints, for a range of cluster counts k:
   * ward merge heights with the gap before each -- a big gap = a natural cluster boundary;
   * a "separation" score (gap to next merge / merge height) at each k;
   * cluster sizes.
-Optionally cross-tabulates clusters against a per-sample metric TSV (e.g. median dCR) to test
-whether the clustering tracks the coverage problem you care about.
+Optionally cross-tabulates clusters against a per-sample metric TSV (e.g. median dCR) to show
+whether the clustering tracks that metric.
 
 Usage:
   cluster_explore.py --regions DIR_OR_GLOB [--metric metric.tsv] [--kmax 8]

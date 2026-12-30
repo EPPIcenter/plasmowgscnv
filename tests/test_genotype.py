@@ -1,4 +1,4 @@
-"""genotype: MalariaGEN rule -- amplify a clean CN=2 event, uncallable on noise."""
+"""genotype: the rule-based caller -- amplify a clean CN=2 event, uncallable on noise."""
 
 from pf_cnv.genotype import Segment, classify_coverage_qc, genotype
 from pf_cnv.genotype import main as genotype_main
@@ -37,8 +37,8 @@ def test_over_segmented_at_call_site_is_uncallable():
 
 
 def test_confident_dup_rescued_despite_fragmentation():
-    # >max_segments over the call site, BUT a confident CN=2 dup covers the gene (QS>=400) in a
-    # well-calibrated sample -> rescued (guard bypassed), called.
+    # >max_segments over the call site, but a confident CN=2 dup covers the gene (QS>=400) in a
+    # well-calibrated sample -> guard bypassed, called.
     chrom = "Pf3D7_07_v3"
     segs = [
         Segment(chrom, 154770, 398000, 1, 3000, 50, 400),
@@ -51,7 +51,7 @@ def test_confident_dup_rescued_despite_fragmentation():
 
 
 def test_hyperamplified_not_rescued():
-    # Same shape, but the sample is hyperamplified (median dCR >= qc_hyperamp) -> NOT rescued.
+    # Same shape, but the sample is hyperamplified (median dCR >= qc_hyperamp) -> not rescued.
     chrom = "Pf3D7_07_v3"
     segs = [
         Segment(chrom, 154770, 398000, 1, 3000, 50, 400),
@@ -68,12 +68,11 @@ def test_coverage_qc_classification():
     assert classify_coverage_qc(1.20, 1.15, 1.3) == "marginal"
     assert classify_coverage_qc(1.85, 1.15, 1.3) == "hyperamplified"
     assert classify_coverage_qc(None, 1.15, 1.3) == "unknown"
-    # Low tail. The default bar (0.7) mirrors the hyperamp bar and is inert on normal data: the
-    # lowest median dCR across 1,236 sample-runs in six other cohorts is 0.933.
-    assert classify_coverage_qc(0.067, 1.15, 1.3) == "hypoamplified"   # worst real IMMERSE SS sample
-    assert classify_coverage_qc(0.681, 1.15, 1.3) == "hypoamplified"   # last SS sample under the bar
-    assert classify_coverage_qc(0.721, 1.15, 1.3) == "pass"            # first one over it
-    assert classify_coverage_qc(0.933, 1.15, 1.3) == "pass"            # lowest seen anywhere else
+    # low tail, default bar 0.7
+    assert classify_coverage_qc(0.067, 1.15, 1.3) == "hypoamplified"
+    assert classify_coverage_qc(0.681, 1.15, 1.3) == "hypoamplified"
+    assert classify_coverage_qc(0.721, 1.15, 1.3) == "pass"
+    assert classify_coverage_qc(0.933, 1.15, 1.3) == "pass"
     assert classify_coverage_qc(0.60, 1.15, 1.3, 0.5) == "pass"        # threshold honoured
 
 
@@ -140,7 +139,7 @@ def _write_amplicon_inputs(tmp_path, elevated: bool):
                   "second_breakpoint_end\tstart_gene_id\tend_gene_id\tbreakpoint_name\t"
                   "breakpoint_id\ttarget_gene\tuse\tnote\n"
                   f"{CHROM}\t{AMP_START}\t{AMP_START + 30}\t{AMP_END - 30}\t{AMP_END}\t"
-                  "SCO1\tPF3D7_0709900\tUganda CRT amplicon\tCRT_dup_ug\tCRT\t1\t\n")
+                  "SCO1\tPF3D7_0709900\tCRT amplicon\tCRT_dup_1\tCRT\t1\t\n")
     return seg, dcr, cr, bp
 
 
@@ -154,8 +153,8 @@ def _run_genotype(tmp_path, elevated):
 
 
 def test_amplicon_only_call_carries_the_amplicon_span(tmp_path):
-    # Without this, cov_start/cov_end are blank on an amplicon rescue and integrate can never
-    # co-locate the het divergence block -> baf_het could never fire on these samples.
+    # integrate needs cov_start/cov_end to co-locate the het divergence block, so an amplicon-only
+    # call must supply them too
     r = _run_genotype(tmp_path, elevated=True)
     assert r["gt"] == "1" and r["call_source"] == "amplicon"
     assert r["cov_start"] == str(AMP_START) and r["cov_end"] == str(AMP_END)
@@ -169,19 +168,15 @@ def test_no_amplicon_call_leaves_coverage_interval_blank(tmp_path):
 
 
 def test_high_qa_does_not_rescue_a_low_qs_duplication():
-    """QA is INFORMATIONAL, as GATK treats it -- it filters on QS alone and never on QA.
-
-    The retired `QS >= 400 or QA >= 40` arm was measured on the 602-sample global cohort with CRT
-    truth: it admitted ZERO extra true duplications and one extra false positive. This segment has
-    QA far above the old bar and QS far below it, so under the old rule it was called and under the
-    current one it must not be.
+    """QA is informational, as in GATK: only QS admits a duplication. This segment has a high QA and a
+    QS below the bar, so it must not be called.
     """
     chrom = "Pf3D7_07_v3"
     segs = [
-        # flanking QS deliberately BELOW the 1000 rescue bar: at 3000 the rescue path admits the
-        # call regardless of the dup segment's QS, which masks exactly what this test is about
+        # flanking QS is below the 1000 rescue bar on purpose: above it, the rescue path would admit
+        # the call regardless of the dup segment's QS
         Segment(chrom, 154770, 402000, 1, 500, 50, 400),
-        Segment(chrom, 402000, 407000, 2, 120, 99, 10),   # QS 120 < 400, QA 99 >> 40
+        Segment(chrom, 402000, 407000, 2, 120, 99, 10),   # QS 120 < 400, high QA
         Segment(chrom, 407000, 654769, 1, 500, 50, 400),
     ]
     g = genotype(segs, _dcr(chrom, segs), chrom, 403222, 406317, "dup")
@@ -189,8 +184,8 @@ def test_high_qa_does_not_rescue_a_low_qs_duplication():
 
 
 def test_dup_and_del_bars_move_independently():
-    """The two directions are separate knobs now -- GATK filters them differently (dup 50,
-    hom del 400) and a flat bar is what neither source actually does."""
+    """qs_dup and qs_del are separate knobs, because GATK filters the two directions differently (dup
+    50, hom del 400)."""
     chrom = "Pf3D7_07_v3"
     segs = [
         Segment(chrom, 154770, 402000, 1, 500, 50, 400),   # below the 1000 rescue bar
@@ -200,5 +195,5 @@ def test_dup_and_del_bars_move_independently():
     dcr = _dcr(chrom, segs)
     assert genotype(segs, dcr, chrom, 403222, 406317, "dup").gt != 1        # default 400
     assert genotype(segs, dcr, chrom, 403222, 406317, "dup", qs_dup=100).gt == 1
-    # loosening the DELETION bar must not touch the duplication decision
+    # loosening the deletion bar must not touch the duplication decision
     assert genotype(segs, dcr, chrom, 403222, 406317, "dup", qs_del=1).gt != 1

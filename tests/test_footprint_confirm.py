@@ -1,4 +1,4 @@
-"""footprint_confirm: a duplication is a CONTIGUOUS elevation that is unusual FOR THE COHORT."""
+"""footprint_confirm: a duplication is a contiguous elevation that is unusual for the cohort."""
 
 import gzip
 
@@ -16,14 +16,12 @@ def test_a_contiguous_cohort_outlier_is_supported():
 
 
 def test_a_single_window_spike_is_not_a_duplication():
-    """Measured: a candidate at cr 5.4 flanked by 0.9 and 3.2 is noise, while three independent
-    carriers of the curated PfMDR1_dup_2 junction all show a modest CONTIGUOUS 2-3x plateau."""
+    """Strong elevation in one window is noise; a duplication raises a contiguous run."""
     assert _v(5.4, 99.9, 1) == "spike_not_plateau"
 
 
 def test_elevation_the_whole_cohort_shares_is_a_locus_effect():
-    """The chr12 AP2-G candidates: flank ratios of 5.7x/6.2x but only the 85-90th percentile --
-    the locus is high in hundreds of samples, so it is not a sample event."""
+    """A locus that is high in many samples is not a sample event, however high its ratio."""
     assert _v(6.2, 88.0, 4) == "locus_effect"
 
 
@@ -32,7 +30,7 @@ def test_flat_coverage_is_not_elevated():
 
 
 def test_sample_name_strips_the_mosdepth_suffix():
-    assert sample_name("/x/y/SPT50531.regions.bed.gz") == "SPT50531"
+    assert sample_name("/x/y/S1.regions.bed.gz") == "S1"
 
 
 def _bed(path, rows):
@@ -42,8 +40,8 @@ def _bed(path, rows):
 
 
 def test_load_windows_normalises_on_the_WHOLE_genome(tmp_path):
-    """A local baseline cannot separate 'this sample is duplicated here' from 'this locus is high
-    in everyone', so the normaliser is the genome-wide median."""
+    """The normaliser is the genome-wide median: a local baseline cannot separate 'duplicated in this
+    sample' from 'high in every sample'."""
     f = tmp_path / "S.regions.bed.gz"
     _bed(f, [("c1", i * 500, (i + 1) * 500, 10.0) for i in range(20)]
          + [("c1", 10000 + i * 500, 10500 + i * 500, 40.0) for i in range(4)])
@@ -62,9 +60,8 @@ def test_end_to_end_marks_a_real_plateau_and_a_spike(tmp_path):
     # CARRIER: a contiguous 2x plateau over the junction windows
     _bed(cov / "CARRIER.regions.bed.gz",
          [("c1", j * 500, (j + 1) * 500, 20.0 if 10 <= j <= 14 else 10.0) for j in range(40)])
-    # SPIKE: exactly ONE hot window, over a junction narrow enough that the median cannot
-    # suppress it -- so it clears --min-cr but not --min-plateau. (Two adjacent hot windows would
-    # BE a plateau, which is the point of the rule.)
+    # SPIKE: one hot window over a junction narrow enough that the median cannot suppress it, so it
+    # clears --min-cr but not --min-plateau
     _bed(cov / "SPIKE.regions.bed.gz",
          [("c1", j * 500, (j + 1) * 500, 60.0 if j == 11 else 10.0) for j in range(40)])
     j = tmp_path / "j.tsv"
@@ -89,9 +86,7 @@ def test_no_candidates_still_writes_a_header(tmp_path):
 
 
 def test_the_median_alone_suppresses_an_isolated_spike(tmp_path):
-    """Taking the MEDIAN over the junction windows is the first line of defence: one hot window
-    among six leaves cr_in at 1.0. This is exactly why a 500 bp median read 1.05 where a 10 kb
-    MEAN read 5.4 at the same locus."""
+    """One hot window among six leaves the median, and so cr_in, at 1.0."""
     cov = tmp_path / "cov"
     cov.mkdir()
     for i in range(6):
