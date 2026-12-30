@@ -1,296 +1,210 @@
-# Ways to run `plasmowgscnv`
+# Run modes and options
 
-This pipeline is two things wired together:
+- [Profiles](#profiles)
+- [Turning lines on and off](#turning-lines-on-and-off)
+- [Cohorts: grouping samples by library prep](#cohorts-grouping-samples-by-library-prep)
+- [gCNV modes](#gcnv-modes)
+- [Fws by population](#fws-by-population)
+- [Common recipes](#common-recipes)
 
-1. **A set of independent evidence lines** (each toggled with `--run_<x>`), and
-2. **A coverage caller (GATK gCNV) that has five operating modes**, selected by parameters.
+Most examples use Docker. They also work with Singularity if you add the two `--container_*` paths from
+[docker/README.md](../docker/README.md#run-with-singularity--apptainer).
 
-This document is the reference for every supported way to run it. For a server runbook (indexes,
-containers, machine limits, staging) see [RUNNING_ON_SERVER.md](RUNNING_ON_SERVER.md); for the
-scientific provenance of the constants see [METHODS.md](METHODS.md).
+## Profiles
 
----
+Combine one software profile with `local`, e.g. `-profile docker,local`.
 
-## 1. Execution profiles
-
-Profiles combine an executor with a software-provisioning backend. Pick one of each and join with a
-comma.
-
-| profile | effect |
+| profile | software comes from |
 |---|---|
-| `local` | run on this machine's cores (the only executor wired today) |
-| `docker` | each process runs in its container image (`container_*` params) |
-| `singularity` | same, via Singularity/Apptainer `.sif` images (typical on HPC) |
-| `conda` | each process runs in its conda env (`conda_*` params / `envs/*.yml`) |
+| `docker` | Docker images |
+| `singularity`, `apptainer` | `.sif` images |
+| `conda`, `mamba` | `envs/*.yml` ([gCNV needs one extra step](RUNNING_ON_SERVER.md#no-containers-use-conda)) |
 
-Typical: `-profile docker,local` (laptop/workstation), `-profile singularity,local` (HPC box),
-`-profile conda,local` (no container runtime). GATK gCNV needs `gcnvkernel`; on Linux it *may* work
-under conda but the container is the reliable path — see RUNNING_ON_SERVER.md §3.
+## Turning lines on and off
 
----
-
-## 2. Inputs
-
-| input | flag | needed by |
+| parameter | default | line |
 |---|---|---|
-| directory of indexed BAMs | `--bam_dir` | everything (required) |
-| reference FASTA (+ `.fai`, `.dict` beside it; a **superset** of BAM contigs) | `--genome_fnp` | gCNV, hetblock, naivecov, delly |
-| trusted biallelic-SNP BED | `--het_trusted_sites_fnp` | Fws, hetblock (curated-panel mode) |
-| *(optional)* sample → population TSV | `--fws_meta_fnp` | Fws within populations (see below) |
-| output directory | `--outdir` | all |
+| `--run_gcnv` | true | GATK gCNV read depth |
+| `--run_covscan` | true | training-free read depth |
+| `--run_naivecov` | true | simple read-depth ratio |
+| `--run_faceaway` | true | read pairs at known breakpoints |
+| `--run_hetblock` | true | heterozygous blocks |
+| `--run_fws` | true | monoclonality; runs only with `--het_trusted_sites_fnp` |
+| `--run_microdup` | true | duplications under 1 kb |
+| `--run_evertedscan` | true | search for new tandem junctions (report only) |
+| `--run_integrate` | true | the final calls; also runs the `hrp2`/`hrp3` deletion line |
+| `--run_delbreak_rrna` | false | chr05/chr07 rearrangement; needs `--run_integrate` and full-genome BAMs |
+| `--run_delly` | false | [Delly](DELLY.md) structural variants (report only) |
+| `--run_cluster` | false | group samples by coverage |
 
-`call_regions.onebased.tsv`, the region-class BED, and the curated breakpoints ship in `assets/` and are the
-defaults. Run only a subset of a messy BAM directory with `--sample_subset_fnp samples.txt` (1-column;
-each line reduced to the token before the first `.`).
+gCNV, hetblock, naivecov, microdup, Fws and Delly need `--genome_fnp`, and are skipped without it.
+`integrate` uses whichever lines ran.
 
-> **Mixed-population cohorts: group the Fws.** Fws compares within-sample heterozygosity with that of
-> the *population*, so pooling distinct populations reads too high and can pass mixed samples as
-> monoclonal. Give `--fws_meta_fnp meta.tsv` to score each sample within its own group. The columns
-> default to `sample` and `population`; use `--fws_sample_col` / `--fws_group_col` for others (e.g.
-> `--fws_group_col region`). Sample ids are BAM names up to `--sample_id_delim`.
-> - **You choose the groups.** Merge small populations into neighbours yourself: small groups bias Fws
->   low, and groups under `--fws_min_group_size` (20) are flagged in `WARNINGS` but still scored.
-> - **No group** (absent, blank or `NA`): scored against the whole cohort, marked `fws_basis=pooled`
->   and listed in `WARNINGS`.
-> - Adding or changing the file under `-resume` does not re-run the mpileup; it re-runs the final Fws
->   step, hetblock for samples whose Fws changed, and what depends on them.
+## Cohorts: grouping samples by library prep
 
-> **Core-filtered vs full-genome BAMs.** hrp2/hrp3 deletion calling (`delbreak`) needs **full-genome**
-> BAMs (the chr11/13 paralogy and subtelomeres are required); core-filtered BAMs flag those calls
-> uncallable-by-provenance. gCNV/amplicon/CRT work on either, but core-only training is cleaner for
-> recurrent-amplicon cohorts (`--gcnv_exclude_noncore true`, the default).
+Different preps (sWGA, unamplified DNA, different sequencing runs) have different coverage patterns.
+Samples should be compared only with others like them. With no grouping, all samples form one cohort.
 
----
+**Let the pipeline group them**, in the same run:
 
-## 3. Evidence-line toggles
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --run_cluster true --outdir results
+```
 
-Each line is independent and writes its own `outdir/<line>/` report; `integrate` fuses them into a
-truth table. Defaults in `conf/params/pf_cnv.config`.
+**Or supply the groups** with `--cohort_manifest_fnp cohorts.tsv`, a tab-separated file:
 
-| flag | default | line |
+```
+sample	cohort
+SAMPLE01	sWGA
+SAMPLE02	gDNA
+```
+
+### Check the groups first
+
+For a mixed or large cohort, run only the clustering. It is quick and needs no reference:
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --outdir results_cluster \
+  --run_cluster true --publish_cluster_mosdepth true \
+  --run_gcnv false --run_covscan false --run_naivecov false --run_faceaway false \
+  --run_hetblock false --run_fws false --run_microdup false --run_evertedscan false \
+  --run_integrate false
+```
+
+The groups are in `results_cluster/cluster/cohort_manifest.tsv`. To see whether they are distinct, and
+how they change with the number of clusters:
+
+```bash
+docker run --rm -v "$PWD":"$PWD" -w "$PWD" plasmowgscnv:0.1.0 \
+  python bin/cluster_explore.py --regions results_cluster/cluster/mosdepth --kmax 8
+```
+
+`--kmax` must be at least 2 below the number of samples.
+
+To change the grouping, set the number of clusters with `--cluster_k`, or the cut height with
+`--cluster_distance_threshold` (default 1.85; higher gives fewer clusters). When you are happy, pass the
+file to the real run with `--cohort_manifest_fnp`.
+
+Very shallow samples can distort a group. `--cluster_min_median_depth 2` removes samples below 2× from
+the whole run and lists them in `cluster/cluster_excluded_samples.tsv`. It is off by default and needs
+`--run_cluster true`.
+
+## gCNV modes
+
+| mode | use it when | selected by |
 |---|---|---|
-| `--run_gcnv` | true | GATK gCNV coverage caller (see §4 for its modes) |
-| `--run_faceaway` | true | everted-read-pair breakpoint evidence (no genome needed) |
-| `--run_hetblock` | true | heterozygosity-divergence blocks (BAF); needs a genome |
-| `--run_fws` | true | Fws monoclonality (only actually runs with trusted sites); gates hetblock interpretation |
-| `--run_naivecov` | true | transparent coverage-ratio CNV test; needs a genome |
-| `--run_covscan` | true | model-free coverage scan — a second read-depth line with its own 500 bp mosdepth pass, per-prep-group nulls and de-novo discovery; needs a genome. See [COVSCAN.md](COVSCAN.md) |
-| `--run_delbreak` | true | hrp2/hrp3 deletion breakpoints; needs **full-genome** (not core-filtered) BAMs |
-| `--run_integrate` | true | genotype + truth-table integration across whatever lines ran |
-| `--run_cluster` | false | de-novo coverage-bias clustering → cohort manifest (see §5) |
-| `--run_delly` | false | optional standalone structural-variant line (translocation-focused) |
+| [COHORT](#cohort-the-default) | you have one ordinary cohort | default |
+| [TRAIN](#train-train-on-known-normal-samples) | the CNV is common, so a model trained on everyone would learn it as normal | `--gcnv_training_subset_fnp` |
+| [CASE](#case-use-a-trained-model) | you already have a model | `--gcnv_model_dir` + `--gcnv_ploidy_model_dir` |
+| [BUILD LIBRARY](#build-library-one-model-per-prep) | the CNV is common and preps are mixed | `--gcnv_build_library true` |
+| [APPLY LIBRARY](#apply-library-reuse-the-library) | you already have a library | `--gcnv_model_library` |
 
-Turn a line off with `--run_<x> false`. `integrate` uses whatever lines were on.
+If several are set, the order is CASE, BUILD LIBRARY, APPLY LIBRARY, TRAIN, COHORT. All of them write
+the same output files.
 
-> **covscan wants a cohort manifest.** It builds its null per prep group, so without one
-> (`--run_cluster true`, or `--cohort_manifest_fnp`) every sample lands in a single pooled group —
-> and on a mixed-prep cohort that made prep membership the dominant signal. It also needs enough
-> samples per group to build a null at all: below roughly 100 references it abstains rather than
-> calling. See §5.
+### COHORT: the default
 
----
+Trains on this run's samples, one model per cohort, then calls them. This is the
+[quick start](../README.md#quick-start-docker) command.
 
-## 4. The five gCNV modes
+### TRAIN: train on known-normal samples
 
-Selected by parameters, **checked in this order** (first match wins). All converge on the same
-`[cohort, model, calls, ploidy]` → POSTPROCESS path, so outputs are identical in shape.
-
-### 4a. COHORT (default)
-Train a fresh model on **this run's samples** and call them. Cohort assignment = the manifest if
-given (`--cohort_manifest_fnp`), else a single `all` cohort.
+Trains one model on samples without the CNVs of interest, then calls everyone. The list has one sample
+per line.
 
 ```bash
 nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --het_trusted_sites_fnp /data/snps.bed --outdir results
-```
-*Use when:* you have one coherent cohort and want a self-contained call set. Assumes CNVs are rare
-enough that the model isn't biased by them (gCNV's design assumption).
-
-### 4b. TRAIN (build + publish one model, optionally on a subset)
-Train **one** model — optionally on a CNV-negative subset (a panel of normals) — publish it, then
-case-call everyone (unless `--gcnv_train_only`).
-
-```bash
-# train a panel-of-normals on known-negative samples, then case-call all
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --gcnv_training_subset_fnp neutral_samples.txt \
-  --outdir results
-# train-and-stop (reuse later via --gcnv_model_dir): add --gcnv_train_only true
-```
-*Use when:* CNVs are common enough that COHORT-mode training absorbs the recurrent amplicon into the
-model's bias factors and erases it. Training on a CNV-rare subset keeps the frozen factors clean.
-Publishes `results/gcnv_model/{gcnv-model,contig-ploidy-model}`.
-
-### 4c. CASE — apply one supplied pre-trained model
-Apply a single frozen model (from a prior TRAIN run) to all input samples. No training.
-
-```bash
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/new_bams --genome_fnp /data/ref.fasta \
-  --gcnv_model_dir        /prior/gcnv_model/gcnv-model \
-  --gcnv_ploidy_model_dir /prior/gcnv_model/contig-ploidy-model \
-  --outdir results
-```
-*Use when:* you have a validated panel-of-normals model and want to score new samples against it
-(recommended for recurrent-CNV cohorts). Both `--gcnv_model_dir` and `--gcnv_ploidy_model_dir` are
-required together.
-
-### 4d. BUILD LIBRARY — de-novo cluster, per-cluster neutral PON, call in one run
-Cluster the samples by coverage bias, train one model per cluster **on the neutral samples that fell
-into that cluster** (`--gcnv_training_subset_fnp`), publish a **library**, and case-call every sample
-against **its own cluster's** model — all in one run. This is the multi-prep panel-of-normals: each
-sequencing run / prep forms its own bias cluster and is scored against normals of the same regime.
-
-```bash
-# one run: cluster -> per-cluster neutral model -> call everyone against their cluster's model
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --gcnv_build_library true --gcnv_training_subset_fnp neutrals.txt --cluster_k 3 \
-  --outdir results
-# -> results/gcnv_library/{cluster_centroids.tsv, cohort1/…, …} + full call set in integrate/, gcnv/
-# publish-only (no calls, reuse later via APPLY LIBRARY): add --gcnv_train_only true
-```
-*Use when:* the cohort mixes coverage-bias regimes (e.g. sWGA vs gDNA/MDA, or different sequencing
-runs) where one model does not fit all. A no-op on single-bias data (everything routes to one
-cluster). **Guard:** a cluster carrying fewer than `--gcnv_min_cluster_neutrals` neutrals (default 10)
-is skipped with a warning — too few normals to train a stable model, so its samples get no coverage
-call. If you see that warning, merge clusters by **lowering `--cluster_k`** or **raising
-`--cluster_distance_threshold`** so each cluster carries ≥ 10 neutrals. **QC the clustering before
-you pay for the fit — see §5b.**
-
-### 4e. APPLY LIBRARY — match each sample to the nearest cluster and case-call
-Match each input sample's coverage profile to the nearest saved cluster centroid, then case-call it
-against **that cluster's** frozen model.
-
-```bash
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/new_bams --genome_fnp /data/ref.fasta \
-  --gcnv_model_library /prior/results/gcnv_library \
-  --outdir results
-# optional: --cluster_match_max_distance 0.4  (beyond -> 'unassigned' / fallback cohort)
-```
-*Use when:* you built a library (4d) and want to score new samples with per-cluster models and
-automatic assignment. Library layout: `<dir>/cluster_centroids.tsv` + `<dir>/<cluster>/{gcnv-model,
-contig-ploidy-model}`.
-
----
-
-## 5. De-novo cohort clustering (feeding COHORT mode)
-
-gCNV should train only same-bias samples together. If a cohort mixes preps, generate a manifest
-first, inspect it, then feed it back:
-
-```bash
-# 1) cluster only
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --run_cluster true \
-  --run_gcnv false --run_faceaway false --run_hetblock false \
-  --run_naivecov false --run_fws false --run_integrate false \
-  --outdir results_cluster
-# -> results_cluster/cluster/cohort_manifest.tsv
-
-# 2) real run using the manifest
-nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --cohort_manifest_fnp results_cluster/cluster/cohort_manifest.tsv \
+  --bam_dir /data/bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --gcnv_training_subset_fnp normal_samples.txt \
   --outdir results
 ```
 
----
+The model is saved in `results/gcnv_model/`. Add `--gcnv_train_only true` to stop after training.
 
-## 5b. Recommended: QC the clustering **before** you build a library
-
-Both BUILD LIBRARY (4d) and manifest-fed COHORT (§5) hinge on the samples forming clean,
-adequately-populated clusters. A cluster carrying fewer than `--gcnv_min_cluster_neutrals`
-(default 10) neutrals is **silently dropped** in build-library mode — its samples get no coverage
-call. `--gcnv_build_library --gcnv_train_only` will *tell* you this, but only after paying for the
-full per-cluster gCNV fit (the expensive half). Check the structure first — it takes minutes and
-uses the same `pf_cnv.cluster` normalisation as the real build, so what you see is what you get.
-
-**Tier 1 — cluster-only run (mosdepth only, no genome, no gCNV fit).** This is §5 step 1. Publishes
-`cluster/cohort_manifest.tsv` (sample→cluster), `cluster_profile.tsv`, `cluster_centroids.tsv`.
-Cross-reference the manifest against your `--gcnv_training_subset_fnp` (neutrals) list and count
-neutrals per cluster: **that count is exactly the `gcnv_min_cluster_neutrals` guard.** Any cluster
-< 10 neutrals → you know before spending on gCNV.
-
-**Tier 2 — structure diagnostic (`bin/cluster_explore.py`).** Answers "real clusters or a smooth
-continuum, and at what k?". Prints ward merge heights, a separation score, and cluster sizes across
-a range of k, and optionally cross-tabs against a per-sample metric (e.g. median dCR) to test that
-the clustering tracks the coverage problem you care about. The mosdepth `*.regions.bed.gz` are **not
-published** (they live in the work dirs), so point `--regions` there:
-
-```bash
-python bin/cluster_explore.py \
-  --regions 'work/*/*/*.regions.bed.gz' \
-  --metric  median_dcr.tsv \
-  --kmax 8
-```
-
-**Then commit.** Pick a `--cluster_k` / `--cluster_distance_threshold` where every cluster keeps
-≥ `gcnv_min_cluster_neutrals` neutrals, and feed that same value into the build so the fit matches
-what you validated. If a cluster is short on neutrals, merge clusters by **lowering `--cluster_k`**
-or **raising `--cluster_distance_threshold`**.
-
-**Build the library QC-only + reuse it later.** Once tiers 1–2 look clean, run BUILD LIBRARY (4d)
-with `--gcnv_train_only true` to publish `${outdir}/gcnv_library/` and stop before case-calling —
-this both confirms every cluster trains a stable model *and* leaves you a reusable library to score
-later batches with APPLY LIBRARY (4e, `--gcnv_model_library`). Strip it to just the training path
-with the line toggles (delbreak rides on `run_integrate`, so turn that off too):
+### CASE: use a trained model
 
 ```bash
 nextflow run main.nf -profile docker,local \
-  --bam_dir /data/bams --genome_fnp /data/ref.fasta \
-  --gcnv_build_library true --gcnv_train_only true \
-  --gcnv_training_subset_fnp neutrals.txt --cluster_k 3 \
-  --run_faceaway false --run_hetblock false --run_naivecov false \
-  --run_fws false --run_integrate false --run_delly false \
-  --outdir results_library
-# -> results_library/gcnv_library/{cluster_centroids.tsv, cohort1/…}; no calls
+  --bam_dir /data/new_bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --gcnv_model_dir        results/gcnv_model/gcnv-model \
+  --gcnv_ploidy_model_dir results/gcnv_model/contig-ploidy-model \
+  --outdir results_new
 ```
 
-> **Recommended progression:** tier 1 (will small clusters form?) → tier 2 (is the structure real,
-> what k?) → BUILD LIBRARY `--gcnv_train_only` (does every cluster train, and bank the library) →
-> APPLY LIBRARY on the real cohort. Each step is cheaper than discovering a degenerate cut halfway
-> through a full fit.
+Use the same GATK version that trained the model.
 
----
+### BUILD LIBRARY: one model per prep
 
-## 6. Common recipes
+Groups the samples, trains one model per group on that group's normal samples, then calls each sample
+with its own group's model.
 
-| goal | command sketch |
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --run_cluster true --gcnv_build_library true \
+  --gcnv_training_subset_fnp normal_samples.txt \
+  --outdir results
+```
+
+The library is saved in `results/gcnv_library/`. Add `--gcnv_train_only true` to stop after training.
+
+**Each group needs at least 10 normal samples** (`--gcnv_min_cluster_neutrals`). Smaller groups are
+skipped with a warning and get no gCNV calls. [Check the groups first](#check-the-groups-first), and
+merge small ones with a lower `--cluster_k`.
+
+Use `--run_cluster`, not `--cohort_manifest_fnp`, if you plan to reuse the library. A supplied manifest
+leaves out the cluster profiles that APPLY LIBRARY matches new samples against.
+
+### APPLY LIBRARY: reuse the library
+
+Matches each new sample to the closest group in the library and calls it with that group's model.
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/new_bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --gcnv_model_library results/gcnv_library \
+  --outdir results_new
+```
+
+Every sample is matched to something by default. Set `--cluster_match_max_distance` to leave out
+samples that are not close to any group.
+
+## Fws by population
+
+Fws compares each sample with its population. Pooling distinct populations pushes Fws up, which can let
+mixed infections pass as monoclonal. To score each sample within its own population:
+
+```bash
+nextflow run main.nf -profile docker,local \
+  --bam_dir /data/bams --genome_fnp /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --fws_meta_fnp meta.tsv \
+  --outdir results
+```
+
+`meta.tsv` needs the columns `sample` and `population`. Use `--fws_sample_col` and `--fws_group_col` for
+other names.
+
+- **Merge small populations yourself.** Small groups push Fws down. Groups under 20 samples
+  (`--fws_min_group_size`) are still scored but listed in `WARNINGS`.
+- **Samples with no population** are scored against the whole cohort and listed in `WARNINGS`.
+
+## Common recipes
+
+Add these to the [quick start](../README.md#quick-start-docker) command.
+
+| goal | add |
 |---|---|
-| **Everything, one cohort** | defaults + `--bam_dir --genome_fnp --het_trusted_sites_fnp --outdir` |
-| **gCNV only** (fast machinery check) | `--run_faceaway false --run_hetblock false --run_naivecov false --run_fws false --run_integrate false` |
-| **Cheap lines only** (no GATK) | `--run_gcnv false` |
-| **Panel-of-normals workflow** | TRAIN (4b, `--gcnv_train_only`) → CASE (4c, `--gcnv_model_dir/…`) |
-| **Multi-bias / multi-prep PON** | one run: BUILD LIBRARY (4d, `--gcnv_build_library --gcnv_training_subset_fnp neutrals.txt`); or split BUILD (4d `--gcnv_train_only`) → APPLY LIBRARY (4e) to reuse the library on later batches |
-| **QC clustering before a library build** | tier 1 `--run_cluster` + tier 2 `bin/cluster_explore.py` → check neutrals-per-cluster ≥ `gcnv_min_cluster_neutrals` (see §5b) |
-| **Add structural variants** | `--run_delly true` (needs a genome; standalone `delly/` report) |
-| **Subset a messy BAM dir** | `--sample_subset_fnp samples.txt` |
-
-`-resume` reuses completed work across re-runs — but only resume a run that **failed on a task**, not
-one that ran out of disk or was killed mid-write (stale symlinks corrupt the cache; start fresh
-instead). Machine limits (`max_task_*`, `max_executor_*`) and container images: see
-RUNNING_ON_SERVER.md.
-
----
-
-## 7. Outputs
-
-`outdir/` contains one directory per line that ran:
-
-```
-faceaway/  hetblock/  fws/  naivecov/  covscan/  gcnv/  delbreak/  delly/  blocks/  qc/
-integrate/    calls.tsv  evidence.tsv  breakpoints.tsv  amplicon_scores.tsv
-gcnv_model/   (TRAIN)          gcnv_library/ (BUILD LIBRARY)
-pipeline_info/ report|timeline|trace .html
-```
-
-- **`integrate/calls.tsv`** — headline decision per sample×gene (final_call, confidence, concordance
-  class, copy_estimate, call_source, coverage_qc).
-- **`integrate/evidence.tsv`** — long format, one row per line of evidence with its per-line verdict.
-- **`integrate/breakpoints.tsv`** — per-junction everted-pair (faceaway) evidence.
-- **`integrate/amplicon_scores.tsv`** — collected candidate-amplicon elevation-fraction scores.
-- **`blocks/`** — BED6 tracks (gCNV / het / naivecov / delly) on a common coordinate system.
+| run only some samples | `--sample_subset_fnp samples.txt` |
+| skip GATK, for a faster run (more duplications will be tentative) | `--run_gcnv false` |
+| add structural variants | `--run_delly true` |
+| continue a stopped run | `-resume` |
+| gCNV only | `--run_covscan false --run_naivecov false --run_faceaway false --run_hetblock false --run_fws false --run_microdup false --run_evertedscan false` |

@@ -1,10 +1,8 @@
-# Custom image for the pf_cnv Python steps (faceaway, hetblock, bpcheck, gcnv-aux) and the
-# samtools/bcftools they call. The package is pip-installed into the image, so containerised
-# processes import pf_cnv directly -- no host PYTHONPATH shim needed (unlike the conda-local
-# path). GATK gCNV uses the official broadinstitute/gatk image instead (it bakes in the
-# gcnvkernel/Theano stack that conda cannot provide on arm64); see docker/README.md.
+# The plasmowgscnv image: the pf_cnv Python package plus the samtools/bcftools/mosdepth it calls.
+# GATK gCNV and Delly run from their own upstream images; see docker/README.md.
 #
-# Build:  docker build -f docker/pf_cnv.Dockerfile -t wgs-cnv/pf_cnv:0.1.0 .
+# Build from the repo root:
+#   docker build -f docker/pf_cnv.Dockerfile -t plasmowgscnv:0.1.0 .
 FROM mambaorg/micromamba:1.5.8
 
 COPY --chown=$MAMBA_USER:$MAMBA_USER envs/pf_cnv.yml /tmp/pf_cnv.yml

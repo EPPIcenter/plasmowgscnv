@@ -1,23 +1,47 @@
 # plasmowgscnv
 
-A generalizable Nextflow (DSL2) pipeline for **_Plasmodium falciparum_ copy-number variation
-calling** at drug-resistance loci, combining orthogonal lines of evidence — model-based
-coverage (GATK gCNV), model-free coverage (covscan), breakpoint/faceaway read pairs, and
-heterozygosity blocks. Partially ported from MalariaGEN's Pf8 CNV-calling code, rebuilt
-config-driven with a local executor and per-process software environments.
+A Nextflow (DSL2) pipeline for calling **copy-number variation in _Plasmodium falciparum_** from
+whole-genome sequencing. It calls duplications at `crt`, `mdr1`, `gch1` and plasmepsin 2/3, and
+deletions at `hrp2`/`hrp3`, by combining independent lines of evidence: read depth, breakpoint read
+pairs and heterozygosity.
+
+## Quick start (Docker)
+
+You need [Nextflow](https://www.nextflow.io/) ≥ 24.04.2, Java 17+ and Docker.
 
 ```bash
-nextflow run main.nf -profile conda,local --bam_dir /path/to/bams --outdir results
+# 1. get the code
+git clone git@github.com:EPPIcenter/plasmowgscnv.git
+cd plasmowgscnv
+
+# 2. get the images: build ours, pull the pinned GATK
+docker build -f docker/pf_cnv.Dockerfile -t plasmowgscnv:0.1.0 .
+docker pull --platform linux/amd64 broadinstitute/gatk:4.5.0.0
+
+# 3. run
+nextflow run main.nf -profile docker,local \
+  --bam_dir               /data/bams \
+  --genome_fnp            /data/ref/Pf3D7.fasta \
+  --het_trusted_sites_fnp /data/ref/trusted_snps.bed \
+  --outdir                results
 ```
 
-- **Full documentation, the evidence truth table, and the coherence-length caveat:**
-  [docs/README.md](docs/README.md)
-- **Provenance of every ported number and the on-disk ground-truth checks:**
-  [docs/METHODS.md](docs/METHODS.md)
-- **The model-free coverage line, its QC gate, and the discovery carrier table:**
-  [docs/COVSCAN.md](docs/COVSCAN.md)
+Calls are in `results/integrate/calls.tsv`. Check `results/WARNINGS` for samples that could not be
+processed. `results/README.md` explains every output file.
 
-Inputs are genome-agnostic: a directory of indexed BAMs (`--bam_dir`) plus a provided
-reference FASTA (`--genome_fnp`) for the coverage/het stages. All contig names, gene
-coordinates and thresholds live in [conf/params/pf_cnv.config](conf/params/pf_cnv.config) and
-the [assets/](assets/) TSVs — nothing is hardcoded in code.
+## Documentation
+
+| | |
+|---|---|
+| [docs/README.md](docs/README.md) | how it works, inputs, how evidence becomes a call |
+| [docker/README.md](docker/README.md) | building, pinning and running the container images |
+| [docs/RUNNING_ON_SERVER.md](docs/RUNNING_ON_SERVER.md) | setting up a large run on a server |
+| [docs/RUN_MODES.md](docs/RUN_MODES.md) | options, gCNV modes, cohorts and common recipes |
+| [assets/results_README.md](assets/results_README.md) | output files and how to read them |
+| [docs/METHODS.md](docs/METHODS.md) | methods, thresholds and where they come from |
+
+All parameters and defaults are in [conf/params/pf_cnv.config](conf/params/pf_cnv.config). Gene
+coordinates and breakpoints are in [assets/](assets/).
+
+Partly ported from MalariaGEN's
+[Pf8 CNV-calling code](https://github.com/malariagen/malariagen-pf8-cnv-calling).

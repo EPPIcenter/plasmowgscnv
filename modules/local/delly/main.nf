@@ -1,7 +1,7 @@
 /*
  * Delly structural-variant discovery (OPTIONAL secondary line), restricted to Core.
  *
- * Guardrails baked in (see docs/README.md truth table + src/pf_cnv/delly.py):
+ * Guardrails baked in (see docs/DELLY.md + src/pf_cnv/delly.py):
  *   - runs only over Core (the non-Core regions are handed to `delly -x`), where the coverage
  *     and het lines already operate, so subtelomere/hypervariable sWGA chimeras are skipped;
  *   - foregrounds translocations (BND), which survive sWGA better than intra-chromosomal

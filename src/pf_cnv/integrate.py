@@ -714,7 +714,7 @@ def _rearrangement_row(sample: str, gene: str, rr: dict, hetblock: dict | None =
 
 def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr, min_reads,
               het_cov_overlap_flank=2000, covscan=None, covscan_min_null_weight=0.8,
-              delbreak_rrna=None, microdup=None):
+              delbreak_rrna=None, microdup=None, addon_genes=()):
     covscan = covscan or {}
     delbreak_rrna = delbreak_rrna or {}
     samples = sorted({s for (s, g) in genotype} | {s for (s, g) in hetblock}
@@ -740,6 +740,10 @@ def integrate(genotype, hetblock, faceaway, naivecov, delbreak, genes, prop_thr,
             if rr is not None or (s, gene) in delbreak_rrna:
                 rows.append(_rearrangement_row(s, gene, rr, hetblock, covscan,
                                                covscan_min_null_weight))
+                continue
+            # An add-on locus is called ONLY by its own caller. Without a result it was not tested, so
+            # it gets no row: the duplication table below would report it as a confident no_call.
+            if gene in addon_genes:
                 continue
 
             gt = genotype.get((s, gene))
@@ -1332,7 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--call-regions", required=True)
     p.add_argument("--extra-regions",
                    help="assets/extra_regions.onebased.tsv -- add-on loci. Rows with emit_call=1 get their "
-                        "own calls.tsv row WITHOUT being call_regions loci (no gCNV interval, no "
+                        "own calls.tsv row (only for samples their caller tested) WITHOUT being call_regions loci (no gCNV interval, no "
                         "naivecov footprint, no Fws exclusion).")
     p.add_argument("--delbreak-rrna",
                    help="dir/file of *.delbreak_rrna.tsv (chr05/chr07 A-type rRNA rearrangement)")
@@ -1343,13 +1347,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--outdir", default=".", help="directory for the tidy output tables")
     args = p.parse_args(argv)
 
-    genes = []
+    genes, addon_genes = [], []
     with open(args.call_regions, newline="") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             genes.append(r["gene"])
     if args.extra_regions:
         extra_genes, _meta = load_extra_regions(args.extra_regions)
-        genes += [g for g in extra_genes if g not in genes]
+        addon_genes = [g for g in extra_genes if g not in genes]
+        genes += addon_genes
 
     gt = load_genotype(args.genotype) if args.genotype else {}
     het = load_hetblock(args.hetblock) if args.hetblock else {}
@@ -1369,7 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = integrate(gt, het, fa, nc, db, genes, args.faceaway_proportion_threshold,
                      args.faceaway_min_reads, het_cov_overlap_flank=args.het_cov_overlap_flank,
                      covscan=cs, covscan_min_null_weight=args.covscan_min_null_weight,
-                     delbreak_rrna=dbr, microdup=mdup)
+                     delbreak_rrna=dbr, microdup=mdup, addon_genes=addon_genes)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)

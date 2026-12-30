@@ -1,4 +1,4 @@
-# FORMAT TEMPLATE ONLY -- not applied by default (het_artifact_blacklist_fnp = null).
+# FORMAT TEMPLATE ONLY -- not used by the pipeline, whose default is het_artifact_blacklist.bed.
 # Known Illumina sequence-specific-error (SSE) positions to hard-exclude from het/CNV VAF
 # estimation. The artifact substrate is genomic but which positions surface is project/panel-
 # specific, so this is supplied per project rather than seeded. BED, 0-based half-open.

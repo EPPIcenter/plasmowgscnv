@@ -4,7 +4,7 @@ Delly is an OPTIONAL, secondary evidence line here. On sWGA (phi29) data its dis
 split-read signal is swamped by amplification chimeras: on these BAMs ``delly -t DUP`` produced
 a recurrent phantom ~70 kb CRT "duplication" with zero split reads, and ``delly -t ALL``
 produced ~59,000 INV calls (~1 per 390 bp), 90% unpaired single junctions -- the phi29
-inverted-chimera signature (see docs/README.md and the evidence truth table). So Delly is never
+inverted-chimera signature (see docs/DELLY.md). So Delly is never
 trusted on its own; this summary encodes the guardrails:
 
 * restrict to Core (done upstream: ``delly -x`` on the non-Core regions BED);

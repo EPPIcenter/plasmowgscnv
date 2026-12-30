@@ -174,6 +174,21 @@ def test_rearrangement_emits_its_own_call_row():
                                              "tare1_telomere_healing"]
 
 
+def test_untested_rearrangement_gets_no_row():
+    """No caller result means not tested. Side evidence alone must not produce a confident no_call."""
+    het = {("S", "chr07dup"): _het([]), ("S", "MDR1"): _het([])}
+    genes = ["MDR1", RR_GENE]
+    rows = integrate({}, het, {}, {}, {}, genes, 0.025, 40, addon_genes=[RR_GENE])
+    assert [r["gene"] for r in rows] == ["MDR1"]
+
+
+def test_only_the_samples_the_rearrangement_caller_tested_get_a_row():
+    het = {("S", "MDR1"): _het([]), ("T", "MDR1"): _het([])}
+    rows = integrate({}, het, {}, {}, {}, ["MDR1", RR_GENE], 0.025, 40,
+                     delbreak_rrna=_rrna(), addon_genes=[RR_GENE])
+    assert [(r["sample"], r["gene"]) for r in rows] == [("S", "MDR1"), ("S", RR_GENE), ("T", "MDR1")]
+
+
 def test_evidence_tokens_match_call_source_exactly():
     """The file's contract: every call=1 line has a matching call_source token, and no line
     carries a name that appears in no call_source. A rearrangement row must NOT emit delbreak's."""
