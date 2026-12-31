@@ -1,0 +1,5 @@
+# Regions that covscan's discovery scan leaves out: recurrent mapping artifacts in multi-copy gene families.
+# Built with bin/build_covscan_blacklist.py. BED, 0-based half-open; col4 = reason
+Pf3D7_01_v3	544311	575811	recurrent_del
+Pf3D7_04_v3	147920	193670	recurrent_del
+Pf3D7_14_v3	3131089	3151089	recurrent_del

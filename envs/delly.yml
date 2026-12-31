@@ -1,0 +1,12 @@
+# Delly, for the optional structural-variant report. On Apple Silicon it installs through osx-64 (Rosetta).
+name: pf_cnv_delly
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - delly=1.2.6
+  - bcftools=1.21
+  - procps-ng             # provides `ps` for Nextflow task-metric collection in containers
+  - coreutils              # GNU `timeout` for DELLY_CALL's wall-clock bound (delly_timeout). macOS
+                           # hosts have no `timeout` at all by default, and the module falls back to
+                           # running UNBOUNDED without it -- which is what hangs a run on sWGA.

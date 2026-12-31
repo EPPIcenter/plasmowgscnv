@@ -1,0 +1,45 @@
+# Build the documentation site and publish it to the gh-pages branch when a version tag is pushed.
+# GitHub Pages serves that branch: Settings > Pages > Deploy from a branch > gh-pages, / (root).
+name: Docs
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # push to gh-pages
+
+concurrency:
+  group: docs
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Pinned: ubuntu-latest moves to new releases on its own and can break the build.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Check that the tag matches the pipeline version
+        run: |
+          version=$(sed -n "s/^params\.pipeline_version = '\([^']*\)'.*/\1/p" nextflow.config)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pipeline_version '$version' in nextflow.config"
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          pip install -r website/requirements.txt
+          python website/build.py
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: build/website/site
+          force_orphan: true # keep only the latest build in the branch

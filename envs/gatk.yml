@@ -1,0 +1,18 @@
+# GATK command line only. This is enough for the read-count and interval steps, but not for the two gCNV
+# model steps, which need the `gcnvkernel` Python package. That ships inside GATK and is not on conda or
+# PyPI, so they fail with "No module named 'gcnvkernel'". For those, either:
+#
+#   1. use a container profile: broadinstitute/gatk:4.5.0.0 includes it (docs/RUNNING_ON_SERVER.md), or
+#   2. build a complete environment once and point the pipeline at it:
+#          bash envs/build_gatk_gcnv_conda_env.sh
+#          nextflow run main.nf -profile conda,local --conda_gatk <printed path> ...
+#
+# gCNV is x86 only, so on Apple Silicon use the container.
+name: pf_cnv_gatk
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - gatk4=4.5.0.0
+  # samtools: rewrites the header of merged BAMs with more than one sample name, which GATK rejects
+  - samtools>=1.13

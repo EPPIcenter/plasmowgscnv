@@ -1,0 +1,2 @@
+name	gene	gene_id	chrom	dup_start	dup_end	flank_start	flank_end	junction_tol	note
+GCH1_promoter	GCH1	PF3D7_1224000	Pf3D7_12_v3	973804	974240	965000	985000	60	~437 bp tandem duplication of the GCH1 promoter (Ravenhall 2016, 10.1186/s12936-016-1634-6)

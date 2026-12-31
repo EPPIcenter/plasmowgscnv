@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pf_cnv"
+dynamic = ["version"]  # setup.py reads it from nextflow.config
+description = "Composable modules for Plasmodium falciparum CNV calling (coverage + faceaway + heterozygosity)"
+readme = "docs/README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0" }
+classifiers = ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]
+dependencies = [
+    "pysam>=0.22",
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    # Computes Fws; pf_cnv.fws is a wrapper around it. Pinned to a tag so that installs are
+    # reproducible. Keep it the same as in envs/pf_cnv.yml, which the container installs from.
+    "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.4.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+pf-cnv-bpcheck = "pf_cnv.bpcheck:main"
+pf-cnv-faceaway = "pf_cnv.faceaway:main"
+pf-cnv-exclude = "pf_cnv.exclude:main"
+pf-cnv-hetblock = "pf_cnv.hetblock:main"
+pf-cnv-gcnv-aux = "pf_cnv.intervals:main"
+pf-cnv-cluster = "pf_cnv.cluster:main"
+pf-cnv-fws = "pf_cnv.fws:main"
+pf-cnv-naivecov = "pf_cnv.naivecov:main"
+pf-cnv-genotype = "pf_cnv.genotype:main"
+pf-cnv-integrate = "pf_cnv.integrate:main"
+pf-cnv-delbreak = "pf_cnv.delbreak:main"
+
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES.md"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pf_cnv = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

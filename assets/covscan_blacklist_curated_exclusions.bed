@@ -1,0 +1,6 @@
+# Regions that bin/build_covscan_blacklist.py must not blacklist.
+#
+# Recurrence alone cannot tell a mapping artifact from a common polymorphism, so regions with genes that
+# are known to vary, or that could, are kept by hand. BED, 0-based half-open; col4 = why it is kept
+Pf3D7_03_v3	120130	153630	CLAG3.1/CLAG3.2: multigene family, but copy number may truly vary
+Pf3D7_13_v3	1414675	1437425	MSRP1/MSP7/RH6/RH2b: RH2b varies in copy number, MSP7 is dimorphic

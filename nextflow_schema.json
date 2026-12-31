@@ -1,0 +1,93 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/EPPIcenter/plasmowgscnv/main/nextflow_schema.json",
+    "title": "plasmowgscnv pipeline parameters",
+    "description": "Copy-number calling for P. falciparum from whole-genome sequencing",
+    "type": "object",
+    "$defs": {
+        "input_output_options": {
+            "title": "Input/output options",
+            "type": "object",
+            "fa_icon": "fas fa-terminal",
+            "required": ["bam_dir"],
+            "properties": {
+                "bam_dir": {
+                    "type": "string",
+                    "format": "directory-path",
+                    "description": "Directory containing indexed BAM files.",
+                    "fa_icon": "fas fa-folder-open"
+                },
+                "bam_glob": {
+                    "type": "string",
+                    "default": "*.bam",
+                    "description": "Glob pattern for BAMs within bam_dir."
+                },
+                "sample_id_delim": {
+                    "type": "string",
+                    "default": ".",
+                    "description": "Sample id = BAM filename up to this delimiter (null = full basename)."
+                },
+                "genome_fnp": {
+                    "type": "string",
+                    "format": "file-path",
+                    "description": "Reference FASTA (must be a superset of the BAM header contigs). Required for coverage/het stages.",
+                    "fa_icon": "fas fa-dna"
+                },
+                "outdir": {
+                    "type": "string",
+                    "format": "directory-path",
+                    "default": "results",
+                    "description": "Output directory."
+                }
+            }
+        },
+        "assets": {
+            "title": "Curated assets",
+            "type": "object",
+            "properties": {
+                "breakpoints_tandem_fnp": { "type": "string", "format": "file-path" },
+                "breakpoints_dtd_fnp": { "type": "string", "format": "file-path" },
+                "call_regions_fnp": { "type": "string", "format": "file-path" },
+                "regions_class_fnp": { "type": "string", "format": "file-path" },
+                "het_trusted_sites_fnp": {
+                    "type": "string",
+                    "format": "file-path",
+                    "description": "Trusted biallelic SNPs (VCF or BED). Required for Fws; used by hetblock only if het_denovo is false."
+                },
+                "fws_meta_fnp": {
+                    "type": "string",
+                    "format": "file-path",
+                    "description": "Optional TSV assigning samples to population groups; Fws is then computed within each group. See fws_group_col / fws_sample_col."
+                }
+            }
+        },
+        "faceaway_options": {
+            "title": "faceaway / same-direction",
+            "type": "object",
+            "properties": {
+                "faceaway_region_size": { "type": "integer", "default": 600 },
+                "faceaway_region_offset": { "type": "integer", "default": 100 },
+                "faceaway_min_mapq": { "type": "integer", "default": 0, "description": "0 == MalariaGEN; ~20 filters phi29 chimeras." },
+                "faceaway_proportion_threshold": { "type": "number", "default": 0.025 },
+                "faceaway_min_reads": { "type": "integer", "default": 40 },
+                "faceaway_emit_mate_landing": { "type": "boolean", "default": true }
+            }
+        },
+        "resource_options": {
+            "title": "Resource ceilings",
+            "type": "object",
+            "properties": {
+                "max_task_cpus": { "type": "integer", "default": 16 },
+                "max_task_memory": { "type": "string", "default": "128.GB" },
+                "max_task_time": { "type": "string", "default": "72.h" },
+                "max_retry": { "type": "integer", "default": 3 }
+            }
+        }
+    },
+    "allOf": [
+        { "$ref": "#/$defs/input_output_options" },
+        { "$ref": "#/$defs/assets" },
+        { "$ref": "#/$defs/faceaway_options" },
+        { "$ref": "#/$defs/resource_options" }
+    ]
+}

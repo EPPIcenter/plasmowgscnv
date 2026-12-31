@@ -1,0 +1,4 @@
+/* Keep option and file names whole in tables; wide tables scroll sideways instead. */
+.md-typeset td code {
+  white-space: nowrap;
+}

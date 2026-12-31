@@ -1,0 +1,29 @@
+# Python, samtools and bcftools for every step except GATK and Delly. Versions follow MalariaGEN's
+# requirements.txt where they overlap (pysam, pandas, numpy, scipy).
+name: pf_cnv
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - samtools=1.21
+  - bcftools=1.21
+  - htslib=1.21            # provides tabix/bgzip
+  - mosdepth=0.3.10        # per-window depth for de-novo coverage-bias clustering
+  - pysam=0.23.0
+  - pandas=2.2.2
+  - numpy=1.26.4
+  - scipy=1.14.1
+  - scikit-allel>=1.3     # plasgenomicsutils dep; from conda because the sdist needs a C
+                          # compiler (the base image has no gcc) and has no aarch64/py311 wheel
+  - pytest=8.*            # for the tests/ suite
+  - procps-ng             # provides `ps`, which Nextflow needs to collect task metrics
+  - git                    # needed by the pip `git+https://` install below (base image has none)
+  - pip
+  - pip:
+      # cyvcf2 (needed by plasgenomicsutils) comes from PyPI because the conda builds need a newer htslib
+      # than the one pinned above.
+      - "cyvcf2>=0.30"
+      # Computes Fws; pf_cnv.fws is a wrapper around it. Pinned to a tag so that image rebuilds are
+      # reproducible. Change it together with pyproject.toml, and run tests/test_fws*.py first.
+      - "plasgenomicsutils @ git+https://github.com/nickjhathaway/plasgenomicsutils.git@v0.4.1"

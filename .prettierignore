@@ -1,0 +1,7 @@
+.nextflow*
+work/
+results/
+.venv/
+*.egg-info/
+assets/*.tsv
+assets/*.txt
