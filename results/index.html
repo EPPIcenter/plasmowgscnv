@@ -1,0 +1,1661 @@
+
+
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Copy-number calling for Plasmodium falciparum whole-genome sequencing">
+      
+      
+      
+        <link rel="canonical" href="https://eppicenter.github.io/plasmowgscnv/results/">
+      
+      
+      
+      
+        <link rel="prev" href="../run-modes/">
+      
+      
+        <link rel="next" href="../methods/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="zensical-0.1.8">
+    
+    
+      
+        <title>Results - plasmowgscnv v0.1.0</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.537d608f.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,500,500i,700,700i%7CJetBrains+Mono:400,400i,700,700i&amp;display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="./.." title="plasmowgscnv v0.1.0" class="md-header__button md-logo" aria-label="plasmowgscnv v0.1.0" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            plasmowgscnv v0.1.0
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Results
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun-moon" viewBox="0 0 24 24"><path d="M12 2v2M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715M16 12a4 4 0 0 0-4-4M19 5l-1.256 1.256M20 12h2"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/EPPIcenter/plasmowgscnv" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    EPPIcenter/plasmowgscnv
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="./.." title="plasmowgscnv v0.1.0" class="md-nav__button md-logo" aria-label="plasmowgscnv v0.1.0" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    plasmowgscnv v0.1.0
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/EPPIcenter/plasmowgscnv" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    EPPIcenter/plasmowgscnv
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="./.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quick start
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-it-works/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  How it works
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Running it
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_3">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Running it
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../containers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Containers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../running-on-a-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  On a server
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../run-modes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Run modes and options
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Results
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Results
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Where to start
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-callstsv" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading calls.tsv
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reading calls.tsv">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#duplications" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Duplications
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deletions-hrp2-hrp3" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Deletions (<code>hrp2</code>, <code>hrp3</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gch1_promoter" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>GCH1_promoter</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#chr05_chr07_rearrangement" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>chr05_chr07_rearrangement</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-evidencetsv" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading evidence.tsv
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinates" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Coordinates
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        All files
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#blocks-tracks-for-a-genome-browser" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        blocks/: tracks for a genome browser
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#everted-new-tandem-junctions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        everted/: new tandem junctions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Methods
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Methods
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../methods/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Methods overview
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../covscan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  covscan
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hetblock/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  hetblock
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../strand-bias/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Strand-bias filter
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../delly/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Delly
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Where to start
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-callstsv" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading calls.tsv
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reading calls.tsv">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#duplications" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Duplications
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deletions-hrp2-hrp3" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Deletions (<code>hrp2</code>, <code>hrp3</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gch1_promoter" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>GCH1_promoter</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#chr05_chr07_rearrangement" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>chr05_chr07_rearrangement</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-evidencetsv" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading evidence.tsv
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinates" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Coordinates
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        All files
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#blocks-tracks-for-a-genome-browser" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        blocks/: tracks for a genome browser
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#everted-new-tandem-junctions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        everted/: new tandem junctions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="plasmowgscnv-results">plasmowgscnv results<a class="headerlink" href="#plasmowgscnv-results" title="Permanent link">&para;</a></h1>
+<p>Output from <a href="https://github.com/EPPIcenter/plasmowgscnv">plasmowgscnv</a>, <em>Plasmodium falciparum</em>
+copy-number calling. Some folders are missing if a line was turned off or does not apply.</p>
+<ul>
+<li><a href="#where-to-start">Where to start</a></li>
+<li><a href="#reading-callstsv">Reading calls.tsv</a></li>
+<li><a href="#reading-evidencetsv">Reading evidence.tsv</a></li>
+<li><a href="#coordinates">Coordinates</a></li>
+<li><a href="#all-files">All files</a></li>
+<li><a href="#blocks-tracks-for-a-genome-browser">blocks/: tracks for a genome browser</a></li>
+<li><a href="#everted-new-tandem-junctions">everted/: new tandem junctions</a></li>
+</ul>
+<h2 id="where-to-start">Where to start<a class="headerlink" href="#where-to-start" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong><code>WARNINGS</code></strong> lists samples that a line could not process, such as unreadable BAMs. Those samples are
+   missing from that line's evidence.</li>
+<li><strong><code>integrate/calls.tsv</code></strong> has the final calls, one row per sample and gene.</li>
+<li><strong><code>integrate/evidence.tsv</code></strong> shows what each line saw, for any call you want to check.</li>
+</ol>
+<p>A cautious first pass is to keep rows with <code>confidence</code> of <code>high</code> or <code>moderate</code>, and look at the
+<code>_tentative</code> calls by hand.</p>
+<h2 id="reading-callstsv">Reading calls.tsv<a class="headerlink" href="#reading-callstsv" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>column</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>final_call</code></td>
+<td><code>amplification</code>, <code>deletion</code>, <code>rearrangement</code>, a <code>_tentative</code> version of these, or <code>no_call</code></td>
+</tr>
+<tr>
+<td><code>confidence</code></td>
+<td><code>high</code>, <code>moderate</code> or <code>low</code></td>
+</tr>
+<tr>
+<td><code>concordance_class</code></td>
+<td>the pattern of evidence behind the call (below)</td>
+</tr>
+<tr>
+<td><code>copy_estimate</code></td>
+<td>copies from read depth; 1 is normal. For <code>GCH1_promoter</code> it is an unrounded ratio</td>
+</tr>
+<tr>
+<td><code>amplification_type</code></td>
+<td>best guess at the structure, if known</td>
+</tr>
+<tr>
+<td><code>call_source</code></td>
+<td>every line that supported the call, joined with <code>+</code></td>
+</tr>
+<tr>
+<td><code>n_supporting_lines</code></td>
+<td>how many lines are in <code>call_source</code>. Several can come from the same read depth</td>
+</tr>
+<tr>
+<td><code>coverage_qc</code></td>
+<td>sample quality: <code>pass</code>, <code>marginal</code>, <code>hyperamplified</code> or <code>hypoamplified</code></td>
+</tr>
+<tr>
+<td><code>sample_median_dcr</code></td>
+<td>genome-wide median copy ratio behind <code>coverage_qc</code>; should be near 1</td>
+</tr>
+<tr>
+<td><code>covscan_cn_est</code>, <code>covscan_qc</code></td>
+<td>covscan's own copy estimate and quality rating</td>
+</tr>
+</tbody>
+</table>
+<p><code>no_call</code> means no call was made. It is not proof of a normal copy number. A <code>low</code> confidence <code>no_call</code>
+often means the sample could not be assessed.</p>
+<h3 id="duplications">Duplications<a class="headerlink" href="#duplications" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th><code>concordance_class</code></th>
+<th>meaning</th>
+<th><code>final_call</code></th>
+<th>usual confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>concordant_divergent_dup</code></td>
+<td>depth, het block and read pairs agree</td>
+<td><code>amplification</code></td>
+<td>high</td>
+</tr>
+<tr>
+<td><code>dup_identical_copies</code></td>
+<td>depth and read pairs; copies are identical</td>
+<td><code>amplification</code></td>
+<td>high</td>
+</tr>
+<tr>
+<td><code>dup_repeat_embedded_junction</code></td>
+<td>depth and het block; junction not seen</td>
+<td><code>amplification</code></td>
+<td>moderate</td>
+</tr>
+<tr>
+<td><code>transposition_dup</code></td>
+<td>depth, with a junction showing the copy is on another chromosome</td>
+<td><code>amplification</code></td>
+<td>moderate</td>
+</tr>
+<tr>
+<td><code>het_naivecov_faceaway_dup</code></td>
+<td>gCNV silent; het block, naivecov and read pairs agree</td>
+<td><code>amplification</code></td>
+<td>moderate</td>
+</tr>
+<tr>
+<td><code>het_naivecov_colocated_dup</code></td>
+<td>gCNV silent; het block and naivecov agree</td>
+<td><code>amplification</code></td>
+<td>low</td>
+</tr>
+<tr>
+<td><code>coverage_only</code></td>
+<td>depth only</td>
+<td><code>amplification_tentative</code></td>
+<td>low</td>
+</tr>
+<tr>
+<td><code>covscan_only</code></td>
+<td>no gCNV data; covscan sees a duplication</td>
+<td><code>amplification_tentative</code></td>
+<td>low or moderate</td>
+</tr>
+<tr>
+<td><code>faceaway_only</code></td>
+<td>read pairs only; may be an sWGA chimera</td>
+<td><code>amplification_tentative</code></td>
+<td>low</td>
+</tr>
+<tr>
+<td><code>no_evidence</code></td>
+<td>nothing seen</td>
+<td><code>no_call</code></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Poor coverage, or covscan seeing no duplication, can lower the confidence by one step.</p>
+<h3 id="deletions-hrp2-hrp3">Deletions (<code>hrp2</code>, <code>hrp3</code>)<a class="headerlink" href="#deletions-hrp2-hrp3" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th><code>concordance_class</code></th>
+<th>meaning</th>
+<th><code>final_call</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Chromosome 11 recombination</code>, <code>Chromosome 5 recombination</code>, <code>Telomere healing</code></td>
+<td>deletion with a confirmed breakpoint</td>
+<td><code>deletion</code></td>
+</tr>
+<tr>
+<td><code>deletion_indeterminate</code></td>
+<td>depth is missing but no breakpoint was found; common with sWGA</td>
+<td><code>deletion_tentative</code></td>
+</tr>
+<tr>
+<td><code>deletion_coverage_no_breakpoint</code></td>
+<td>a depth line suggests a deletion, without support</td>
+<td><code>no_call</code></td>
+</tr>
+<tr>
+<td><code>no_deletion</code></td>
+<td>no sign of a deletion</td>
+<td><code>no_call</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="gch1_promoter"><code>GCH1_promoter</code><a class="headerlink" href="#gch1_promoter" title="Permanent link">&para;</a></h3>
+<p>A 437 bp duplication, separate from duplication of the whole <code>gch1</code> gene.</p>
+<table>
+<thead>
+<tr>
+<th><code>concordance_class</code></th>
+<th>meaning</th>
+<th><code>final_call</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>microdup_tandem_junction</code></td>
+<td>reads cross the junction</td>
+<td><code>amplification</code></td>
+</tr>
+<tr>
+<td><code>microdup_tentative</code></td>
+<td>weaker evidence</td>
+<td><code>amplification_tentative</code></td>
+</tr>
+<tr>
+<td><code>microdup_ambiguous</code>, <code>microdup_uncallable</code></td>
+<td>could not be decided</td>
+<td><code>no_call</code></td>
+</tr>
+<tr>
+<td><code>no_microdup</code></td>
+<td>not duplicated</td>
+<td><code>no_call</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="chr05_chr07_rearrangement"><code>chr05_chr07_rearrangement</code><a class="headerlink" href="#chr05_chr07_rearrangement" title="Permanent link">&para;</a></h3>
+<p>Loss of the end of chr05 together with a duplicated end of chr07. Left out if the run used
+<code>--run_delbreak_rrna false</code>.</p>
+<table>
+<thead>
+<tr>
+<th><code>concordance_class</code></th>
+<th>meaning</th>
+<th><code>final_call</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rearrangement_duplication</code></td>
+<td>chr05 end lost, chr07 end duplicated</td>
+<td><code>rearrangement</code></td>
+</tr>
+<tr>
+<td><code>rearrangement_duplication_no_cap</code></td>
+<td>the same, without the expected telomere repeats</td>
+<td><code>rearrangement</code></td>
+</tr>
+<tr>
+<td><code>rearrangement_duplication_cap_unobservable</code></td>
+<td>the same, but sWGA would hide the repeats</td>
+<td><code>rearrangement</code></td>
+</tr>
+<tr>
+<td><code>rearrangement_minimal_dup</code></td>
+<td>the chr07 duplication is too short to measure; rests on telomere repeats</td>
+<td><code>rearrangement</code></td>
+</tr>
+<tr>
+<td><code>rearrangement_indeterminate</code></td>
+<td>chr05 end lost, chr07 unclear</td>
+<td><code>rearrangement_tentative</code></td>
+</tr>
+<tr>
+<td><code>no_rearrangement</code>, <code>uncallable_provenance</code></td>
+<td>not found, or the BAM lacks the region</td>
+<td><code>no_call</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="reading-evidencetsv">Reading evidence.tsv<a class="headerlink" href="#reading-evidencetsv" title="Permanent link">&para;</a></h2>
+<p>One row per sample, gene and line. <code>call</code> is:</p>
+<table>
+<thead>
+<tr>
+<th><code>call</code></th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>1</code></td>
+<td>supports the call</td>
+</tr>
+<tr>
+<td><code>0</code></td>
+<td>looked, no support</td>
+</tr>
+<tr>
+<td><code>-1</code></td>
+<td>some signal, below the cutoff</td>
+</tr>
+<tr>
+<td><code>NA</code></td>
+<td>could not be used, for example a het block in a mixed infection</td>
+</tr>
+</tbody>
+</table>
+<p>The names in <code>line</code> match those in <code>call_source</code>:</p>
+<table>
+<thead>
+<tr>
+<th>name</th>
+<th>line</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gcnv_hmm_segment</code></td>
+<td>gCNV segment</td>
+</tr>
+<tr>
+<td><code>dcr_amplicon_elevation</code></td>
+<td>gCNV depth raised across a known amplicon</td>
+</tr>
+<tr>
+<td><code>covscan_footprint_elevation</code>, <code>covscan_segment</code></td>
+<td>covscan's two results</td>
+</tr>
+<tr>
+<td><code>naive_dcr_block</code></td>
+<td>naivecov</td>
+</tr>
+<tr>
+<td><code>baf_het</code></td>
+<td>hetblock; <code>1</code> only if the block overlaps a depth call</td>
+</tr>
+<tr>
+<td><code>everted_pairs</code></td>
+<td>faceaway</td>
+</tr>
+<tr>
+<td><code>microdup_junction</code>, <code>microdup_depth</code></td>
+<td>microdup</td>
+</tr>
+<tr>
+<td><code>delbreak_coverage_pattern</code>, <code>delbreak_breakpoint</code></td>
+<td><code>hrp2</code>/<code>hrp3</code> deletion depth and breakpoint</td>
+</tr>
+<tr>
+<td><code>delbreak_chr5_transposition</code></td>
+<td><code>mdr1</code> copied to chr13</td>
+</tr>
+<tr>
+<td><code>hetblock_chr11_divergence</code>, <code>covscan_chr11_elevation</code></td>
+<td>chr11 duplication that supports an <code>hrp3</code> deletion</td>
+</tr>
+<tr>
+<td><code>delbreak_rrna_chr05_depletion</code>, <code>delbreak_rrna_chr07_duplication</code>, <code>tare1_telomere_healing</code></td>
+<td>chr05/chr07 rearrangement</td>
+</tr>
+<tr>
+<td><code>covscan_chr05_depletion</code>, <code>covscan_chr07_elevation</code>, <code>hetblock_chr07_divergence</code></td>
+<td>support for that rearrangement</td>
+</tr>
+</tbody>
+</table>
+<p>Two names appear only in <code>call_source</code>. <code>covscan_rescued_null</code> means covscan borrowed its reference samples
+from a similar group. <code>delbreak_indeterminate</code> means a deletion pattern with no breakpoint.</p>
+<h2 id="coordinates">Coordinates<a class="headerlink" href="#coordinates" title="Permanent link">&para;</a></h2>
+<p>Coordinates in these results are <strong>0-based, half-open</strong>, like BED: <code>end - start</code> is the length. VCF files
+are 1-based, as the format requires. Input files with <code>onebased</code> in their name are 1-based too.</p>
+<h2 id="all-files">All files<a class="headerlink" href="#all-files" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>folder</th>
+<th>main files</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>integrate/</code></td>
+<td><code>calls.tsv</code>, <code>evidence.tsv</code>, <code>breakpoints.tsv</code> (read pairs per known junction), <code>amplicon_scores.tsv</code> (how well depth fits each known amplicon), <code>cohort.delbreak.tsv</code> (deletions rescored by prep)</td>
+</tr>
+<tr>
+<td><code>gcnv/</code></td>
+<td><code>combined_denoised_copy_ratios.tsv.gz</code> (copy ratio per bin, for plotting), <code>gcnv_status.tsv</code>, segment and interval VCFs per sample</td>
+</tr>
+<tr>
+<td><code>covscan/</code></td>
+<td><code>covscan_loci.tsv</code>, <code>covscan_samples.tsv</code>, <code>covscan_track.tsv.gz</code> (for plotting), <code>covscan_discovered.tsv</code> and <code>covscan_discovered_carriers.tsv</code> (possible new loci; also copied to <code>integrate/</code>)</td>
+</tr>
+<tr>
+<td><code>naivecov/</code></td>
+<td><code>naivecov_summary.tsv.gz</code>, <code>naivecov_windows.tsv.gz</code></td>
+</tr>
+<tr>
+<td><code>faceaway/</code></td>
+<td><code>faceaway.tsv</code>, <code>mate_landing.tsv</code> (where paired reads map)</td>
+</tr>
+<tr>
+<td><code>hetblock/</code></td>
+<td><code>het_summary.tsv</code>, <code>het_sites.tsv.gz</code></td>
+</tr>
+<tr>
+<td><code>fws/</code></td>
+<td><code>fws.tsv</code>. With <code>--fws_meta_fnp</code>, also <code>fws_status.tsv</code> and <code>by_group/</code></td>
+</tr>
+<tr>
+<td><code>microdup/</code></td>
+<td><code>microdup.tsv</code></td>
+</tr>
+<tr>
+<td><code>delbreak/</code></td>
+<td><code>delbreak.tsv</code> (<code>hrp2</code>/<code>hrp3</code>), <code>delbreak_rrna.tsv</code> (chr05/chr07 rearrangement)</td>
+</tr>
+<tr>
+<td><code>everted/</code></td>
+<td><code>everted_junctions.tsv</code>, <code>everted_confirm.tsv</code></td>
+</tr>
+<tr>
+<td><code>delly/</code></td>
+<td>structural variants, if turned on</td>
+</tr>
+<tr>
+<td><code>blocks/</code></td>
+<td>BED tracks</td>
+</tr>
+<tr>
+<td><code>cluster/</code></td>
+<td><code>cohort_manifest.tsv</code> (sample groups), if clustering ran</td>
+</tr>
+<tr>
+<td><code>gcnv_model/</code>, <code>gcnv_library/</code></td>
+<td>trained models, if you asked for them</td>
+</tr>
+<tr>
+<td><code>qc/</code>, <code>pipeline_info/</code></td>
+<td>input checks; run time and memory reports</td>
+</tr>
+</tbody>
+</table>
+<p>Notes:</p>
+<ul>
+<li><strong><code>gcnv_status.tsv</code></strong> has a row for every sample. Anything other than <code>ok</code> was skipped by gCNV. With
+  <code>--gcnv_build_library</code>, samples are counted twice, so there are two rows each.</li>
+<li><strong><code>fws.tsv</code></strong> scored within populations adds <code>fws_basis</code> (<code>group</code>, or <code>pooled</code> if the sample had no
+  group) and <code>fws_pooled</code>, the whole-cohort value for comparison.</li>
+<li><strong><code>covscan_track.tsv.gz</code></strong> includes samples that failed QC. Check <code>covscan_qc</code> before trusting them.</li>
+<li><strong><code>covscan_discovered.tsv</code></strong> is a list of leads, not calls. Start with carriers whose <code>carrier_z</code> is 6 or
+  more.</li>
+</ul>
+<p>Guides to <a href="https://github.com/EPPIcenter/plasmowgscnv/blob/main/docs/COVSCAN.md">covscan</a>,
+<a href="https://github.com/EPPIcenter/plasmowgscnv/blob/main/docs/HETBLOCK_DETECTION.md">hetblock</a>,
+<a href="https://github.com/EPPIcenter/plasmowgscnv/blob/main/docs/DELLY.md">Delly</a> and the
+<a href="https://github.com/EPPIcenter/plasmowgscnv/blob/main/docs/METHODS.md">methods</a> are in the repository.</p>
+<h2 id="blocks-tracks-for-a-genome-browser">blocks/: tracks for a genome browser<a class="headerlink" href="#blocks-tracks-for-a-genome-browser" title="Permanent link">&para;</a></h2>
+<p>One BED file per line. The name column always starts with the same five fields:</p>
+<div class="language-text highlight"><pre><span></span><code>sample | locus | type | overlaps_gene=TRUE/FALSE/NA | len=BP | more fields
+</code></pre></div>
+<ul>
+<li><code>locus</code> is the gene whose region the block falls in, or <code>outside_target</code>. A block in two regions is
+  listed once for each.</li>
+<li><code>type</code> is <code>dup</code>, <code>del</code> or <code>het_block</code>.</li>
+<li><code>overlaps_gene</code> is <code>TRUE</code> if the block touches any part of the gene, and <code>NA</code> if that is unknown.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>track</th>
+<th>contents</th>
+<th>score column</th>
+<th>more fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gcnv/</code></td>
+<td>gCNV segments with QS ≥ 400</td>
+<td>QS</td>
+<td><code>cn</code>, <code>qs</code>, <code>qa</code></td>
+</tr>
+<tr>
+<td><code>gcnv_lowqual/</code></td>
+<td>the rest; mostly noise</td>
+<td>QS</td>
+<td><code>cn</code>, <code>qs</code>, <code>qa</code></td>
+</tr>
+<tr>
+<td><code>covscan/</code></td>
+<td>covscan segments near the called genes</td>
+<td>|z| × 100, up to 1000</td>
+<td><code>z</code>, <code>nwin</code></td>
+</tr>
+<tr>
+<td><code>covscan_discovery/</code></td>
+<td>covscan segments elsewhere</td>
+<td>|z| × 100, up to 1000</td>
+<td><code>z</code>, <code>nwin</code></td>
+</tr>
+<tr>
+<td><code>naivecov/</code></td>
+<td>naivecov blocks</td>
+<td>windows</td>
+<td><code>nwin</code>, <code>novel</code>, <code>covers_gene</code></td>
+</tr>
+<tr>
+<td><code>het/</code></td>
+<td>heterozygous blocks</td>
+<td>sites</td>
+<td><code>nsites</code>, <code>near_gene</code> (within 2 kb)</td>
+</tr>
+<tr>
+<td><code>het_subthreshold/</code></td>
+<td>near misses; <code>subthreshold</code> gives the reason</td>
+<td>sites</td>
+<td><code>nsites</code>, <code>near_gene</code></td>
+</tr>
+<tr>
+<td><code>delly/</code></td>
+<td>trusted deletions and duplications</td>
+<td>supporting reads</td>
+<td><code>pe</code>, <code>sr</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Scores can exceed 1000</strong>, which strict BED tools may reject.</li>
+<li><strong><code>qs</code> rises with segment length</strong>, so do not compare it between long and short segments.</li>
+<li><strong><code>z</code> is negative for deletions.</strong> Check <code>null_weight</code> in <code>covscan_samples.tsv</code> first: with few reference
+  samples, a large z means little.</li>
+<li><strong>Mixed infections are left out of the het tracks</strong>, but are in <code>hetblock/het_summary.tsv</code>.</li>
+</ul>
+<h2 id="everted-new-tandem-junctions">everted/: new tandem junctions<a class="headerlink" href="#everted-new-tandem-junctions" title="Permanent link">&para;</a></h2>
+<p>A search for tandem duplication junctions that are not in the known list. <strong>These are leads, not calls,</strong>
+and do not affect <code>calls.tsv</code>.</p>
+<p>To pick candidates from <code>everted_junctions.tsv</code>:</p>
+<ol>
+<li>Keep rows with <code>discovery_call</code> of 1 and <code>novelty</code> of <code>novel</code>. Rows with 0 come from sWGA-like samples,
+   where false junctions are common.</li>
+<li>Check the sample. Be wary if <code>covscan_qc</code> is <code>noisy</code>, or if <code>n_novel_in_sample</code> is high.</li>
+<li>Check the junction. <code>left_spread</code> and <code>right_spread</code> should be small, and <code>median_mapq</code> near 60.</li>
+<li>Check <code>footprint_verdict</code> in <code>everted_confirm.tsv</code>, which asks whether depth agrees. <code>spike_not_plateau</code>
+   and <code>locus_effect</code> argue against a real duplication.</li>
+</ol>
+<p><code>anchor_context</code> says what the two ends sit in, if a GFF was given with <code>--everted_gff_fnp</code>. Both ends in
+one gene can be a repeat within the gene, or a real short duplication.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../run-modes/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Run modes and options">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Run modes and options
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../methods/" class="md-footer__link md-footer__link--next" aria-label="Next: Methods overview">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Methods overview
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["content.code.copy","navigation.expand","navigation.footer","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.3509a7a6.min.js"></script>
+      
+      
+    
+  </body>
+</html>
