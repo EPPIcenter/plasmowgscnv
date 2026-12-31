@@ -19,6 +19,7 @@ per sample and gene.
 | **faceaway** | read pairs pointing away from each other at known tandem-duplication breakpoints | [Methods](METHODS.md#faceaway) |
 | **hetblock** | runs of heterozygous sites, where duplicated copies differ in sequence | [hetblock](HETBLOCK_DETECTION.md) |
 | **delbreak** | `hrp2`/`hrp3` deletion breakpoints | [Methods](METHODS.md#hrp2-and-hrp3-deletions) |
+| **delbreak_rrna** | loss of the chr05 end with a duplicated chr07 end | [Methods](METHODS.md#chr05chr07-rearrangement) |
 | **microdup** | duplications under 1 kb, currently the `gch1` promoter | [Methods](METHODS.md#microdup) |
 
 **Fws** decides which samples hetblock can be used for. In a mixed infection, heterozygous sites come
@@ -69,8 +70,8 @@ The [results guide](../assets/results_README.md) covers every value.
   removed later.
 - **Without trusted sites, Fws does not run.** Samples are then marked `unknown` and hetblock is used
   for all of them, so mixed infections can look like duplications.
-- **`hrp2`/`hrp3` need full-genome BAMs.** Filtering to the core genome removes the regions delbreak
-  reads.
+- **`hrp2`/`hrp3` and the chr05/chr07 rearrangement need full-genome BAMs.** Filtering to the core
+  genome removes the regions they are read from.
 - **Mixed library preps** should be grouped. See
   [cohorts](RUN_MODES.md#cohorts-grouping-samples-by-library-prep).
 

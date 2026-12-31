@@ -33,7 +33,7 @@ Combine one software profile with `local`, e.g. `-profile docker,local`.
 | `--run_microdup` | true | duplications under 1 kb |
 | `--run_evertedscan` | true | search for new tandem junctions (report only) |
 | `--run_integrate` | true | the final calls; also runs the `hrp2`/`hrp3` deletion line |
-| `--run_delbreak_rrna` | false | chr05/chr07 rearrangement; needs `--run_integrate` and full-genome BAMs |
+| `--run_delbreak_rrna` | true | chr05/chr07 rearrangement; needs `--run_integrate` and full-genome BAMs |
 | `--run_delly` | false | [Delly](DELLY.md) structural variants (report only) |
 | `--run_cluster` | false | group samples by coverage |
 
@@ -207,4 +207,4 @@ Add these to the [quick start](../README.md#quick-start-docker) command.
 | skip GATK, for a faster run (more duplications will be tentative) | `--run_gcnv false` |
 | add structural variants | `--run_delly true` |
 | continue a stopped run | `-resume` |
-| gCNV only | `--run_covscan false --run_naivecov false --run_faceaway false --run_hetblock false --run_fws false --run_microdup false --run_evertedscan false` |
+| gCNV only | `--run_covscan false --run_naivecov false --run_faceaway false --run_hetblock false --run_fws false --run_microdup false --run_evertedscan false --run_delbreak_rrna false` |

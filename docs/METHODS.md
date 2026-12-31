@@ -146,9 +146,12 @@ junction, `mdr1` is called as `transposition_dup`.
 
 ## chr05/chr07 rearrangement
 
-Optional: `--run_delbreak_rrna true`. Recombination between similar rRNA genes can delete the end of
-chr05 and duplicate part of chr07. A call needs missing depth on chr05, plus either raised depth or
-telomere repeats on chr07. When this line is on, the locus gets its own row in `calls.tsv`.
+Recombination between similar rRNA genes can delete the end of chr05 and duplicate part of chr07. A call
+needs missing depth on chr05, plus either raised depth or telomere repeats on chr07. Each sample gets a
+`chr05_chr07_rearrangement` row in `calls.tsv`.
+
+- **Full-genome BAMs are required.** Otherwise the result is marked uncallable.
+- **To turn it off,** use `--run_delbreak_rrna false`.
 
 ## microdup
 

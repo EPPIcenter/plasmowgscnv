@@ -78,7 +78,8 @@ A 437 bp duplication, separate from duplication of the whole `gch1` gene.
 
 ### `chr05_chr07_rearrangement`
 
-Present only with `--run_delbreak_rrna true`.
+Loss of the end of chr05 together with a duplicated end of chr07. Left out if the run used
+`--run_delbreak_rrna false`.
 
 | `concordance_class` | meaning | `final_call` |
 |---|---|---|
@@ -137,7 +138,7 @@ are 1-based, as the format requires. Input files with `onebased` in their name a
 | `hetblock/` | `het_summary.tsv`, `het_sites.tsv.gz` |
 | `fws/` | `fws.tsv`. With `--fws_meta_fnp`, also `fws_status.tsv` and `by_group/` |
 | `microdup/` | `microdup.tsv` |
-| `delbreak/` | `delbreak.tsv`, and `delbreak_rrna.tsv` if that line ran |
+| `delbreak/` | `delbreak.tsv` (`hrp2`/`hrp3`), `delbreak_rrna.tsv` (chr05/chr07 rearrangement) |
 | `everted/` | `everted_junctions.tsv`, `everted_confirm.tsv` |
 | `delly/` | structural variants, if turned on |
 | `blocks/` | BED tracks |

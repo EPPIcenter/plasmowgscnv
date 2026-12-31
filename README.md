@@ -1,9 +1,9 @@
 # plasmowgscnv
 
 A Nextflow (DSL2) pipeline for calling **copy-number variation in _Plasmodium falciparum_** from
-whole-genome sequencing. It calls duplications at `crt`, `mdr1`, `gch1` and plasmepsin 2/3, and
-deletions at `hrp2`/`hrp3`, by combining independent lines of evidence: read depth, breakpoint read
-pairs and heterozygosity.
+whole-genome sequencing. It calls duplications at `crt`, `mdr1`, `gch1` and plasmepsin 2/3,
+deletions at `hrp2`/`hrp3`, and the chr05/chr07 rearrangement, by combining independent lines of
+evidence: read depth, breakpoint read pairs and heterozygosity.
 
 ## Quick start (Docker)
 
